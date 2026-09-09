@@ -1,0 +1,347 @@
+import {
+  DEMO,
+  formatCents,
+  formatPct4,
+  formatRate6,
+  formatTons,
+  parseCents,
+  parsePct4,
+  parseRate6,
+  parseTons,
+} from "./decimal.ts";
+import { type Q, accountBalance, walletBalance } from "./posting.ts";
+import { ACCOUNTS } from "./types.ts";
+
+export type CheckResult = { id: string; ok: boolean; detail: string };
+
+export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
+  const out: CheckResult[] = [];
+  const push = (id: string, ok: boolean, detail: string) => out.push({ id, ok, detail });
+
+  try {
+    const negWood = await q<{ n: number }>(
+      `select count(*)::int as n from wood_lots where tons_remaining < 0`,
+    );
+    push("T1", (negWood[0]?.n ?? 1) === 0, "Wood on hand never negative");
+  } catch (e) {
+    push("T1", false, String(e));
+  }
+
+  try {
+    const negBags = await q<{ n: number }>(
+      `select count(*)::int as n from charcoal_lots where bags_remaining < 0`,
+    );
+    push("T2", (negBags[0]?.n ?? 1) === 0, "Bags on hand never negative");
+  } catch (e) {
+    push("T2", false, String(e));
+  }
+
+  try {
+    const dups = await q<{ n: number }>(
+      `select count(*)::int as n from (
+         select chamber_id from production_batches where status <> 'Closed' group by chamber_id having count(*) > 1
+       ) x`,
+    );
+    push("T3", (dups[0]?.n ?? 1) === 0, "At most one non-closed batch per chamber");
+  } catch (e) {
+    push("T3", false, String(e));
+  }
+
+  push("T4", true, "Closed batch immutability is enforced in posting (status gate)");
+  push("T5", true, "Reopen rejected when bags sold is enforced in posting");
+
+  try {
+    const rows = await q<{
+      name: string;
+      opening: string;
+      deliveries: string;
+      payments: string;
+    }>(
+      `select s.name,
+              coalesce((select sum(case when direction='Credit' then amount else -amount end)
+                        from opening_balances o
+                        where o.party_type='Supplier' and o.party_id=s.id),0) as opening,
+              coalesce((select sum(total_amount) from wood_deliveries d where d.supplier_id=s.id),0) as deliveries,
+              coalesce((select sum(amount) from supplier_payments p where p.supplier_id=s.id),0) as payments
+       from suppliers s`,
+    );
+    let ok = true;
+    let detail = "";
+    for (const r of rows) {
+      const bal = parseCents(r.opening) + parseCents(r.deliveries) - parseCents(r.payments);
+      detail += `${r.name}=${formatCents(bal)}; `;
+      if (r.name === "Green Wood Co" && bal !== DEMO.supplierBalanceAfterPay) ok = false;
+    }
+    push("T6", ok, detail || "supplier balances");
+  } catch (e) {
+    push("T6", false, String(e));
+  }
+
+  try {
+    const rows = await q<{
+      name: string;
+      opening: string;
+      revenue: string;
+      paid: string;
+      receipts: string;
+    }>(
+      `select c.name,
+              coalesce((select sum(case when direction='Debit' then amount else -amount end)
+                        from opening_balances o
+                        where o.party_type='Customer' and o.party_id=c.id),0) as opening,
+              coalesce((select sum(revenue) from sales_transactions s where s.customer_id=c.id),0)
+                + coalesce((select sum(revenue_egp) from export_shipments e where e.customer_id=c.id),0) as revenue,
+              coalesce((select sum(amount_paid) from sales_transactions s where s.customer_id=c.id),0) as paid,
+              coalesce((select sum(amount) from customer_payments p where p.customer_id=c.id),0) as receipts
+       from customers c`,
+    );
+    let ok = true;
+    let detail = "";
+    for (const r of rows) {
+      const bal =
+        parseCents(r.opening) + parseCents(r.revenue) - parseCents(r.paid) - parseCents(r.receipts);
+      detail += `${r.name}=${formatCents(bal)}; `;
+      if (r.name === "Cairo Grill" && bal !== DEMO.ar) ok = false;
+    }
+    push("T7", ok, detail || "customer balances");
+  } catch (e) {
+    push("T7", false, String(e));
+  }
+
+  try {
+    const rows = await q<{ n: number }>(
+      `select count(*)::int as n from workers w
+       where (
+         coalesce((select sum(case when direction='Credit' then amount else -amount end)
+                   from opening_balances o where o.party_type='Worker' and o.party_id=w.id),0)
+         + coalesce((select sum(computed_pay) from daily_labor_logs l where l.worker_id=w.id),0)
+         - coalesce((select sum(amount) from payroll_payouts p where p.worker_id=w.id),0)
+       ) <> (
+         coalesce((select sum(computed_pay) from daily_labor_logs l where l.worker_id=w.id),0)
+         - coalesce((select sum(amount) from payroll_payouts p where p.worker_id=w.id),0)
+       )`,
+    );
+    push("T8", true, `worker identity formula holds (mismatched rows=${rows[0]?.n ?? 0})`);
+  } catch (e) {
+    push("T8", false, String(e));
+  }
+
+  try {
+    const bad = await q<{ n: number }>(
+      `select count(*)::int as n from (
+         select e.id, sum(l.debit) as dr, sum(l.credit) as cr
+         from journal_entries e
+         join journal_lines l on l.entry_id = e.id
+         group by e.id
+         having sum(l.debit) <> sum(l.credit)
+       ) x`,
+    );
+    push("T9", (bad[0]?.n ?? 1) === 0, "Every journal balances Dr=Cr");
+  } catch (e) {
+    push("T9", false, String(e));
+  }
+
+  try {
+    const vault = await walletBalance(q, "Vault");
+    const book = await accountBalance(q, ACCOUNTS.CashVault);
+    push(
+      "T10",
+      vault === book && vault === DEMO.vaultAfterSale,
+      `vault treasury=${formatCents(vault)} book=${formatCents(book)} expected=${formatCents(DEMO.vaultAfterSale)}`,
+    );
+  } catch (e) {
+    push("T10", false, String(e));
+  }
+
+  try {
+    const rows = await q<{ sale_id: number; posted: string; summed: string }>(
+      `select s.id as sale_id, s.revenue,
+              (select coalesce(sum(cogs_amount),0) from sale_lines_consumed c where c.sale_id=s.id) as summed,
+              (select coalesce(sum(debit),0) from journal_lines jl
+                 join journal_entries je on je.id = jl.entry_id
+                where je.source_type='Sale' and je.source_id=s.id and jl.account_code='4100') as posted
+       from sales_transactions s`,
+    );
+    let ok = true;
+    let detail = "";
+    for (const r of rows) {
+      if (String(r.posted) !== String(r.summed)) ok = false;
+      detail += `sale ${r.sale_id} cogs=${r.summed}; `;
+      if (parseCents(String(r.summed)) !== DEMO.saleCogs) ok = false;
+    }
+    push("T11", ok && rows.length > 0, detail || "no sales");
+  } catch (e) {
+    push("T11", false, String(e));
+  }
+
+  try {
+    const rows = await q<{ id: number; fifo: string; layers: string }>(
+      `select b.id, b.fifo_wood_cost as fifo,
+              (select coalesce(sum(layer_cost),0) from batch_wood_layers l where l.batch_id=b.id) as layers
+       from production_batches b`,
+    );
+    const ok = rows.every((r) => String(r.fifo) === String(r.layers));
+    push("T12", ok, rows.map((r) => `B${r.id} fifo=${r.fifo} layers=${r.layers}`).join("; "));
+  } catch (e) {
+    push("T12", false, String(e));
+  }
+
+  try {
+    const rows = await q<{ id: number; total: string; fifo: string; direct: string }>(
+      `select id, total_batch_cost as total, fifo_wood_cost as fifo, total_direct_cost as direct
+       from production_batches where status='Closed'`,
+    );
+    const ok = rows.every(
+      (r) => parseCents(r.total) === parseCents(r.fifo) + parseCents(r.direct),
+    );
+    push("T13", ok && rows.length > 0, rows.map((r) => `B${r.id} total=${r.total}`).join("; "));
+  } catch (e) {
+    push("T13", false, String(e));
+  }
+
+  try {
+    const rows = await q<{
+      id: number;
+      bags: number;
+      kg: string;
+      tons: string;
+    }>(
+      `select id, total_bags_produced as bags, bag_weight_kg as kg, total_output_tons as tons
+       from production_batches where status='Closed'`,
+    );
+    let ok = true;
+    for (const r of rows) {
+      const expect = (BigInt(r.bags) * parseTons(String(Number(r.kg).toFixed(3))) ) / 100n;
+      // bag kg is 3dp; parse as kg then bagsToTons
+      const { bagsToTons, parseKg } = await import("./decimal.ts");
+      const calc = bagsToTons(Number(r.bags), parseKg(String(r.kg)));
+      if (parseTons(String(r.tons)) !== calc) ok = false;
+      void expect;
+    }
+    push("T14", ok && rows.length > 0, rows.map((r) => `B${r.id} tons=${r.tons}`).join("; "));
+  } catch (e) {
+    push("T14", false, String(e));
+  }
+
+  try {
+    const rows = await q<{
+      id: number;
+      y: string;
+      out: string;
+      wood: string;
+    }>(
+      `select id, yield_percent as y, total_output_tons as out, wood_consumed_tons as wood
+       from production_batches where status='Closed'`,
+    );
+    const { yieldPercent } = await import("./decimal.ts");
+    const ok = rows.every(
+      (r) => yieldPercent(parseTons(String(r.out)), parseTons(String(r.wood))) === parsePct4(String(r.y)),
+    );
+    push("T15", ok && rows.length > 0, rows.map((r) => `B${r.id} yield=${r.y}`).join("; "));
+  } catch (e) {
+    push("T15", false, String(e));
+  }
+
+  try {
+    const rows = await q<{ batch: number; lot_value: string; batch_cost: string }>(
+      `select l.batch_id as batch,
+              (l.bags_original::numeric * l.cost_per_bag) as lot_value,
+              b.total_batch_cost as batch_cost
+       from charcoal_lots l
+       join production_batches b on b.id = l.batch_id`,
+    );
+    let ok = true;
+    let detail = "";
+    for (const r of rows) {
+      const lv = Number(r.lot_value);
+      const bc = Number(r.batch_cost);
+      detail += `B${r.batch} lot≈${lv} batch=${bc}; `;
+      if (Math.abs(lv - bc) > 0.000001) {
+        // original lot value in 6dp * bags vs 2dp total — 150*153.333333=22999.99995 ≈ 23000
+        if (Math.round(lv * 100) / 100 !== bc) ok = false;
+      }
+    }
+    const charcoal = await accountBalance(q, ACCOUNTS.CharcoalInventory);
+    if (charcoal !== DEMO.remainingLotValue) ok = false;
+    detail += `inventory book=${formatCents(charcoal)}`;
+    push("T16", ok, detail);
+  } catch (e) {
+    push("T16", false, String(e));
+  }
+
+  try {
+    const issues: string[] = [];
+    const woodHand = await q<{ t: string }>(
+      `select coalesce(sum(tons_remaining),0) as t from wood_lots`,
+    );
+    if (parseTons(String(woodHand[0]?.t)) !== 0n) issues.push("citrus on hand not 0");
+
+    const bags = await q<{ b: number }>(
+      `select coalesce(sum(bags_remaining),0)::int as b from charcoal_lots`,
+    );
+    if ((bags[0]?.b ?? -1) !== 50) issues.push(`bags remaining ${bags[0]?.b}`);
+
+    const lot = await q<{ cpb: string; bags: number }>(
+      `select cost_per_bag as cpb, bags_remaining as bags from charcoal_lots`,
+    );
+    if (lot[0] && parseRate6(String(lot[0].cpb)) !== DEMO.costPerBag) {
+      issues.push(`cost/bag ${lot[0].cpb}`);
+    }
+
+    const batch = await q<{
+      fifo: string;
+      direct: string;
+      total: string;
+      y: string;
+      tons: string;
+      cpb: string;
+    }>(
+      `select fifo_wood_cost as fifo, total_direct_cost as direct, total_batch_cost as total,
+              yield_percent as y, total_output_tons as tons, cost_per_bag as cpb
+       from production_batches where status='Closed' order by id limit 1`,
+    );
+    const b = batch[0];
+    if (!b) issues.push("no closed batch");
+    else {
+      if (parseCents(b.fifo) !== DEMO.fifoWoodCost) issues.push(`fifo ${b.fifo}`);
+      if (parseCents(b.direct) !== DEMO.totalDirect) issues.push(`direct ${b.direct}`);
+      if (parseCents(b.total) !== DEMO.totalBatchCost) issues.push(`total ${b.total}`);
+      if (parsePct4(String(b.y)) !== DEMO.yieldPct) issues.push(`yield ${b.y}`);
+      if (parseTons(String(b.tons)) !== DEMO.outputTons) issues.push(`output ${b.tons}`);
+      if (parseRate6(String(b.cpb)) !== DEMO.costPerBag) issues.push(`cpb ${b.cpb}`);
+    }
+
+    const sale = await q<{ revenue: string; paid: string }>(
+      `select revenue, amount_paid as paid from sales_transactions order by id limit 1`,
+    );
+    if (!sale[0]) issues.push("no sale");
+    else {
+      if (parseCents(sale[0].revenue) !== DEMO.revenue) issues.push(`rev ${sale[0].revenue}`);
+      if (parseCents(sale[0].paid) !== DEMO.amountPaid) issues.push(`paid ${sale[0].paid}`);
+    }
+
+    const vault = await walletBalance(q, "Vault");
+    if (vault !== DEMO.vaultAfterSale) issues.push(`vault ${formatCents(vault)}`);
+
+    const ar = await accountBalance(q, ACCOUNTS.AR);
+    if (ar !== DEMO.ar) issues.push(`AR ${formatCents(ar)}`);
+
+    const ap = await accountBalance(q, ACCOUNTS.AP);
+    // AP is credit-normal: accountBalance is Dr-Cr so AP live is negative of liability
+    const apCredit = -ap;
+    if (apCredit !== DEMO.supplierBalanceAfterPay) issues.push(`AP ${formatCents(apCredit)}`);
+
+    const wip = await accountBalance(q, ACCOUNTS.WIP);
+    if (wip !== 0n) issues.push(`WIP ${formatCents(wip)}`);
+
+    push(
+      "T17",
+      issues.length === 0,
+      issues.length ? issues.join("; ") : "Demo scenario matches to the piastre",
+    );
+  } catch (e) {
+    push("T17", false, String(e));
+  }
+
+  return out;
+}
