@@ -134,6 +134,9 @@ export function yieldPercent(outputTons: Tons4, woodTons: Tons4): Pct4 {
 /** cost_per_bag (6 d.p.) = total / bags, midpoint-away at 6 d.p. */
 export function costPerBag6(totalCents: Cents, bags: number): Rate6 {
   if (bags < 1) throw new Error("bags must be >= 1");
+  // totalCents has scale 2; we want scale 6 → multiply by 10^4 then divide bags, then round?
+  // 2,300,000 * 10,000 = 23,000,000,000  (now 6 d.p. units of the TOTAL)
+  // divide by 150 with midpoint-away at integer (already 6 d.p.)
   const scaled = totalCents * pow10(4);
   return divAway(scaled, BigInt(bags));
 }
@@ -156,6 +159,12 @@ export function bagsTimesCostPerBag(bags: number, rate6: Rate6): Cents {
 
 export type CharcoalTake = { lotId: number; bags: number; cogsCents: Cents };
 
+/**
+ * FIFO charcoal remainder rule:
+ * total_cogs_target = Round(sum(bags_i * cost_per_bag_i), 2)
+ * each line except last: Round(bags * cost_per_bag, 2)
+ * last = target - running
+ */
 export function charcoalCogsLines(
   takes: { lotId: number; bags: number; costPerBag6: Rate6 }[],
 ): CharcoalTake[] {
