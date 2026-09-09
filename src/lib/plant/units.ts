@@ -1,0 +1,101 @@
+/**
+ * Display conversion between kg and tons.
+ * Input and catalog values are kg. Wood posting still uses tons (4 d.p.) internally.
+ * 1 ton = 1000 kg exactly.
+ *
+ * Display: ≥ 1000 kg → tons (max 2 d.p.); otherwise kg (max 1 d.p.).
+ * Trailing zeros after the decimal are dropped (10 not 10.0 / 10.00).
+ */
+
+import {
+  formatCents,
+  formatKg,
+  formatScaled,
+  formatTons,
+  parseCents,
+  parseKg,
+  parseTons,
+  roundAway,
+  type Kg3,
+  type Tons4,
+} from "./decimal.ts";
+
+/** tons scale 4 → kg scale 3: multiply by 100 (1.0000 t = 1000.000 kg). */
+export function tonsToKg(tons: Tons4): Kg3 {
+  return tons * 100n;
+}
+
+/** kg scale 3 → tons scale 4: divide by 100 (1000.000 kg = 1.0000 t). */
+export function kgToTons(kg: Kg3): Tons4 {
+  const sign = kg < 0n ? -1n : 1n;
+  const abs = kg < 0n ? -kg : kg;
+  const q = abs / 100n;
+  const r = abs % 100n;
+  const extra = r * 2n >= 100n ? 1n : 0n;
+  return sign * (q + extra);
+}
+
+const KG_TON_THRESHOLD = parseKg("1000");
+
+export function trimTrailingZeros(s: string): string {
+  if (!s.includes(".")) return s;
+  const sign = s.startsWith("-") ? "-" : "";
+  const body = sign ? s.slice(1) : s;
+  const trimmed = body.replace(/0+$/, "").replace(/\.$/, "");
+  return sign + (trimmed === "" ? "0" : trimmed);
+}
+
+export function formatKgSmart(kg: Kg3): string {
+  return trimTrailingZeros(formatScaled(roundAway(kg, 3, 1), 1));
+}
+
+export function formatTonsSmart(tons: Tons4): string {
+  return trimTrailingZeros(formatScaled(roundAway(tons, 4, 2), 2));
+}
+
+export type WeightAuto = { value: string; unit: "kg" | "ton" };
+
+function parseKgLoose(input: string | number | bigint | null | undefined): Kg3 {
+  if (typeof input === "bigint") return input;
+  try {
+    return parseKg(input == null || input === "" ? "0" : String(input));
+  } catch {
+    return 0n;
+  }
+}
+
+export function formatWeightFromKg(kgInput: string | number | bigint | null | undefined): WeightAuto {
+  const kg = parseKgLoose(kgInput);
+  const abs = kg < 0n ? -kg : kg;
+  if (abs >= KG_TON_THRESHOLD) {
+    return { value: formatTonsSmart(kgToTons(kg)), unit: "ton" };
+  }
+  return { value: formatKgSmart(kg), unit: "kg" };
+}
+
+export function formatWeightFromTons(tonsInput: string | number | bigint | null | undefined): WeightAuto {
+  try {
+    const tons = typeof tonsInput === "bigint" ? tonsInput : parseTons(tonsInput == null || tonsInput === "" ? "0" : String(tonsInput));
+    return formatWeightFromKg(tonsToKg(tons));
+  } catch {
+    return { value: "0", unit: "kg" };
+  }
+}
+
+/** kg typed in the UI → tons string for wood posting. */
+export function kgInputToTons(value: string): string {
+  return formatTons(kgToTons(parseKg(value)));
+}
+
+/** kg typed in the UI → stored kg (3 d.p.) for bag weights. */
+export function kgInputToKg(value: string): string {
+  return formatKg(parseKg(value));
+}
+
+/** Price per kg → price per ton for wood posting. */
+export function kgPriceToPerTon(price: string): string {
+  return formatCents(parseCents(price) * 1000n);
+}
+
+export const SPECIES_CODES = ["casuarina", "lemon", "mango", "guava"] as const;
+export type SpeciesCode = (typeof SPECIES_CODES)[number];

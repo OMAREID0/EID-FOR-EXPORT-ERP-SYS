@@ -84,7 +84,7 @@ export function navFor(role: Role): { to: string; key: string }[] {
     { to: "/chambers", key: "chambers", need: "chambers" },
     { to: "/attendance", key: "attendance", need: "attendance" },
     { to: "/wood", key: "wood", need: "wood" },
-    { to: "/inventory", key: "inventory", need: "chambers" },
+    { to: "/inventory", key: "charcoalBags", need: "chambers" },
     { to: "/sales", key: "sales", need: "sales" },
     { to: "/customers", key: "customers", need: "sales" },
     { to: "/export", key: "export", need: "export" },

@@ -16,16 +16,17 @@ insert into accounts (code, name, kind) values
 on conflict (code) do nothing;
 
 insert into wood_types (code, name_en, name_ar) values
-  ('citrus', 'Citrus', 'موالح'),
-  ('olive', 'Olive', 'زيتون'),
   ('casuarina', 'Casuarina', 'كازوارينا'),
-  ('mixed_hardwood', 'MixedHardwood', 'خشب صلب مخلوط')
+  ('lemon', 'Lemon', 'ليمون'),
+  ('mango', 'Mango', 'مانجو'),
+  ('guava', 'Guava', 'جوافة')
 on conflict (code) do nothing;
 
 insert into charcoal_grades (code, name_en, name_ar) values
-  ('grade_a', 'GradeA', 'درجة أ'),
-  ('grade_b', 'GradeB', 'درجة ب'),
-  ('fines', 'Fines/Dust', 'ناعم / تراب')
+  ('casuarina', 'Casuarina', 'كازوارينا'),
+  ('lemon', 'Lemon', 'ليمون'),
+  ('mango', 'Mango', 'مانجو'),
+  ('guava', 'Guava', 'جوافة')
 on conflict (code) do nothing;
 
 insert into bag_weights (kg) values (5.000), (10.000), (20.000), (25.000)
