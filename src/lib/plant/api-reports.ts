@@ -1,0 +1,253 @@
+import { createServerFn } from "@tanstack/react-start";
+import { authMiddleware } from "@/lib/auth/middleware";
+import { z } from "zod";
+import { dashboardViews } from "./dashboard";
+import { runInvariantChecks } from "./invariants";
+import { type Json } from "./posting";
+import { can } from "./rbac";
+import { getQ, withTx } from "./tx";
+import { actor, boot, fail } from "./api-shared";
+
+export const getInvariants = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    try {
+      await boot();
+      const q = await getQ();
+      await actor(q, context.userId, "settings");
+      return runInvariantChecks(q);
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const saveSettings = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      legalName: z.string(),
+      address: z.string(),
+      taxId: z.string(),
+      phones: z.string(),
+      defaultBagTareKg: z.string(),
+      yieldWarnMin: z.string(),
+      yieldWarnMax: z.string(),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        await actor(q, context.userId, "settings");
+        await q(
+          `update company_settings set
+             legal_name=$1, address=$2, tax_id=$3, phones=$4,
+             default_bag_tare_kg=$5, yield_warn_min=$6, yield_warn_max=$7
+           where id=1`,
+          [
+            data.legalName,
+            data.address,
+            data.taxId,
+            data.phones,
+            data.defaultBagTareKg,
+            data.yieldWarnMin,
+            data.yieldWarnMax,
+          ],
+        );
+        return { ok: true };
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const backupJson = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    try {
+      const q = await getQ();
+      await actor(q, context.userId, "settings");
+      const tables = [
+        "company_settings",
+        "suppliers",
+        "customers",
+        "workers",
+        "wood_deliveries",
+        "wood_lots",
+        "supplier_payments",
+        "production_batches",
+        "batch_wood_layers",
+        "batch_direct_costs",
+        "charcoal_lots",
+        "sales_transactions",
+        "sale_lines_consumed",
+        "customer_payments",
+        "daily_labor_logs",
+        "payroll_payouts",
+        "expenses_ledger",
+        "export_shipments",
+        "shipment_loads",
+        "shipping_costs",
+        "treasury_ledger",
+        "journal_entries",
+        "journal_lines",
+        "opening_balances",
+      ];
+      const dump: { [key: string]: Json } = { at: new Date().toISOString() };
+      for (const t of tables) {
+        dump[t] = await q(`select * from ${t}`);
+      }
+      return dump;
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const monthReportCsv = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator(z.object({ year: z.number(), month: z.number() }))
+  .handler(async ({ context, data }) => {
+    try {
+      const q = await getQ();
+      const s = await actor(q, context.userId, "reports");
+      const v = await dashboardViews(q, data);
+      const lines = [
+        "View,Metric,AmountEGP",
+        `A,CashIn,${v.viewA.cashIn}`,
+        `A,CashOut,${v.viewA.cashOut}`,
+        `A,CashNet,${v.viewA.cashNet}`,
+        `B,Revenue,${v.viewB.revenue}`,
+      ];
+      if (can(s.role, "seeProfit")) {
+        lines.push(
+          `B,COGS,${v.viewB.cogs}`,
+          `B,PeriodLabor,${v.viewB.periodLabor}`,
+          `B,PeriodExpenses,${v.viewB.periodExpenses}`,
+          `B,Gross,${v.viewB.gross}`,
+          `B,Net,${v.viewB.net}`,
+        );
+      }
+      return { csv: lines.join("\n"), fileName: `month-${data.year}-${data.month}.csv` };
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const partyLedgerCsv = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator(z.object({ kind: z.enum(["supplier", "customer"]) }))
+  .handler(async ({ context, data }) => {
+    try {
+      const q = await getQ();
+      await actor(q, context.userId, "reports");
+      if (data.kind === "supplier") {
+        const rows = await q<{ name: string; doc_date: string; memo: string; amount: string }>(
+          `select s.name, d.doc_date, 'Delivery' as memo, d.total_amount::text as amount
+           from wood_deliveries d join suppliers s on s.id=d.supplier_id
+           union all
+           select s.name, p.doc_date, 'Payment', (-p.amount)::text
+           from supplier_payments p join suppliers s on s.id=p.supplier_id
+           order by 1, 2`,
+        );
+        const csv = ["Name,Date,Memo,Amount", ...rows.map((r) => `${r.name},${r.doc_date},${r.memo},${r.amount}`)].join("\n");
+        return { csv, fileName: "supplier-ledger.csv" };
+      }
+      const rows = await q<{ name: string; doc_date: string; memo: string; amount: string }>(
+        `select c.name, s.doc_date, 'Invoice' as memo, s.revenue::text as amount
+         from sales_transactions s join customers c on c.id=s.customer_id
+         union all
+         select c.name, s.doc_date, 'Invoice cash', (-s.amount_paid)::text
+         from sales_transactions s join customers c on c.id=s.customer_id
+         union all
+         select c.name, p.doc_date, 'Receipt', (-p.amount)::text
+         from customer_payments p join customers c on c.id=p.customer_id
+         order by 1, 2`,
+      );
+      const csv = ["Name,Date,Memo,Amount", ...rows.map((r) => `${r.name},${r.doc_date},${r.memo},${r.amount}`)].join("\n");
+      return { csv, fileName: "customer-ledger.csv" };
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const getShipmentDoc = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator(z.object({ id: z.number() }))
+  .handler(async ({ context, data }) => {
+    try {
+      const q = await getQ();
+      await actor(q, context.userId, "export");
+      const ship = (await q<{
+        id: number;
+        customer: string;
+        customer_phone: string;
+        container_number: string;
+        container_type: string;
+        incoterm: string;
+        revenue_egp: string;
+      }>(`select e.id, c.name as customer, c.phone as customer_phone, e.container_number, e.container_type,
+                 e.incoterm, e.revenue_egp
+         from export_shipments e join customers c on c.id=e.customer_id where e.id=$1`, [data.id]))[0] ?? null;
+      const loads = await q<{ grade: string; bag_weight_kg: string; bags: number }>(
+        `select g.name_en as grade, l.bag_weight_kg, l.bags from shipment_loads l
+         join charcoal_grades g on g.id=l.grade_id where l.shipment_id=$1`,
+        [data.id],
+      );
+      const company = (await q<{
+        legal_name: string;
+        address: string;
+        default_bag_tare_kg: string;
+      }>(`select legal_name, address, default_bag_tare_kg from company_settings where id=1`))[0] ?? null;
+      return { ship, loads, company };
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const getAttendanceDay = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator(z.object({ docDate: z.string() }))
+  .handler(async ({ context, data }) => {
+    try {
+      const q = await getQ();
+      const s = await actor(q, context.userId, "attendance");
+      const workers = await q<{
+        id: number;
+        name: string;
+        job_title: string;
+        base_daily_rate: string;
+        attendance: string | null;
+        bonus: string | null;
+        deduction: string | null;
+        computed_pay: string | null;
+        batch_id: number | null;
+        chamber_id: number | null;
+        notes: string | null;
+      }>(
+        `select w.id, w.name, w.job_title, w.base_daily_rate,
+                l.attendance, l.bonus, l.deduction, l.computed_pay, l.batch_id, l.chamber_id, l.notes
+         from workers w
+         left join daily_labor_logs l on l.worker_id = w.id and l.doc_date = $1
+         where w.is_active
+         order by w.name`,
+        [data.docDate],
+      );
+      const openBatches = await q<{ id: number; chamber_id: number; chamber: string }>(
+        `select b.id, b.chamber_id, ch.name_en as chamber
+         from production_batches b join chambers ch on ch.id=b.chamber_id
+         where b.status <> 'Closed' order by b.chamber_id`,
+      );
+      const hide = !can(s.role, "seeMoney");
+      return {
+        workers: workers.map((w) => ({
+          ...w,
+          base_daily_rate: hide ? null : w.base_daily_rate,
+          bonus: hide ? null : w.bonus,
+          deduction: hide ? null : w.deduction,
+          computed_pay: hide ? null : w.computed_pay,
+        })),
+        openBatches,
+      };
+    } catch (e) {
+      fail(e);
+    }
+  });
