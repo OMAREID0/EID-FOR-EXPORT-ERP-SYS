@@ -1,0 +1,184 @@
+import { cn } from "@/lib/utils";
+import * as Dialog from "@radix-ui/react-dialog";
+import type { ButtonHTMLAttributes, InputHTMLAttributes, KeyboardEvent, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
+
+export function Button({
+  variant = "primary",
+  className,
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & {
+  variant?: "primary" | "ghost" | "danger" | "rail";
+}) {
+  const styles = {
+    primary:
+      "bg-accent text-accent-fg hover:opacity-90 shadow-[0_1px_0_rgba(255,255,255,0.12)_inset]",
+    ghost: "bg-surface text-ink border border-line hover:bg-surface-2",
+    danger: "bg-danger text-accent-fg hover:opacity-90",
+    rail: "bg-transparent text-rail-fg hover:bg-rail-raised border border-rail-line",
+  } as const;
+  return (
+    <button
+      className={cn(
+        "inline-flex min-h-11 items-center justify-center gap-2 rounded-[var(--radius-sm)] px-4 text-sm font-medium transition-opacity duration-[var(--motion-quick)] disabled:opacity-40",
+        styles[variant],
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
+  return (
+    <input
+      {...props}
+      className={cn(
+        "min-h-11 w-full rounded-[var(--radius-sm)] border border-line bg-surface px-3 text-ink outline-none ring-accent/30 focus:ring-2",
+        props.className,
+      )}
+    />
+  );
+}
+
+export function Textarea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  return (
+    <textarea
+      {...props}
+      className={cn(
+        "min-h-24 w-full rounded-[var(--radius-sm)] border border-line bg-surface px-3 py-2 text-ink outline-none ring-accent/30 focus:ring-2",
+        props.className,
+      )}
+    />
+  );
+}
+
+export function Select(props: SelectHTMLAttributes<HTMLSelectElement>) {
+  return (
+    <select
+      {...props}
+      className={cn(
+        "min-h-11 w-full rounded-[var(--radius-sm)] border border-line bg-surface px-3 text-ink outline-none ring-accent/30 focus:ring-2",
+        props.className,
+      )}
+    />
+  );
+}
+
+export function Field({
+  label,
+  children,
+  tone = "paper",
+}: {
+  label: string;
+  children: ReactNode;
+  tone?: "paper" | "rail";
+}) {
+  return (
+    <label className="flex flex-col gap-1.5 text-sm">
+      <span className={tone === "rail" ? "font-medium text-rail-muted" : "font-medium text-ink-soft"}>{label}</span>
+      {children}
+    </label>
+  );
+}
+
+export function Card({
+  className,
+  children,
+}: {
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section
+      className={cn(
+        "rounded-[var(--radius-xl)] border border-line bg-surface p-4 shadow-[var(--shadow-card)] sm:p-5",
+        className,
+      )}
+    >
+      {children}
+    </section>
+  );
+}
+
+export function Badge({
+  tone = "neutral",
+  children,
+}: {
+  tone?: "neutral" | "ok" | "warn" | "ember" | "danger";
+  children: ReactNode;
+}) {
+  const map = {
+    neutral: "bg-bg-sunken text-ink-soft",
+    ok: "bg-ok/12 text-ok",
+    warn: "bg-warn/12 text-warn",
+    ember: "bg-ember/12 text-ember",
+    danger: "bg-danger/12 text-danger",
+  } as const;
+  return (
+    <span className={cn("inline-flex rounded-full px-2.5 py-1 text-xs font-medium", map[tone])}>
+      {children}
+    </span>
+  );
+}
+
+export function Modal({
+  open,
+  onOpenChange,
+  title,
+  children,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  title: string;
+  children: ReactNode;
+}) {
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-40 bg-ink/40" />
+        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 max-h-[90vh] w-[min(92vw,640px)] -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-[var(--radius-xl)] border border-line bg-surface p-5 shadow-[var(--shadow-card)]">
+          <Dialog.Title className="font-display text-xl tracking-tight">{title}</Dialog.Title>
+          <div className="mt-4">{children}</div>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+export function Money({ value, hide }: { value: string | null | undefined; hide?: boolean }) {
+  if (hide || value == null) return <span className="text-ink-faint">—</span>;
+  return <span className="tabular">{value} EGP</span>;
+}
+
+export function todayISO() {
+  const d = new Date();
+  const z = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
+}
+
+export function nonce() {
+  return crypto.randomUUID();
+}
+
+export function onEnterNext(e: KeyboardEvent<HTMLFormElement>) {
+  if (e.key !== "Enter") return;
+  const el = e.target as HTMLElement;
+  if (el.tagName === "TEXTAREA" || el.tagName === "BUTTON") return;
+  e.preventDefault();
+  const form = e.currentTarget;
+  const nodes = Array.from(
+    form.querySelectorAll<HTMLElement>("input, select, textarea, button[type='submit']"),
+  ).filter((n) => !n.hasAttribute("disabled"));
+  const i = nodes.indexOf(el);
+  if (i >= 0 && i < nodes.length - 1) nodes[i + 1]?.focus();
+}
+
+export function downloadText(filename: string, text: string, mime = "text/csv") {
+  const blob = new Blob([text], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
