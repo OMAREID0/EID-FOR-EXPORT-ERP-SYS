@@ -1,0 +1,242 @@
+import { createServerFn } from "@tanstack/react-start";
+import { authMiddleware } from "@/lib/auth/middleware";
+import { z } from "zod";
+import { dashboardViews } from "./dashboard";
+import { ensureStaff, requireRole } from "./posting";
+import { getQ, withTx } from "./tx";
+import { parseCents } from "./decimal";
+import { actor, boot, fail } from "./api-shared";
+
+export const bootstrapPlant = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    try {
+      await boot();
+      return withTx(async (q) => {
+        const { getSessionUser } = await import("@/lib/auth/verify.server");
+        const u = await getSessionUser();
+        await ensureStaff(q, context.userId, u?.email ?? context.userId, u?.email ?? null);
+        const staff = await requireRole(q, context.userId, [
+          "Admin",
+          "Accountant",
+          "SiteSupervisor",
+        ]);
+        const [woodTypes, grades, bags, categories, chambers, company, suppliers, customers, workers] =
+          await Promise.all([
+            q<{ id: number; code: string; name_en: string; name_ar: string; is_active: boolean }>(
+              `select id, code, name_en, name_ar, is_active from wood_types order by id`,
+            ),
+            q<{ id: number; code: string; name_en: string; name_ar: string; is_active: boolean }>(
+              `select id, code, name_en, name_ar, is_active from charcoal_grades order by id`,
+            ),
+            q<{ id: number; kg: string; is_active: boolean }>(`select id, kg, is_active from bag_weights order by kg`),
+            q<{ id: number; code: string; name_en: string; name_ar: string; account_code: string }>(
+              `select id, code, name_en, name_ar, account_code from expense_categories order by id`,
+            ),
+            q<{ id: number; name_en: string; name_ar: string; status: string }>(
+              `select id, name_en, name_ar, status from chambers order by id`,
+            ),
+            q<{
+              legal_name: string;
+              address: string;
+              tax_id: string;
+              phones: string;
+              default_bag_tare_kg: string;
+              yield_warn_min: string;
+              yield_warn_max: string;
+            }>(`select * from company_settings where id = 1`),
+            q<{ id: number; name: string; phone: string; is_active: boolean }>(
+              `select id, name, phone, is_active from suppliers order by name`,
+            ),
+            q<{ id: number; name: string; customer_type: string; phone: string; is_active: boolean }>(
+              `select id, name, customer_type, phone, is_active from customers order by name`,
+            ),
+            q<{ id: number; name: string; job_title: string; base_daily_rate: string; is_active: boolean }>(
+              `select id, name, job_title, base_daily_rate, is_active from workers order by name`,
+            ),
+          ]);
+        return { staff, woodTypes, grades, bags, categories, chambers, company: company[0] ?? null, suppliers, customers, workers };
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const setLanguage = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ language: z.enum(["en", "ar"]) }))
+  .handler(async ({ context, data }) => {
+    const q = await getQ();
+    await q(`update plant_staff set language = $2 where user_id = $1`, [context.userId, data.language]);
+    return { ok: true };
+  });
+
+export const setStaffRole = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ userId: z.string(), role: z.enum(["Admin", "Accountant", "SiteSupervisor"]) }))
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        await actor(q, context.userId, "users");
+        await q(`update plant_staff set role = $2 where user_id = $1`, [data.userId, data.role]);
+        return { ok: true };
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const listStaff = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    try {
+      return await withTx(async (q) => {
+        await actor(q, context.userId, "users");
+        return q<{ user_id: string; display_name: string; email: string | null; role: string; language: string; is_active: boolean }>(
+          `select user_id, display_name, email, role, language, is_active from plant_staff order by display_name`,
+        );
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const getDashboard = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator(z.object({ year: z.number(), month: z.number() }))
+  .handler(async ({ context, data }) => {
+    try {
+      await boot();
+      const q = await getQ();
+      const staff = await actor(q, context.userId, "dashboard");
+      const views = await dashboardViews(q, data);
+      if (staff.role !== "Admin") {
+        return {
+          ...views,
+          viewB: { ...views.viewB, cogs: null, gross: null, net: null, periodLabor: views.viewB.periodLabor, periodExpenses: views.viewB.periodExpenses },
+        };
+      }
+      return views;
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const getHomeSnapshot = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    try {
+      await boot();
+      const q = await getQ();
+      const { getSessionUser } = await import("@/lib/auth/verify.server");
+      const u = await getSessionUser();
+      await ensureStaff(q, context.userId, u?.email ?? context.userId, u?.email ?? null);
+      await requireRole(q, context.userId, ["Admin", "Accountant", "SiteSupervisor"]);
+      const chambers = await q<{
+        id: number;
+        name_en: string;
+        name_ar: string;
+        status: string;
+        batch_id: number | null;
+        wood_type: string | null;
+        wood_tons: string | null;
+        start_doc_date: string | null;
+        batch_status: string | null;
+      }>(
+        `select c.id, c.name_en, c.name_ar, c.status,
+                b.id as batch_id, wt.name_en as wood_type, b.wood_consumed_tons as wood_tons,
+                b.start_doc_date, b.status as batch_status
+         from chambers c
+         left join production_batches b on b.chamber_id = c.id and b.status <> 'Closed'
+         left join wood_types wt on wt.id = b.wood_type_id
+         order by c.id`,
+      );
+      const wood = await q<{ name_en: string; tons: string }>(
+        `select t.name_en, coalesce(sum(l.tons_remaining),0) as tons
+         from wood_types t
+         left join wood_lots l on l.wood_type_id = t.id
+         group by t.id, t.name_en order by t.id`,
+      );
+      const bags = await q<{ grade: string; kg: string; bags: number }>(
+        `select g.name_en as grade, l.bag_weight_kg as kg, coalesce(sum(l.bags_remaining),0)::int as bags
+         from charcoal_grades g
+         left join charcoal_lots l on l.grade_id = g.id
+         group by g.id, g.name_en, l.bag_weight_kg
+         order by g.id, l.bag_weight_kg`,
+      );
+      const workers = await q<{ id: number; name: string; job_title: string }>(
+        `select id, name, job_title from workers where is_active order by name`,
+      );
+      return { chambers, wood, bags, workers };
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const createSupplier = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ name: z.string(), phone: z.string().optional(), notes: z.string().optional() }))
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        await actor(q, context.userId, "wood");
+        const row = (await q<{ id: number }>(
+          `insert into suppliers (name, phone, notes) values ($1,$2,$3) returning id`,
+          [data.name.trim(), data.phone ?? "", data.notes ?? ""],
+        ))[0];
+        return { id: row?.id };
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const createCustomer = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      name: z.string(),
+      customerType: z.enum(["Local", "Export"]),
+      phone: z.string().optional(),
+      notes: z.string().optional(),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        await actor(q, context.userId, "sales");
+        const row = (await q<{ id: number }>(
+          `insert into customers (name, customer_type, phone, notes) values ($1,$2,$3,$4) returning id`,
+          [data.name.trim(), data.customerType, data.phone ?? "", data.notes ?? ""],
+        ))[0];
+        return { id: row?.id };
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const createWorker = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      name: z.string(),
+      jobTitle: z.string(),
+      baseDailyRate: z.string(),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        await actor(q, context.userId, "users");
+        parseCents(data.baseDailyRate);
+        const row = (await q<{ id: number }>(
+          `insert into workers (name, job_title, base_daily_rate) values ($1,$2,$3) returning id`,
+          [data.name.trim(), data.jobTitle, data.baseDailyRate],
+        ))[0];
+        return { id: row?.id };
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
