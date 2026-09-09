@@ -1,11 +1,8 @@
 import { Button, Field, Input } from "@/components/ui";
-import { GROK_PROVIDERS, authClient, authEnabled, signIn } from "@/lib/auth/client";
+import { authClient, authEnabled } from "@/lib/auth/client";
 import { SignInGate } from "@/lib/auth/gates";
 import { useNavigate } from "@tanstack/react-router";
 import { useState, type FormEvent, type ReactNode } from "react";
-
-const DEMO_EMAIL = "admin@plant.local";
-const DEMO_PASSWORD = "ChangeMe!2026";
 
 export function AuthFrame({ children }: { children: ReactNode }) {
   return (
@@ -64,8 +61,8 @@ function SignedInNote() {
 }
 
 function LoginForm() {
-  const [email, setEmail] = useState(DEMO_EMAIL);
-  const [password, setPassword] = useState(DEMO_PASSWORD);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [mode, setMode] = useState<"in" | "up">("in");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -75,7 +72,7 @@ function LoginForm() {
     e.preventDefault();
     setBusy(true);
     setErr(null);
-    const addr = email.trim() === "admin" ? DEMO_EMAIL : email.trim();
+    const addr = email.trim();
     try {
       if (!authEnabled) throw new Error("Sign-in is disabled");
       if (mode === "up") {
@@ -87,20 +84,7 @@ function LoginForm() {
         if (r.error) throw new Error(r.error.message || "Sign up failed");
       } else {
         const r = await authClient.signIn.email({ email: addr, password });
-        if (r.error) {
-          if (addr === DEMO_EMAIL) {
-            const up = await authClient.signUp.email({
-              email: addr,
-              password,
-              name: "Plant Admin",
-            });
-            if (!up.error) {
-              nav({ to: "/" });
-              return;
-            }
-          }
-          throw new Error(r.error.message || "Sign in failed");
-        }
+        if (r.error) throw new Error(r.error.message || "Sign in failed");
       }
       nav({ to: "/" });
     } catch (ex) {
@@ -112,25 +96,16 @@ function LoginForm() {
 
   return (
     <div className="mt-6 space-y-4">
-      {authEnabled ? (
-        GROK_PROVIDERS.map((p) => (
-          <Button
-            key={p.providerId}
-            type="button"
-            variant="rail"
-            className="w-full"
-            onClick={() => signIn(p.providerId, { callbackURL: "/" })}
-          >
-            Continue with {p.label}
-          </Button>
-        ))
-      ) : (
-        <p className="text-sm text-rail-muted">Sign-in is disabled.</p>
-      )}
-      <div className="h-px bg-rail-line" />
+      {!authEnabled ? <p className="text-sm text-rail-muted">Sign-in is disabled.</p> : null}
       <form onSubmit={submit} className="space-y-3">
         <Field label="Email" tone="rail">
-          <Input value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" />
+          <Input
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            autoComplete="username"
+            type="email"
+            required
+          />
         </Field>
         <Field label="Password" tone="rail">
           <Input
@@ -138,11 +113,12 @@ function LoginForm() {
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             autoComplete="current-password"
+            required
           />
         </Field>
         {err ? <p className="text-sm text-ember">{err}</p> : null}
         <Button type="submit" className="w-full" disabled={busy}>
-          {mode === "in" ? "Sign in with email" : "Create plant admin"}
+          {mode === "in" ? "Sign in" : "Create plant admin"}
         </Button>
         <button
           type="button"
@@ -151,7 +127,6 @@ function LoginForm() {
         >
           {mode === "in" ? "Need the first admin account? Create it" : "Have an account? Sign in"}
         </button>
-        <p className="text-xs text-rail-muted">Default admin: {DEMO_EMAIL} / {DEMO_PASSWORD}</p>
       </form>
     </div>
   );
