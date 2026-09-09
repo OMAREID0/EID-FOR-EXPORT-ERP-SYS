@@ -3,7 +3,7 @@
  * Input and catalog values are kg. Wood posting still uses tons (4 d.p.) internally.
  * 1 ton = 1000 kg exactly.
  *
- * Display: ≥ 1000 kg → tons (max 2 d.p.); otherwise kg (max 1 d.p.).
+ * Display: >= 1000 kg -> tons (max 2 d.p.); otherwise kg (max 1 d.p.).
  * Trailing zeros after the decimal are dropped (10 not 10.0 / 10.00).
  */
 
@@ -20,12 +20,12 @@ import {
   type Tons4,
 } from "./decimal.ts";
 
-/** tons scale 4 → kg scale 3: multiply by 100 (1.0000 t = 1000.000 kg). */
+/** tons scale 4 -> kg scale 3: multiply by 100 (1.0000 t = 1000.000 kg). */
 export function tonsToKg(tons: Tons4): Kg3 {
   return tons * 100n;
 }
 
-/** kg scale 3 → tons scale 4: divide by 100 (1000.000 kg = 1.0000 t). */
+/** kg scale 3 -> tons scale 4: divide by 100 (1000.000 kg = 1.0000 t). */
 export function kgToTons(kg: Kg3): Tons4 {
   const sign = kg < 0n ? -1n : 1n;
   const abs = kg < 0n ? -kg : kg;
@@ -82,17 +82,17 @@ export function formatWeightFromTons(tonsInput: string | number | bigint | null 
   }
 }
 
-/** kg typed in the UI → tons string for wood posting. */
+/** kg typed in the UI -> tons string for wood posting. */
 export function kgInputToTons(value: string): string {
   return formatTons(kgToTons(parseKg(value)));
 }
 
-/** kg typed in the UI → stored kg (3 d.p.) for bag weights. */
+/** kg typed in the UI -> stored kg (3 d.p.) for bag weights. */
 export function kgInputToKg(value: string): string {
   return formatKg(parseKg(value));
 }
 
-/** Price per kg → price per ton for wood posting. */
+/** Price per kg -> price per ton for wood posting. */
 export function kgPriceToPerTon(price: string): string {
   return formatCents(parseCents(price) * 1000n);
 }
