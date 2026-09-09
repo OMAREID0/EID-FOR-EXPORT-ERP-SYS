@@ -42,8 +42,8 @@ export async function seedDemo(q: Q) {
       ('Youssef Nabil', 'Supervisor', 600.00)`,
   );
 
-  const citrus = (await q<{ id: number }>(`select id from wood_types where code = 'citrus'`))[0]!;
-  const gradeA = (await q<{ id: number }>(`select id from charcoal_grades where code = 'grade_a'`))[0]!;
+  const lemon = (await q<{ id: number }>(`select id from wood_types where code = 'lemon'`))[0]!;
+  const casuarina = (await q<{ id: number }>(`select id from charcoal_grades where code = 'casuarina'`))[0]!;
   const fuel = (await q<{ id: number }>(`select id from expense_categories where code = 'Fuel'`))[0]!;
   const covers = (await q<{ id: number }>(`select id from expense_categories where code = 'Covers'`))[0]!;
 
@@ -69,10 +69,10 @@ export async function seedDemo(q: Q) {
   await postWoodDelivery(q, {
     docDate: "2026-03-02",
     supplierId: supplier.id,
-    woodTypeId: citrus.id,
+    woodTypeId: lemon.id,
     weightTons: "10.0000",
     pricePerTon: "2000.00",
-    notes: "Demo citrus delivery",
+    notes: "Demo lemon delivery",
     createdBy: SEED_USER,
     clientNonce: "demo-wood-1",
   });
@@ -89,7 +89,7 @@ export async function seedDemo(q: Q) {
 
   const batch = await startBatch(q, {
     chamberId: 1,
-    woodTypeId: citrus.id,
+    woodTypeId: lemon.id,
     woodConsumedTons: "10.0000",
     startDocDate: "2026-03-04",
     createdBy: SEED_USER,
@@ -122,7 +122,7 @@ export async function seedDemo(q: Q) {
     batchId: batch.id,
     totalBags: 150,
     bagWeightKg: "20.000",
-    charcoalGradeId: gradeA.id,
+    charcoalGradeId: casuarina.id,
     endDocDate: "2026-03-08",
   });
   await closeBatch(q, {
@@ -135,7 +135,7 @@ export async function seedDemo(q: Q) {
   await postSale(q, {
     docDate: "2026-03-10",
     customerId: customer.id,
-    gradeId: gradeA.id,
+    gradeId: casuarina.id,
     bagWeightKg: "20.000",
     quantityBags: 100,
     unitPrice: "250.00",

@@ -38,6 +38,8 @@ function Inner() {
               await saveSettings({
                 data: {
                   legalName: String(fd.get("legalName")),
+                  sloganEn: String(fd.get("sloganEn") ?? ""),
+                  sloganAr: String(fd.get("sloganAr") ?? ""),
                   address: String(fd.get("address")),
                   taxId: String(fd.get("taxId")),
                   phones: String(fd.get("phones")),
@@ -55,6 +57,8 @@ function Inner() {
         >
           <Field label={tr("legalName")}><Input name="legalName" defaultValue={c?.legal_name} /></Field>
           <Field label={tr("address")}><Input name="address" defaultValue={c?.address} /></Field>
+          <Field label={tr("sloganEn")}><Input name="sloganEn" defaultValue={c?.slogan_en} /></Field>
+          <Field label={tr("sloganAr")}><Input name="sloganAr" defaultValue={c?.slogan_ar} /></Field>
           <Field label={tr("taxId")}><Input name="taxId" defaultValue={c?.tax_id} /></Field>
           <Field label={tr("phones")}><Input name="phones" defaultValue={c?.phones} /></Field>
           <Field label={tr("tare")}><Input name="tare" defaultValue={c?.default_bag_tare_kg} /></Field>

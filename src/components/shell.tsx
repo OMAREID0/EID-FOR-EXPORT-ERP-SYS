@@ -30,6 +30,7 @@ const ICONS: Record<string, typeof Home> = {
   attendance: Users,
   wood: Wheat,
   inventory: Boxes,
+  charcoalBags: Boxes,
   sales: Coins,
   customers: Users,
   export: Ship,

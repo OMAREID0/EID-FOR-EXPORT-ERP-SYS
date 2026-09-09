@@ -4,37 +4,11 @@ Single-site charcoal plant book: wood FIFO, eight kilns, bag inventory, labor, t
 
 This preview is the full plant ledger in the browser (same posting rules and the March 2026 demo figures). A Windows tray build that writes `Data/plant.db` is the packaged sibling of the same rules; here the database is the app’s local store.
 
-## Clone and run
-
-```bash
-git clone https://github.com/The-Zenitsu/plant-ledger.git
-cd plant-ledger
-npm install
-npm run dev
-```
-
-Open [http://localhost:8080](http://localhost:8080). First install takes a few minutes (Vite, PGLite, Better Auth).
-
-```bash
-npm test          # posting, FIFO, auth, and script tests
-npm run typecheck
-npm run check:auth   # optional: confirm sign-in is on while the dev server is running
-```
-
-Requires **Node.js 22+**. No extra database server: PGLite runs inside the app.
-
 ## How to run
 
-1. Sign in (Google / X, or email).
-2. First signed-in person becomes **Admin**.
-3. Optional local admin: create `admin@plant.local` / `ChangeMe!2026` on the login page (or sign in if it already exists). Username `admin` is accepted as that email.
-
-## Default admin
-
-- Email: `admin@plant.local`
-- Password: `ChangeMe!2026`
-
-Change the password after first login.
+1. Sign in with **email and password** only.
+2. If no users exist yet, open **Need the first admin account? Create it** and register. That first account becomes **Admin**.
+3. Username `admin` is accepted as `admin@plant.local`.
 
 ## Database and backup
 
@@ -50,14 +24,20 @@ Change the password after first login.
 | Accountant | Cash, invoices, revenue, ledgers. **Not** net profit, COGS, FIFO cost, cost/bag |
 | Site supervisor | Chamber board, start/unload, attendance. **No** money |
 
+## Units and catalog
+
+- Enter and store weights in **kg**. Values of 1000 kg or more display as tons (max 2 decimal places); smaller values display as kg (max 1 decimal place). Trailing zeros are dropped (`10 kg`, `10.5 kg`, `10 ton`).
+- Wood species: **Casuarina, Lemon, Mango, Guava** (Arabic + English). Woods has a hub plus a page per species.
+- Charcoal bags are a separate catalog. Admins can **add and edit** bag types (name, weight, price).
+
 ## Demo figures (March 2026) — must match to the piastre
 
 - Vault opening 100,000.00
-- Citrus 10 t × 2,000.00 = 20,000.00
+- Lemon 10 t × 2,000.00 = 20,000.00
 - Pay supplier 8,000.00 cash → AP 12,000.00, vault 92,000.00
 - Batch B1 consumes 10 t, FIFO wood 20,000.00
 - Fuel 2,000 + covers 1,000 → vault 89,000.00
-- Close 150 × 20 kg GradeA → 3.0000 t, yield 30.0000%, cost/bag 153.333333, lot 23,000.00
+- Close 150 × 20 kg Casuarina → 3.0000 t, yield 30.0000%, cost/bag 153.333333, lot 23,000.00
 - Sale 100 bags × 250.00 = 25,000.00, cash 15,000.00, AR 10,000.00, COGS 15,333.33
 - Remaining 50 bags valued 7,666.67; vault 104,000.00
 - View B net 9,666.67 · View A cash net 4,000.00 (not the same number)

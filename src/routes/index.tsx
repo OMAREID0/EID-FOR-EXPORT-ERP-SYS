@@ -1,6 +1,6 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Badge, Button, Card, Field, Input, Modal, Money, Select, todayISO } from "@/components/ui";
+import { Badge, Button, Card, Field, Input, Modal, Money, Select, WeightInput, WeightPair, todayISO } from "@/components/ui";
 import {
   getClosePreview,
   getDashboard,
@@ -10,6 +10,8 @@ import {
   saveCloseBatch,
   saveStartBatch,
 } from "@/lib/plant/api";
+import { locName } from "@/lib/plant/i18n";
+import { kgInputToTons } from "@/lib/plant/units";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -35,12 +37,18 @@ function HomePage() {
 }
 
 function HomeInner() {
-  const { role, allow, tr, boot } = usePlant();
+  const { role, allow, boot } = usePlant();
   if (role === "SiteSupervisor" || !allow("dashboard")) {
     return <ChamberHome />;
   }
   return <AdminHome company={boot?.company} />;
 }
+
+type PlantBootCompany = {
+  legal_name?: string;
+  slogan_en?: string;
+  slogan_ar?: string;
+} | null | undefined;
 
 function AdminHome({ company }: { company: PlantBootCompany }) {
   const { tr, allow, lang } = usePlant();
@@ -64,46 +72,53 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
     ];
   }, [data, allow, tr]);
 
+  const slogan = lang === "ar" ? company?.slogan_ar : company?.slogan_en;
+
   return (
-    <div className="space-y-5">
-      <header className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="font-display text-3xl tracking-tight">{company?.legal_name ?? tr("app")}</h1>
-          <p className="text-sm text-ink-soft">{tr("demoPinned")}</p>
+    <div className="space-y-10">
+      <header className="space-y-6 pt-4">
+        <div className="text-center">
+          <h1 className="font-display text-4xl tracking-tight sm:text-5xl">
+            {company?.legal_name ?? tr("app")}
+          </h1>
+          {slogan ? (
+            <p className="mx-auto mt-3 max-w-xl text-sm text-ink-soft sm:text-base">{slogan}</p>
+          ) : null}
         </div>
-        <div className="flex gap-2">
-          <Select value={String(month)} onChange={(e) => setMonth(Number(e.target.value))}>
+        <div className="flex flex-wrap items-center justify-center gap-3">
+          <Select value={String(month)} onChange={(e) => setMonth(Number(e.target.value))} className="w-24">
             {Array.from({ length: 12 }, (_, i) => (
               <option key={i + 1} value={i + 1}>
                 {i + 1}
               </option>
             ))}
           </Select>
-          <Select value={String(year)} onChange={(e) => setYear(Number(e.target.value))}>
+          <Select value={String(year)} onChange={(e) => setYear(Number(e.target.value))} className="w-28">
             {[2026, now.getFullYear()].filter((y, i, a) => a.indexOf(y) === i).map((y) => (
               <option key={y} value={y}>{y}</option>
             ))}
           </Select>
         </div>
+        <p className="text-center text-xs text-ink-faint">{tr("demoPinned")}</p>
       </header>
 
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid gap-6 md:grid-cols-2">
           <Card>
             <p className="text-xs font-medium tracking-wide text-ink-faint uppercase">{tr("viewA")}</p>
             {data ? (
-              <dl className="mt-3 grid grid-cols-3 gap-3">
+              <dl className="mt-4 grid grid-cols-3 gap-3">
                 <Stat label={tr("cashIn")} value={data.viewA.cashIn} />
                 <Stat label={tr("cashOut")} value={data.viewA.cashOut} />
                 <Stat label={tr("cashNet")} value={data.viewA.cashNet} />
               </dl>
             ) : (
-              <p className="mt-3 text-sm text-ink-soft">Cash in 15,000.00 − out 11,000.00…</p>
+              <p className="mt-4 text-sm text-ink-soft">Cash in 15,000.00 − out 11,000.00…</p>
             )}
           </Card>
           <Card>
             <p className="text-xs font-medium tracking-wide text-ink-faint uppercase">{tr("viewB")}</p>
             {data ? (
-              <dl className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
                 <Stat label={tr("revenue")} value={data.viewB.revenue} />
                 {allow("seeProfit") ? (
                   <>
@@ -115,7 +130,7 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
                 )}
               </dl>
             ) : (
-              <p className="mt-3 text-sm text-ink-soft">Inventory-adjusted month…</p>
+              <p className="mt-4 text-sm text-ink-soft">Inventory-adjusted month…</p>
             )}
           </Card>
         </div>
@@ -140,13 +155,13 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
       {data?.chambers?.length ? (
         <Card>
           <h2 className="font-display text-xl">{tr("chambers")}</h2>
-          <p className="text-sm text-ink-soft">{tr("closedMonth")}</p>
-          <div className="mt-3 overflow-x-auto">
+          <p className="mt-1 text-sm text-ink-soft">{tr("closedMonth")}</p>
+          <div className="mt-4 overflow-x-auto">
             <table className="w-full text-sm">
               <thead className="text-left text-ink-faint">
                 <tr>
                   <th className="py-2">{tr("chamber")}</th>
-                  <th>{tr("tons")}</th>
+                  <th>{tr("weight")}</th>
                   <th>{tr("yield")}</th>
                   {allow("seeCost") ? <th>{tr("totalBatchCost")}</th> : null}
                 </tr>
@@ -154,8 +169,8 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
               <tbody>
                 {data.chambers.map((c) => (
                   <tr key={`${c.chamber_id}-${c.output_tons}`} className="border-t border-line">
-                    <td className="py-2">{c.chamber}</td>
-                    <td className="tabular">{c.output_tons}</td>
+                    <td className="py-3">{c.chamber}</td>
+                    <td><WeightPair tons={c.output_tons} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
                     <td className="tabular">{Number(c.yield_percent).toFixed(2)}%</td>
                     {allow("seeCost") ? <td className="tabular">{c.total_batch_cost}</td> : null}
                   </tr>
@@ -176,8 +191,6 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
     </div>
   );
 }
-
-type PlantBootCompany = { legal_name?: string } | undefined;
 
 function groupMoney(value: string) {
   if (value === "—" || !/^-?\d+(\.\d+)?$/.test(value)) return value;
@@ -220,7 +233,7 @@ function ChamberGrid({
   const [closeFor, setCloseFor] = useState<number | null>(null);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       {!compact ? (
         <div>
           <h1 className="font-display text-3xl">{tr("chambers")}</h1>
@@ -244,7 +257,8 @@ function ChamberGrid({
             </div>
             {c.batch_id ? (
               <p className="mt-3 text-sm text-ink-soft">
-                B{c.batch_id} · {c.wood_type} · {c.wood_tons} t
+                B{c.batch_id} · {lang === "ar" ? (c.wood_type_ar ?? c.wood_type) : c.wood_type} ·{" "}
+                <WeightPair tons={c.wood_tons} kgLabel={tr("kg")} tonLabel={tr("ton")} />
               </p>
             ) : (
               <p className="mt-3 text-sm text-ink-faint">{allow("startBatch") ? tr("startBatch") : "\u00a0"}</p>
@@ -258,24 +272,30 @@ function ChamberGrid({
           </button>
         ))}
       </div>
-      <div className="grid gap-3 md:grid-cols-2">
+      <div className="grid gap-4 md:grid-cols-2">
         <Card>
           <h3 className="text-sm font-medium text-ink-soft">{tr("woodOnHand")}</h3>
-          <ul className="mt-2 space-y-1 text-sm">
+          <ul className="mt-3 space-y-2 text-sm">
             {snap.wood.map((w) => (
-              <li key={w.name_en} className="flex justify-between">
-                <span>{w.name_en}</span>
-                <span className="tabular">{w.tons} t</span>
+              <li key={w.code} className="flex justify-between gap-3">
+                {allow("wood") ? (
+                  <Link to="/woods/$code" params={{ code: w.code }} className="underline-offset-2 hover:underline">
+                    {locName(lang, w)}
+                  </Link>
+                ) : (
+                  <span>{locName(lang, w)}</span>
+                )}
+                <WeightPair tons={w.tons} kgLabel={tr("kg")} tonLabel={tr("ton")} />
               </li>
             ))}
           </ul>
         </Card>
         <Card>
           <h3 className="text-sm font-medium text-ink-soft">{tr("bagsOnHand")}</h3>
-          <ul className="mt-2 space-y-1 text-sm">
+          <ul className="mt-3 space-y-2 text-sm">
             {snap.bags.filter((b) => b.kg && Number(b.bags) > 0).map((b) => (
-              <li key={`${b.grade}-${b.kg}`} className="flex justify-between">
-                <span>{b.grade} {b.kg}kg</span>
+              <li key={`${b.grade}-${b.kg}`} className="flex justify-between gap-3">
+                <span>{lang === "ar" ? b.grade_ar : b.grade} {b.kg}{tr("kg")}</span>
                 <span className="tabular">{b.bags}</span>
               </li>
             ))}
@@ -291,7 +311,7 @@ function ChamberGrid({
           await reload();
           await onRefresh();
         }}
-        types={(boot?.woodTypes ?? []) as { id: number; name_en: string }[]}
+        types={(boot?.woodTypes ?? []) as { id: number; name_en: string; name_ar: string }[]}
       />
       <BatchModal
         batchId={closeFor}
@@ -321,11 +341,11 @@ function StartModal({
   chamberId: number | null;
   onClose: () => void;
   onSaved: () => void;
-  types: { id: number; name_en: string }[];
+  types: { id: number; name_en: string; name_ar: string }[];
 }) {
-  const { tr } = usePlant();
+  const { tr, lang } = usePlant();
   const [woodTypeId, setWoodTypeId] = useState<number>(types[0]?.id ?? 1);
-  const [tons, setTons] = useState("10.0000");
+  const [weight, setWeight] = useState("10000");
   const [date, setDate] = useState(todayISO());
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -341,7 +361,12 @@ function StartModal({
           setBusy(true);
           try {
             await saveStartBatch({
-              data: { chamberId, woodTypeId, woodConsumedTons: tons, startDocDate: date },
+              data: {
+                chamberId,
+                woodTypeId,
+                woodConsumedTons: kgInputToTons(weight),
+                startDocDate: date,
+              },
             });
             toast.success(tr("success"));
             onSaved();
@@ -355,13 +380,15 @@ function StartModal({
         <Field label={tr("woodType")}>
           <Select value={String(woodTypeId)} onChange={(e) => setWoodTypeId(Number(e.target.value))}>
             {types.map((t) => (
-              <option key={t.id} value={t.id}>{t.name_en}</option>
+              <option key={t.id} value={t.id}>{locName(lang, t)}</option>
             ))}
           </Select>
         </Field>
-        <Field label={tr("consumeTons")}>
-          <Input value={tons} onChange={(e) => setTons(e.target.value)} />
-        </Field>
+        <WeightInput
+          label={tr("consumeTons")}
+          value={weight}
+          onChange={setWeight}
+        />
         <Field label={tr("docDate")}>
           <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         </Field>
@@ -385,9 +412,11 @@ function BatchModal({
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const { tr, allow, boot } = usePlant();
+  const { tr, allow, boot, lang } = usePlant();
   const [preview, setPreview] = useState<Awaited<ReturnType<typeof getClosePreview>> | null>(null);
   const [bags, setBags] = useState("150");
+  const bagTypes = boot?.bagTypes ?? [];
+  const [bagTypeId, setBagTypeId] = useState<number>(bagTypes[0]?.id ?? 0);
   const [kg, setKg] = useState("20.000");
   const [gradeId, setGradeId] = useState(1);
   const [date, setDate] = useState(todayISO());
@@ -398,9 +427,13 @@ function BatchModal({
     void getClosePreview({ data: { batchId } }).then((p) => {
       setPreview(p);
       if (p.totalBags) setBags(String(p.totalBags));
-      if (p.bagWeightKg) setKg(String(p.bagWeightKg));
+      if (p.bagWeightKg) {
+        setKg(String(p.bagWeightKg));
+        const match = bagTypes.find((b) => String(b.weight_kg) === String(p.bagWeightKg));
+        if (match) setBagTypeId(match.id);
+      }
     });
-  }, [batchId]);
+  }, [batchId, bagTypes]);
 
   const status = preview?.batch.status;
 
@@ -412,7 +445,7 @@ function BatchModal({
           <ul className="space-y-1 rounded-[var(--radius-md)] bg-bg-sunken p-3">
             {preview.layers.map((l) => (
               <li key={l.lotId} className="flex justify-between">
-                <span>Lot {l.lotId} · {l.takeTons} t</span>
+                <span>Lot {l.lotId} · <WeightPair tons={l.takeTons} kgLabel={tr("kg")} tonLabel={tr("ton")} /></span>
                 <Money value={l.layerCost} hide={!allow("seeCost")} />
               </li>
             ))}
@@ -482,17 +515,32 @@ function BatchModal({
               <Field label={tr("bags")}>
                 <Input value={bags} onChange={(e) => setBags(e.target.value)} />
               </Field>
-              <Field label={tr("bagWeight")}>
-                <Select value={kg} onChange={(e) => setKg(e.target.value)}>
-                  {(boot?.bags ?? []).map((b) => (
-                    <option key={b.id} value={String(b.kg)}>{String(b.kg)}</option>
-                  ))}
+              <Field label={tr("bagType")}>
+                <Select
+                  value={String(bagTypeId || kg)}
+                  onChange={(e) => {
+                    const id = Number(e.target.value);
+                    setBagTypeId(id);
+                    const bt = bagTypes.find((b) => b.id === id);
+                    if (bt) setKg(String(bt.weight_kg));
+                    else setKg(e.target.value);
+                  }}
+                >
+                  {bagTypes.length
+                    ? bagTypes.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {locName(lang, b)} · {b.weight_kg} {tr("kg")}
+                        </option>
+                      ))
+                    : (boot?.bags ?? []).map((b) => (
+                        <option key={b.id} value={String(b.kg)}>{String(b.kg)} {tr("kg")}</option>
+                      ))}
                 </Select>
               </Field>
               <Field label={tr("grade")}>
                 <Select value={String(gradeId)} onChange={(e) => setGradeId(Number(e.target.value))}>
                   {(boot?.grades ?? []).map((g) => (
-                    <option key={g.id} value={g.id}>{g.name_en}</option>
+                    <option key={g.id} value={g.id}>{locName(lang, g)}</option>
                   ))}
                 </Select>
               </Field>

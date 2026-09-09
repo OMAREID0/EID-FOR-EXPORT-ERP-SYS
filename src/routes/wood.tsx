@@ -1,8 +1,10 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, Field, Input, Modal, Select, nonce, onEnterNext, todayISO } from "@/components/ui";
+import { Button, Card, Field, Input, Modal, Select, WeightInput, WeightPair, nonce, onEnterNext, todayISO } from "@/components/ui";
 import { createSupplier, listWood, saveSupplierPayment, saveWoodDelivery } from "@/lib/plant/api";
-import { createFileRoute } from "@tanstack/react-router";
+import { locName } from "@/lib/plant/i18n";
+import { kgInputToTons, kgPriceToPerTon } from "@/lib/plant/units";
+import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -17,9 +19,10 @@ function Page() {
 }
 
 function WoodInner() {
-  const { tr, boot, reload } = usePlant();
+  const { tr, boot, reload, lang } = usePlant();
   const [data, setData] = useState<Awaited<ReturnType<typeof listWood>> | null>(null);
   const [open, setOpen] = useState<"d" | "p" | "s" | null>(null);
+  const [lockTypeId, setLockTypeId] = useState<number | undefined>(undefined);
   async function load() {
     setData(await listWood());
   }
@@ -28,15 +31,41 @@ function WoodInner() {
   }, []);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="font-display text-3xl">{tr("wood")}</h1>
         <div className="flex gap-2">
           <Button variant="ghost" onClick={() => setOpen("s")}>{tr("add")} {tr("supplier")}</Button>
           <Button variant="ghost" onClick={() => setOpen("p")}>{tr("supplierPay")}</Button>
-          <Button onClick={() => setOpen("d")}>{tr("delivery")}</Button>
+          <Button onClick={() => { setLockTypeId(undefined); setOpen("d"); }}>{tr("delivery")}</Button>
         </div>
       </div>
+
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {(data?.types ?? boot?.woodTypes ?? []).map((b) => {
+          const incoming = "incoming_tons" in b ? String(b.incoming_tons) : "0";
+          const remaining = "remaining_tons" in b ? String(b.remaining_tons) : "0";
+          return (
+            <Link
+              key={b.code}
+              to="/woods/$code"
+              params={{ code: b.code }}
+              className="block"
+            >
+              <Card className="h-full transition-colors hover:border-accent/40">
+                <p className="font-display text-2xl tracking-tight">{locName(lang, b)}</p>
+                <p className="mt-3 text-xs font-medium tracking-wide text-ink-faint uppercase">{tr("incoming")}</p>
+                <p className="mt-1 text-sm"><WeightPair tons={incoming} kgLabel={tr("kg")} tonLabel={tr("ton")} /></p>
+                <p className="mt-3 text-xs font-medium tracking-wide text-ink-faint uppercase">{tr("remaining")}</p>
+                <p className="mt-1 font-display text-xl tabular">
+                  <WeightPair tons={remaining} kgLabel={tr("kg")} tonLabel={tr("ton")} />
+                </p>
+              </Card>
+            </Link>
+          );
+        })}
+      </div>
+
       <div className="grid gap-3 md:grid-cols-3">
         {(data?.balances ?? []).map((b) => (
           <Card key={b.id}>
@@ -53,7 +82,7 @@ function WoodInner() {
               <th className="py-2">{tr("docDate")}</th>
               <th>{tr("supplier")}</th>
               <th>{tr("woodType")}</th>
-              <th>{tr("tons")}</th>
+              <th>{tr("weight")}</th>
               <th>{tr("amount")}</th>
             </tr>
           </thead>
@@ -62,8 +91,8 @@ function WoodInner() {
               <tr key={d.id as number} className="border-t border-line">
                 <td className="py-2">{String(d.doc_date).slice(0, 10)}</td>
                 <td>{String(d.supplier)}</td>
-                <td>{String(d.wood_type)}</td>
-                <td className="tabular">{String(d.weight_tons)}</td>
+                <td>{lang === "ar" ? String(d.wood_type_ar ?? d.wood_type) : String(d.wood_type)}</td>
+                <td><WeightPair tons={String(d.weight_tons)} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
                 <td className="tabular">{String(d.total_amount)}</td>
               </tr>
             ))}
@@ -72,6 +101,7 @@ function WoodInner() {
       </Card>
       <Modal open={open === "d"} onOpenChange={(o) => !o && setOpen(null)} title={tr("delivery")}>
         <DeliveryForm
+          lockTypeId={lockTypeId}
           onDone={async () => {
             setOpen(null);
             await load();
@@ -113,9 +143,19 @@ function WoodInner() {
   );
 }
 
-function DeliveryForm({ onDone }: { onDone: () => void }) {
-  const { tr, boot } = usePlant();
+export function DeliveryForm({
+  onDone,
+  lockTypeId,
+}: {
+  onDone: () => void;
+  lockTypeId?: number;
+}) {
+  const { tr, boot, lang } = usePlant();
   const [docDate, setDocDate] = useState(todayISO());
+  const [weight, setWeight] = useState("10000");
+  const [price, setPrice] = useState("2.00");
+  const types = boot?.woodTypes ?? [];
+  const defaultType = lockTypeId ?? types[0]?.id;
   return (
     <form
       className="space-y-3"
@@ -129,8 +169,8 @@ function DeliveryForm({ onDone }: { onDone: () => void }) {
               docDate,
               supplierId: Number(fd.get("supplierId")),
               woodTypeId: Number(fd.get("woodTypeId")),
-              weightTons: String(fd.get("weightTons")),
-              pricePerTon: String(fd.get("pricePerTon")),
+              weightTons: kgInputToTons(weight),
+              pricePerTon: kgPriceToPerTon(price),
               notes: String(fd.get("notes") ?? ""),
               clientNonce: nonce(),
             },
@@ -147,10 +187,19 @@ function DeliveryForm({ onDone }: { onDone: () => void }) {
         <Select name="supplierId">{(boot?.suppliers ?? []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select>
       </Field>
       <Field label={tr("woodType")}>
-        <Select name="woodTypeId">{(boot?.woodTypes ?? []).map((s) => <option key={s.id} value={s.id}>{s.name_en}</option>)}</Select>
+        <Select name="woodTypeId" defaultValue={defaultType ? String(defaultType) : undefined} disabled={lockTypeId != null}>
+          {types.map((s) => <option key={s.id} value={s.id}>{locName(lang, s)}</option>)}
+        </Select>
+        {lockTypeId != null ? <input type="hidden" name="woodTypeId" value={lockTypeId} /> : null}
       </Field>
-      <Field label={tr("consumeTons")}><Input name="weightTons" defaultValue="10.0000" /></Field>
-      <Field label={tr("unitPrice")}><Input name="pricePerTon" defaultValue="2000.00" /></Field>
+      <WeightInput
+        label={tr("weightKg")}
+        value={weight}
+        onChange={setWeight}
+      />
+      <Field label={tr("pricePerKg")}>
+        <Input value={price} onChange={(e) => setPrice(e.target.value)} inputMode="decimal" />
+      </Field>
       <Field label={tr("notes")}><Input name="notes" /></Field>
       <Button type="submit">{tr("confirm")}</Button>
     </form>

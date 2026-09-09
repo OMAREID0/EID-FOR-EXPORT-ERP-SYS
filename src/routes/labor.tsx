@@ -36,7 +36,7 @@ function Inner() {
         {(data?.balances ?? []).map((b) => (
           <Card key={b.id}>
             <p>{b.name}</p>
-            <p className="font-display text-2xl tabular">{b.balance ?? "\u2014"}</p>
+            <p className="font-display text-2xl tabular">{b.balance ?? "—"}</p>
           </Card>
         ))}
       </div>
@@ -56,7 +56,7 @@ function Inner() {
                 <td className="py-2">{String(l.doc_date).slice(0, 10)}</td>
                 <td>{String(l.worker)}</td>
                 <td>{String(l.attendance)}</td>
-                <td className="tabular">{l.computed_pay != null ? String(l.computed_pay) : "\u2014"}</td>
+                <td className="tabular">{l.computed_pay != null ? String(l.computed_pay) : "—"}</td>
               </tr>
             ))}
           </tbody>

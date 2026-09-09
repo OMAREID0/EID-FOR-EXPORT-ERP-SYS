@@ -405,7 +405,7 @@ export async function closeBatch(
     q,
     `select yield_warn_min, yield_warn_max from company_settings where id = 1`,
   );
-  const ymin = parseTons(String(settings.yield_warn_min));
+  const ymin = parseTons(String(settings.yield_warn_min)); // 4dp pct stored numeric 9,4 — parse as 4
   const ymax = parseTons(String(settings.yield_warn_max));
   const abnormal = yld < ymin || yld > ymax;
   if (abnormal && !args.acceptAbnormalYield) {
@@ -537,3 +537,5 @@ export async function reopenBatch(
   );
   await audit(q, args.userId, "ProductionBatch", args.batchId, "Reopen", b, { status: "Unloading" }, args.reason);
 }
+
+/* ─────────────── charcoal fifo helpers ─────────────── */

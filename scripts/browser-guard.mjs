@@ -17,6 +17,7 @@ export function checkedUrl(url) {
   } catch {
     fail(`not a valid URL: ${url}`);
   }
+  // Rules out file:, data:, chrome:, view-source:.
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     fail(`only http/https URLs are allowed, got ${parsed.protocol} in ${url}`);
   }
@@ -31,6 +32,7 @@ export function checkedUrl(url) {
 
 /** Absolute `target` if it is strictly inside `allowedDirs`, else exit 1. */
 export function checkedOutputPath(target, allowedDirs, label = "screenshot") {
+  // Resolve first so `..` cannot slip past the prefix check.
   const abs = resolve(target);
   const allowed = allowedDirs.some((dir) => abs.startsWith(dir.endsWith(sep) ? dir : dir + sep));
   if (!allowed) {

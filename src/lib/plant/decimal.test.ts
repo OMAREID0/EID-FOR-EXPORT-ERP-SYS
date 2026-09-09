@@ -7,6 +7,7 @@ import {
   charcoalCogsLines,
   costPerBag6,
   formatCents,
+  formatKg,
   formatPct4,
   formatRate6,
   formatTons,
@@ -20,6 +21,15 @@ import {
 } from "./decimal.ts";
 import { consumeCharcoalFifo, consumeWoodFifo } from "./fifo.ts";
 import { PlantError } from "./errors.ts";
+import {
+  formatWeightFromKg,
+  formatWeightFromTons,
+  kgInputToKg,
+  kgInputToTons,
+  kgPriceToPerTon,
+  kgToTons,
+  tonsToKg,
+} from "./units.ts";
 
 describe("rounding", () => {
   it("midpoint away from zero on money", () => {
@@ -58,6 +68,33 @@ describe("demo formulas T13-T16", () => {
     assert.equal(DEMO.viewBRevenue - DEMO.viewBCogs, DEMO.viewBNet);
     assert.equal(DEMO.cashIn - DEMO.cashOut, DEMO.cashNet);
     assert.notEqual(DEMO.cashNet, DEMO.viewBNet);
+  });
+});
+
+describe("kg/ton conversion 1 t = 1000 kg", () => {
+  it("converts both ways without drift", () => {
+    assert.equal(formatKg(tonsToKg(parseTons("1.0000"))), "1000.000");
+    assert.equal(formatTons(kgToTons(parseKg("1000.000"))), "1.0000");
+    assert.equal(formatKg(tonsToKg(parseTons("10.0000"))), "10000.000");
+    assert.equal(formatTons(kgToTons(parseKg("10000.000"))), "10.0000");
+    assert.equal(kgInputToTons("10000"), "10.0000");
+    assert.equal(kgInputToKg("20"), "20.000");
+    assert.equal(kgPriceToPerTon("2.00"), "2000.00");
+  });
+  it("displays kg below 1000 and tons at or above 1000, trimming zeros", () => {
+    assert.deepEqual(formatWeightFromKg("10"), { value: "10", unit: "kg" });
+    assert.deepEqual(formatWeightFromKg("10.5"), { value: "10.5", unit: "kg" });
+    assert.deepEqual(formatWeightFromKg("10.0"), { value: "10", unit: "kg" });
+    assert.deepEqual(formatWeightFromKg("10.54"), { value: "10.5", unit: "kg" });
+    assert.deepEqual(formatWeightFromKg("999.9"), { value: "999.9", unit: "kg" });
+    assert.deepEqual(formatWeightFromKg("1000"), { value: "1", unit: "ton" });
+    assert.deepEqual(formatWeightFromKg("10000"), { value: "10", unit: "ton" });
+    assert.deepEqual(formatWeightFromKg("10250"), { value: "10.25", unit: "ton" });
+    assert.deepEqual(formatWeightFromKg("10200"), { value: "10.2", unit: "ton" });
+    assert.deepEqual(formatWeightFromKg("20"), { value: "20", unit: "kg" });
+    assert.deepEqual(formatWeightFromTons("10.0000"), { value: "10", unit: "ton" });
+    assert.deepEqual(formatWeightFromTons("0.0200"), { value: "20", unit: "kg" });
+    assert.deepEqual(formatWeightFromTons("3.0000"), { value: "3", unit: "ton" });
   });
 });
 

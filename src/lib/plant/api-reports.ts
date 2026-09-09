@@ -26,6 +26,8 @@ export const saveSettings = createServerFn({ method: "POST" })
   .validator(
     z.object({
       legalName: z.string(),
+      sloganEn: z.string().optional(),
+      sloganAr: z.string().optional(),
       address: z.string(),
       taxId: z.string(),
       phones: z.string(),
@@ -40,11 +42,13 @@ export const saveSettings = createServerFn({ method: "POST" })
         await actor(q, context.userId, "settings");
         await q(
           `update company_settings set
-             legal_name=$1, address=$2, tax_id=$3, phones=$4,
-             default_bag_tare_kg=$5, yield_warn_min=$6, yield_warn_max=$7
+             legal_name=$1, slogan_en=$2, slogan_ar=$3, address=$4, tax_id=$5, phones=$6,
+             default_bag_tare_kg=$7, yield_warn_min=$8, yield_warn_max=$9
            where id=1`,
           [
             data.legalName,
+            data.sloganEn ?? "",
+            data.sloganAr ?? "",
             data.address,
             data.taxId,
             data.phones,
@@ -78,6 +82,7 @@ export const backupJson = createServerFn({ method: "GET" })
         "batch_wood_layers",
         "batch_direct_costs",
         "charcoal_lots",
+        "bag_types",
         "sales_transactions",
         "sale_lines_consumed",
         "customer_payments",
@@ -187,16 +192,18 @@ export const getShipmentDoc = createServerFn({ method: "GET" })
       }>(`select e.id, c.name as customer, c.phone as customer_phone, e.container_number, e.container_type,
                  e.incoterm, e.revenue_egp
          from export_shipments e join customers c on c.id=e.customer_id where e.id=$1`, [data.id]))[0] ?? null;
-      const loads = await q<{ grade: string; bag_weight_kg: string; bags: number }>(
-        `select g.name_en as grade, l.bag_weight_kg, l.bags from shipment_loads l
+      const loads = await q<{ grade: string; grade_ar: string; bag_weight_kg: string; bags: number }>(
+        `select g.name_en as grade, g.name_ar as grade_ar, l.bag_weight_kg, l.bags from shipment_loads l
          join charcoal_grades g on g.id=l.grade_id where l.shipment_id=$1`,
         [data.id],
       );
       const company = (await q<{
         legal_name: string;
+        slogan_en: string;
+        slogan_ar: string;
         address: string;
         default_bag_tare_kg: string;
-      }>(`select legal_name, address, default_bag_tare_kg from company_settings where id=1`))[0] ?? null;
+      }>(`select legal_name, slogan_en, slogan_ar, address, default_bag_tare_kg from company_settings where id=1`))[0] ?? null;
       return { ship, loads, company };
     } catch (e) {
       fail(e);

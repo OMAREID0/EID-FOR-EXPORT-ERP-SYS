@@ -2,6 +2,7 @@ import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, Field, Input, Modal, Select, nonce, onEnterNext, todayISO } from "@/components/ui";
 import { listSales, saveCustomerPayment, saveSale } from "@/lib/plant/api";
+import { locName } from "@/lib/plant/i18n";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -17,9 +18,12 @@ function Page() {
 }
 
 function SalesInner() {
-  const { tr, boot } = usePlant();
+  const { tr, boot, lang } = usePlant();
   const [data, setData] = useState<Awaited<ReturnType<typeof listSales>> | null>(null);
   const [open, setOpen] = useState<"s" | "p" | null>(null);
+  const bagTypes = boot?.bagTypes ?? [];
+  const [bagTypeId, setBagTypeId] = useState<number>(bagTypes[0]?.id ?? 0);
+  const selectedBag = bagTypes.find((b) => b.id === bagTypeId) ?? bagTypes[0];
   async function load() {
     setData(await listSales());
   }
@@ -51,6 +55,7 @@ function SalesInner() {
             <tr>
               <th className="py-2">{tr("docDate")}</th>
               <th>{tr("customer")}</th>
+              <th>{tr("grade")}</th>
               <th>{tr("bags")}</th>
               <th>{tr("revenue")}</th>
               <th>{tr("amountPaid")}</th>
@@ -61,6 +66,7 @@ function SalesInner() {
               <tr key={s.id as number} className="border-t border-line">
                 <td className="py-2">{String(s.doc_date).slice(0, 10)}</td>
                 <td>{String(s.customer)}</td>
+                <td>{lang === "ar" ? String(s.grade_ar ?? s.grade) : String(s.grade)}</td>
                 <td className="tabular">{String(s.quantity_bags)}</td>
                 <td className="tabular">{String(s.revenue)}</td>
                 <td className="tabular">{String(s.amount_paid)}</td>
@@ -82,7 +88,7 @@ function SalesInner() {
                   docDate: String(fd.get("docDate")),
                   customerId: Number(fd.get("customerId")),
                   gradeId: Number(fd.get("gradeId")),
-                  bagWeightKg: String(fd.get("bagWeightKg")),
+                  bagWeightKg: String(selectedBag?.weight_kg ?? fd.get("bagWeightKg") ?? "20.000"),
                   quantityBags: Number(fd.get("quantityBags")),
                   unitPrice: String(fd.get("unitPrice")),
                   amountPaid: String(fd.get("amountPaid")),
@@ -104,13 +110,28 @@ function SalesInner() {
             <Select name="customerId">{(boot?.customers ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select>
           </Field>
           <Field label={tr("grade")}>
-            <Select name="gradeId">{(boot?.grades ?? []).map((g) => <option key={g.id} value={g.id}>{g.name_en}</option>)}</Select>
+            <Select name="gradeId">{(boot?.grades ?? []).map((g) => <option key={g.id} value={g.id}>{locName(lang, g)}</option>)}</Select>
           </Field>
-          <Field label={tr("bagWeight")}>
-            <Select name="bagWeightKg">{(boot?.bags ?? []).map((b) => <option key={b.id} value={String(b.kg)}>{String(b.kg)}</option>)}</Select>
+          <Field label={tr("bagType")}>
+            {bagTypes.length ? (
+              <Select
+                value={String(selectedBag?.id ?? "")}
+                onChange={(e) => setBagTypeId(Number(e.target.value))}
+              >
+                {bagTypes.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {locName(lang, b)} · {b.weight_kg} {tr("kg")}
+                  </option>
+                ))}
+              </Select>
+            ) : (
+              <Select name="bagWeightKg">{(boot?.bags ?? []).map((b) => <option key={b.id} value={String(b.kg)}>{String(b.kg)}</option>)}</Select>
+            )}
           </Field>
           <Field label={tr("qtyBags")}><Input name="quantityBags" defaultValue="100" /></Field>
-          <Field label={tr("unitPrice")}><Input name="unitPrice" defaultValue="250.00" /></Field>
+          <Field label={tr("unitPrice")}>
+            <Input name="unitPrice" defaultValue={selectedBag?.unit_price && Number(selectedBag.unit_price) > 0 ? String(selectedBag.unit_price) : "250.00"} />
+          </Field>
           <Field label={tr("amountPaid")}><Input name="amountPaid" defaultValue="0.00" /></Field>
           <Field label={tr("paymentMethod")}>
             <Select name="paymentMethod">

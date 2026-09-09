@@ -1,7 +1,8 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, Field, Input, Modal, Select, todayISO } from "@/components/ui";
+import { Button, Card, Field, Input, Modal, Select, WeightPair, todayISO } from "@/components/ui";
 import { getShipmentDoc, listExport, saveShipment } from "@/lib/plant/api";
+import { locName } from "@/lib/plant/i18n";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -17,10 +18,13 @@ function Page() {
 }
 
 function Inner() {
-  const { tr, boot, allow } = usePlant();
+  const { tr, boot, allow, lang } = usePlant();
   const [rows, setRows] = useState<Awaited<ReturnType<typeof listExport>>>([]);
   const [open, setOpen] = useState(false);
   const [doc, setDoc] = useState<Awaited<ReturnType<typeof getShipmentDoc>> | null>(null);
+  const bagTypes = boot?.bagTypes ?? [];
+  const [bagTypeId, setBagTypeId] = useState<number>(bagTypes[0]?.id ?? 0);
+  const selectedBag = bagTypes.find((b) => b.id === bagTypeId) ?? bagTypes[0];
 
   async function load() {
     setRows(await listExport());
@@ -92,7 +96,7 @@ function Inner() {
                   loads: [
                     {
                       gradeId: Number(fd.get("gradeId")),
-                      bagWeightKg: String(fd.get("bagWeightKg")),
+                      bagWeightKg: String(selectedBag?.weight_kg ?? fd.get("bagWeightKg") ?? "20.000"),
                       bags: Number(fd.get("bags")),
                     },
                   ],
@@ -130,10 +134,20 @@ function Inner() {
           <Field label="USD (info)"><Input name="usd" /></Field>
           <Field label={tr("revenue")}><Input name="revenueEgp" /></Field>
           <Field label={tr("grade")}>
-            <Select name="gradeId">{(boot?.grades ?? []).map((g) => <option key={g.id} value={g.id}>{g.name_en}</option>)}</Select>
+            <Select name="gradeId">{(boot?.grades ?? []).map((g) => <option key={g.id} value={g.id}>{locName(lang, g)}</option>)}</Select>
           </Field>
-          <Field label={tr("bagWeight")}>
-            <Select name="bagWeightKg">{(boot?.bags ?? []).map((b) => <option key={b.id} value={String(b.kg)}>{String(b.kg)}</option>)}</Select>
+          <Field label={tr("bagType")}>
+            {bagTypes.length ? (
+              <Select value={String(selectedBag?.id ?? "")} onChange={(e) => setBagTypeId(Number(e.target.value))}>
+                {bagTypes.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {locName(lang, b)} · {b.weight_kg} {tr("kg")}
+                  </option>
+                ))}
+              </Select>
+            ) : (
+              <Select name="bagWeightKg">{(boot?.bags ?? []).map((b) => <option key={b.id} value={String(b.kg)}>{String(b.kg)}</option>)}</Select>
+            )}
           </Field>
           <Field label={tr("bags")}><Input name="bags" defaultValue="50" /></Field>
           <Field label="Ocean cost"><Input name="shipCost" /></Field>
@@ -151,17 +165,18 @@ function PrintBlock({
   doc: Awaited<ReturnType<typeof getShipmentDoc>>;
   onClose: () => void;
 }) {
-  const { tr } = usePlant();
-  const company = doc.company as { legal_name: string; address: string; default_bag_tare_kg: string };
+  const { tr, lang } = usePlant();
+  const company = doc.company as { legal_name: string; slogan_en?: string; slogan_ar?: string; address: string; default_bag_tare_kg: string };
   const ship = doc.ship as Record<string, unknown>;
   const tare = Number(company.default_bag_tare_kg ?? 0.3);
+  const slogan = lang === "ar" ? company.slogan_ar : company.slogan_en;
   return (
     <Card className="print:border-0 print:shadow-none">
       <div className="flex justify-between">
         <h2 className="font-display text-2xl">{tr("commercialInvoice")}</h2>
         <Button variant="ghost" onClick={() => window.print()}>{tr("printPdf")}</Button>
       </div>
-      <p className="mt-2 text-sm">{company.legal_name}<br />{company.address}</p>
+      <p className="mt-2 text-sm">{company.legal_name}<br />{slogan ? <span className="text-ink-soft">{slogan}<br /></span> : null}{company.address}</p>
       <p className="mt-2 text-sm">{tr("customer")}: {String(ship.customer)}</p>
       <p className="text-sm">{tr("container")}: {String(ship.container_number)} {String(ship.container_type)}</p>
       <p className="text-sm">{tr("incoterm")}: {String(ship.incoterm)}</p>
@@ -175,15 +190,15 @@ function PrintBlock({
           </tr>
         </thead>
         <tbody>
-          {(doc.loads as { grade: string; bag_weight_kg: string; bags: number }[]).map((l, i) => {
+          {(doc.loads as { grade: string; grade_ar?: string; bag_weight_kg: string; bags: number }[]).map((l, i) => {
             const net = l.bags * Number(l.bag_weight_kg);
             const gross = net + l.bags * tare;
             return (
               <tr key={i} className="border-t border-line">
-                <td className="py-2">{l.grade} {l.bag_weight_kg}kg</td>
+                <td className="py-2">{lang === "ar" ? (l.grade_ar ?? l.grade) : l.grade} · <WeightPair kg={l.bag_weight_kg} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
                 <td>{l.bags}</td>
-                <td className="tabular">{net.toFixed(3)}</td>
-                <td className="tabular">{gross.toFixed(3)}</td>
+                <td className="tabular"><WeightPair kg={net} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
+                <td className="tabular"><WeightPair kg={gross} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
               </tr>
             );
           })}

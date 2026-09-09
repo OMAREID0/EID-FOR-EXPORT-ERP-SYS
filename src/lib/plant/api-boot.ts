@@ -21,7 +21,7 @@ export const bootstrapPlant = createServerFn({ method: "GET" })
           "Accountant",
           "SiteSupervisor",
         ]);
-        const [woodTypes, grades, bags, categories, chambers, company, suppliers, customers, workers] =
+        const [woodTypes, grades, bags, bagTypes, categories, chambers, company, suppliers, customers, workers] =
           await Promise.all([
             q<{ id: number; code: string; name_en: string; name_ar: string; is_active: boolean }>(
               `select id, code, name_en, name_ar, is_active from wood_types order by id`,
@@ -30,6 +30,9 @@ export const bootstrapPlant = createServerFn({ method: "GET" })
               `select id, code, name_en, name_ar, is_active from charcoal_grades order by id`,
             ),
             q<{ id: number; kg: string; is_active: boolean }>(`select id, kg, is_active from bag_weights order by kg`),
+            q<{ id: number; name_en: string; name_ar: string; weight_kg: string; unit_price: string; is_active: boolean }>(
+              `select id, name_en, name_ar, weight_kg, unit_price, is_active from bag_types where is_active order by weight_kg, id`,
+            ),
             q<{ id: number; code: string; name_en: string; name_ar: string; account_code: string }>(
               `select id, code, name_en, name_ar, account_code from expense_categories order by id`,
             ),
@@ -38,6 +41,8 @@ export const bootstrapPlant = createServerFn({ method: "GET" })
             ),
             q<{
               legal_name: string;
+              slogan_en: string;
+              slogan_ar: string;
               address: string;
               tax_id: string;
               phones: string;
@@ -55,7 +60,19 @@ export const bootstrapPlant = createServerFn({ method: "GET" })
               `select id, name, job_title, base_daily_rate, is_active from workers order by name`,
             ),
           ]);
-        return { staff, woodTypes, grades, bags, categories, chambers, company: company[0] ?? null, suppliers, customers, workers };
+        return {
+          staff,
+          woodTypes,
+          grades,
+          bags,
+          bagTypes,
+          categories,
+          chambers,
+          company: company[0] ?? null,
+          suppliers,
+          customers,
+          workers,
+        };
       });
     } catch (e) {
       fail(e);
@@ -139,29 +156,32 @@ export const getHomeSnapshot = createServerFn({ method: "GET" })
         status: string;
         batch_id: number | null;
         wood_type: string | null;
+        wood_type_ar: string | null;
+        wood_code: string | null;
         wood_tons: string | null;
         start_doc_date: string | null;
         batch_status: string | null;
       }>(
         `select c.id, c.name_en, c.name_ar, c.status,
-                b.id as batch_id, wt.name_en as wood_type, b.wood_consumed_tons as wood_tons,
+                b.id as batch_id, wt.name_en as wood_type, wt.name_ar as wood_type_ar, wt.code as wood_code,
+                b.wood_consumed_tons as wood_tons,
                 b.start_doc_date, b.status as batch_status
          from chambers c
          left join production_batches b on b.chamber_id = c.id and b.status <> 'Closed'
          left join wood_types wt on wt.id = b.wood_type_id
          order by c.id`,
       );
-      const wood = await q<{ name_en: string; tons: string }>(
-        `select t.name_en, coalesce(sum(l.tons_remaining),0) as tons
+      const wood = await q<{ code: string; name_en: string; name_ar: string; tons: string }>(
+        `select t.code, t.name_en, t.name_ar, coalesce(sum(l.tons_remaining),0) as tons
          from wood_types t
          left join wood_lots l on l.wood_type_id = t.id
-         group by t.id, t.name_en order by t.id`,
+         group by t.id, t.code, t.name_en, t.name_ar order by t.id`,
       );
-      const bags = await q<{ grade: string; kg: string; bags: number }>(
-        `select g.name_en as grade, l.bag_weight_kg as kg, coalesce(sum(l.bags_remaining),0)::int as bags
+      const bags = await q<{ grade: string; grade_ar: string; kg: string; bags: number }>(
+        `select g.name_en as grade, g.name_ar as grade_ar, l.bag_weight_kg as kg, coalesce(sum(l.bags_remaining),0)::int as bags
          from charcoal_grades g
          left join charcoal_lots l on l.grade_id = g.id
-         group by g.id, g.name_en, l.bag_weight_kg
+         group by g.id, g.name_en, g.name_ar, l.bag_weight_kg
          order by g.id, l.bag_weight_kg`,
       );
       const workers = await q<{ id: number; name: string; job_title: string }>(

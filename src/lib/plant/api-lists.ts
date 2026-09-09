@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
+import { z } from "zod";
 import { actor, fail } from "./api-shared";
 import { getQ } from "./tx";
 import { can } from "./rbac";
@@ -14,7 +15,7 @@ export const listWood = createServerFn({ method: "GET" })
       const q = await getQ();
       await actor(q, context.userId, "wood");
       const deliveries = await q(
-        `select d.*, s.name as supplier, t.name_en as wood_type
+        `select d.*, s.name as supplier, t.code as wood_code, t.name_en as wood_type, t.name_ar as wood_type_ar
          from wood_deliveries d
          join suppliers s on s.id = d.supplier_id
          join wood_types t on t.id = d.wood_type_id
@@ -26,7 +27,7 @@ export const listWood = createServerFn({ method: "GET" })
          order by p.doc_date desc, p.id desc`,
       );
       const lots = await q(
-        `select l.*, t.name_en as wood_type from wood_lots l
+        `select l.*, t.code as wood_code, t.name_en as wood_type, t.name_ar as wood_type_ar from wood_lots l
          join wood_types t on t.id = l.wood_type_id
          order by l.doc_date, l.id`,
       );
@@ -39,7 +40,79 @@ export const listWood = createServerFn({ method: "GET" })
            )::text as balance
          from suppliers s order by s.name`,
       );
-      return { deliveries, payments, lots, balances };
+      const types = await q<{
+        id: number;
+        code: string;
+        name_en: string;
+        name_ar: string;
+        incoming_tons: string;
+        remaining_tons: string;
+      }>(
+        `select t.id, t.code, t.name_en, t.name_ar,
+                coalesce(sum(l.tons_original),0)::text as incoming_tons,
+                coalesce(sum(l.tons_remaining),0)::text as remaining_tons
+         from wood_types t
+         left join wood_lots l on l.wood_type_id = t.id
+         group by t.id, t.code, t.name_en, t.name_ar
+         order by t.id`,
+      );
+      return { deliveries, payments, lots, balances, types };
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const listWoodType = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator(z.object({ code: z.string() }))
+  .handler(async ({ context, data }) => {
+    try {
+      const q = await getQ();
+      const s = await actor(q, context.userId, "wood");
+      const type = (await q<{
+        id: number;
+        code: string;
+        name_en: string;
+        name_ar: string;
+      }>(`select id, code, name_en, name_ar from wood_types where code = $1`, [data.code]))[0] ?? null;
+      if (!type) return { type: null, lots: [], deliveries: [], incoming_tons: "0", remaining_tons: "0" };
+      const lots = await q<{
+        id: number;
+        tons_original: string;
+        tons_remaining: string;
+        unit_cost: string;
+        doc_date: string;
+      }>(
+        `select id, tons_original, tons_remaining, unit_cost, doc_date from wood_lots
+         where wood_type_id = $1 order by doc_date, id`,
+        [type.id],
+      );
+      const deliveries = await q<{
+        id: number;
+        doc_date: string;
+        supplier: string;
+        weight_tons: string;
+        total_amount: string;
+      }>(
+        `select d.id, d.doc_date, s.name as supplier, d.weight_tons, d.total_amount
+         from wood_deliveries d join suppliers s on s.id = d.supplier_id
+         where d.wood_type_id = $1 order by d.doc_date desc, d.id desc`,
+        [type.id],
+      );
+      const totals = (await q<{ incoming_tons: string; remaining_tons: string }>(
+        `select coalesce(sum(tons_original),0)::text as incoming_tons,
+                coalesce(sum(tons_remaining),0)::text as remaining_tons
+         from wood_lots where wood_type_id = $1`,
+        [type.id],
+      ))[0]!;
+      const hide = !can(s.role, "seeCost");
+      return {
+        type,
+        lots: lots.map((l) => ({ ...l, unit_cost: hide ? null : l.unit_cost })),
+        deliveries,
+        incoming_tons: totals.incoming_tons,
+        remaining_tons: totals.remaining_tons,
+      };
     } catch (e) {
       fail(e);
     }
@@ -52,7 +125,7 @@ export const listSales = createServerFn({ method: "GET" })
       const q = await getQ();
       const s = await actor(q, context.userId, "sales");
       const sales = await q(
-        `select st.*, c.name as customer, g.name_en as grade
+        `select st.*, c.name as customer, g.name_en as grade, g.name_ar as grade_ar
          from sales_transactions st
          join customers c on c.id = st.customer_id
          join charcoal_grades g on g.id = st.grade_id
@@ -209,26 +282,27 @@ export const listInventory = createServerFn({ method: "GET" })
     try {
       const q = await getQ();
       const s = await actor(q, context.userId, "chambers");
-      const wood = await q<{
-        id: number;
-        wood_type: string;
-        tons_remaining: string;
-        unit_cost: string;
-      }>(
-        `select l.id, t.name_en as wood_type, l.tons_remaining, l.unit_cost from wood_lots l
-         join wood_types t on t.id = l.wood_type_id
-         where l.tons_remaining > 0 order by l.doc_date, l.id`,
-      );
       const charcoal = await q<{
         id: number;
         grade: string;
+        grade_ar: string;
         bag_weight_kg: string;
         bags_remaining: number;
         cost_per_bag: string;
       }>(
-        `select l.id, g.name_en as grade, l.bag_weight_kg, l.bags_remaining, l.cost_per_bag from charcoal_lots l
+        `select l.id, g.name_en as grade, g.name_ar as grade_ar, l.bag_weight_kg, l.bags_remaining, l.cost_per_bag
+         from charcoal_lots l
          join charcoal_grades g on g.id = l.grade_id
          where l.bags_remaining > 0 order by l.closed_doc_date, l.id`,
+      );
+      const bagTypes = await q<{
+        id: number;
+        name_en: string;
+        name_ar: string;
+        weight_kg: string;
+        unit_price: string;
+      }>(
+        `select id, name_en, name_ar, weight_kg, unit_price from bag_types where is_active order by weight_kg, id`,
       );
       const batches = await q<{
         id: number;
@@ -248,8 +322,8 @@ export const listInventory = createServerFn({ method: "GET" })
       );
       const hide = !can(s.role, "seeCost");
       return {
-        wood: wood.map((r) => ({ ...r, unit_cost: hide ? null : r.unit_cost })),
         charcoal: charcoal.map((r) => ({ ...r, cost_per_bag: hide ? null : r.cost_per_bag })),
+        bagTypes,
         batches: batches.map((r) => ({
           ...r,
           fifo_wood_cost: hide ? null : r.fifo_wood_cost,

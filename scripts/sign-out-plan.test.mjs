@@ -14,8 +14,17 @@ const TEST_TIMEOUT_MS = 20;
 const hangs = () => new Promise(() => {});
 const rejects = () => Promise.reject(new Error("network down"));
 
+/**
+ * Drain pending microtasks without advancing mocked time, so "has it finished
+ * yet?" is answered by the mocked clock rather than by wall-clock luck.
+ * `setImmediate` stays real — only `setTimeout` is mocked.
+ */
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
+/**
+ * A `runSignOut` call with the browser effects replaced by recorders, so each
+ * test asserts on what actually happened rather than on how it was written.
+ */
 function harness(overrides = {}) {
   /** @type {string[]} */
   const order = [];
@@ -41,8 +50,13 @@ function harness(overrides = {}) {
   };
 }
 
+/** Live preview: the bearer is the session, so the local clear always wins. */
 const preview = (overrides = {}) => harness({ livePreview: true, ...overrides });
+
+/** Deployed: only the server can clear the `__Host-` cookie. */
 const deployed = (overrides = {}) => harness({ livePreview: false, ...overrides });
+
+// ── Live preview ─────────────────────────────────────────────────────────────
 
 test("preview: a successful sign-out clears the token, then redirects", async () => {
   const h = preview();
@@ -94,6 +108,10 @@ test("preview: a stored bearer is still invalidated server-side", async () => {
   assert.equal(h.requests, 1);
 });
 
+// ── Deployed ─────────────────────────────────────────────────────────────────
+// JS cannot delete the HttpOnly `__Host-` cookie and `cookieCache` keeps
+// serving the cached session, so an unconfirmed sign-out must NOT look like one.
+
 test("deployed: a confirmed sign-out clears the token, then redirects", async () => {
   const h = deployed();
   await h.run();
@@ -117,6 +135,8 @@ test("deployed: the timeout is distinguishable from a rejection", async () => {
   await assert.rejects(deployed({ requestSignOut: rejects }).run(), /Sign-out failed/);
 });
 
+// ── Bounded wait (also used by `signIn`'s pre-sign-in session clear) ──────────
+
 test("settleWithin reports the outcome and never rejects", async () => {
   assert.equal(await settleWithin(() => Promise.resolve(), TEST_TIMEOUT_MS), "ok");
   assert.equal(await settleWithin(rejects, TEST_TIMEOUT_MS), "failed");
@@ -137,6 +157,11 @@ test("settleWithin waits its full window, then gives up rather than hanging", as
   assert.equal(outcome, "timeout", "the caller is never left waiting on a wedged request");
 });
 
+// ── Pre-sign-in session clear (`signIn`) ─────────────────────────────────────
+// Same per-environment bound as sign-out, but best effort: it also runs when
+// there is no prior session, so a failure must never block sign-in.
+
+/** A pre-sign-in clear whose request never settles. */
 function preSignIn(livePreview, overrides = {}) {
   let cleared = 0;
   const done = runPreSignInSignOut({
@@ -185,6 +210,7 @@ test("pre-sign-in: a deployed session gets the deployed window, not the preview 
 });
 
 test("pre-sign-in: a failed clear never blocks sign-in", async () => {
+  // Best effort by design: this also runs with no prior session to clear.
   await preSignIn(false, { requestSignOut: rejects, timeoutMs: TEST_TIMEOUT_MS }).done;
   await preSignIn(true, { requestSignOut: rejects, timeoutMs: TEST_TIMEOUT_MS }).done;
 });

@@ -25,7 +25,7 @@ import {
 import { can } from "./rbac";
 import { getQ, withTx } from "./tx";
 import type { Attendance, BatchStatus } from "./types";
-import { parseCents } from "./decimal";
+import { parseCents, parseKg } from "./decimal";
 import { actor, fail } from "./api-shared";
 
 export const saveWoodDelivery = createServerFn({ method: "POST" })
@@ -73,6 +73,51 @@ export const saveSupplierPayment = createServerFn({ method: "POST" })
           notes: data.notes ?? "",
           createdBy: s.userId,
         });
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const saveBagType = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      id: z.number().optional(),
+      nameEn: z.string(),
+      nameAr: z.string().optional(),
+      weightKg: z.string(),
+      unitPrice: z.string(),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        await actor(q, context.userId, "sales");
+        const kg = parseKg(data.weightKg);
+        if (kg <= 0n) throw new PlantError("VALIDATION", "Bag weight must be greater than zero.", 400);
+        parseCents(data.unitPrice);
+        const nameEn = data.nameEn.trim();
+        const nameAr = (data.nameAr ?? "").trim() || nameEn;
+        if (!nameEn) throw new PlantError("VALIDATION", "Bag name is required.", 400);
+        let id = data.id;
+        if (id) {
+          const existing = await q<{ id: number }>(`select id from bag_types where id = $1`, [id]);
+          if (!existing[0]) throw new PlantError("VALIDATION", "Bag type not found.", 404);
+          await q(
+            `update bag_types set name_en=$1, name_ar=$2, weight_kg=$3, unit_price=$4 where id=$5`,
+            [nameEn, nameAr, data.weightKg, data.unitPrice, id],
+          );
+        } else {
+          const row = (await q<{ id: number }>(
+            `insert into bag_types (name_en, name_ar, weight_kg, unit_price)
+             values ($1,$2,$3,$4) returning id`,
+            [nameEn, nameAr, data.weightKg, data.unitPrice],
+          ))[0];
+          id = row?.id;
+        }
+        await q(`insert into bag_weights (kg) values ($1) on conflict (kg) do nothing`, [data.weightKg]);
+        return { id };
       });
     } catch (e) {
       fail(e);

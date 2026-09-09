@@ -26,6 +26,7 @@ function AttendanceInner() {
   }
   useEffect(() => {
     void load().catch((e) => toast.error(String(e.message ?? e)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [docDate]);
 
   return (
@@ -101,7 +102,7 @@ function Row({
       <td>
         <div className="flex gap-2">
           <Select value={batchId} onChange={(e) => setBatchId(e.target.value)}>
-            <option value="">\u2014</option>
+            <option value="">—</option>
             {batches.map((b) => (
               <option key={b.id} value={b.id}>
                 B{b.id} {b.chamber}
