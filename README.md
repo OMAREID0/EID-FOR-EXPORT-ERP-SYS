@@ -4,6 +4,25 @@ Single-site charcoal plant book: wood FIFO, eight kilns, bag inventory, labor, t
 
 This preview is the full plant ledger in the browser (same posting rules and the March 2026 demo figures). A Windows tray build that writes `Data/plant.db` is the packaged sibling of the same rules; here the database is the app’s local store.
 
+## Clone and run
+
+```bash
+git clone https://github.com/The-Zenitsu/plant-ledger.git
+cd plant-ledger
+npm install
+npm run dev
+```
+
+Open [http://localhost:8080](http://localhost:8080). First install takes a few minutes (Vite, PGLite, Better Auth).
+
+```bash
+npm test          # posting, FIFO, auth, and script tests
+npm run typecheck
+npm run check:auth   # optional: confirm sign-in is on while the dev server is running
+```
+
+Requires **Node.js 22+**. No extra database server: PGLite runs inside the app.
+
 ## How to run
 
 1. Sign in (Google / X, or email).
@@ -20,7 +39,7 @@ Change the password after first login.
 ## Database and backup
 
 - Live data is the plant database (seeded with the March 2026 demo on first boot).
-- **Settings → Backup** downloads a JSON snapshot of all ledgers. Keep copies in `Documents\\PlantBackups` (or any folder you choose).
+- **Settings → Backup** downloads a JSON snapshot of all ledgers. Keep copies in `Documents\PlantBackups` (or any folder you choose).
 - To restore: stop the app, replace the data file with the backup copy, start again. In this web preview, restore means loading a previously downloaded JSON on a fresh session (server restart clears the in-memory demo store, then the spec seed runs again).
 
 ## Roles
@@ -50,7 +69,3 @@ Settings → Invariant checks should all read **ok**.
 Money is rounded **midpoint away from zero** to 2 decimals **at posting**. Tons 4 d.p., kg 3 d.p., yield stored 4 d.p. (shown 2). Cost per bag stored 6 d.p.
 
 Posted documents are not deleted. Admin reversing / reopen is audited; reopen is refused if any bags from the lot were sold.
-
-## Stack
-
-TanStack Start (React), Better Auth, PGLite. `npm install && npm run dev` for local development (port 8080).
