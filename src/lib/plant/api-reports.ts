@@ -258,3 +258,88 @@ export const getAttendanceDay = createServerFn({ method: "GET" })
       fail(e);
     }
   });
+
+export const getAttendanceMonth = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator(z.object({ year: z.number(), month: z.number() }))
+  .handler(async ({ context, data }) => {
+    try {
+      const q = await getQ();
+      const s = await actor(q, context.userId, "attendance");
+      const from = `${data.year}-${String(data.month).padStart(2, "0")}-01`;
+      const last = new Date(Date.UTC(data.year, data.month, 0)).getUTCDate();
+      const to = `${data.year}-${String(data.month).padStart(2, "0")}-${String(last).padStart(2, "0")}`;
+      const workers = await q<{
+        id: number;
+        name: string;
+        job_title: string;
+        base_daily_rate: string;
+      }>(
+        `select id, name, job_title, base_daily_rate from workers where is_active order by name`,
+      );
+      const logs = await q<{
+        worker_id: number;
+        doc_date: string;
+        attendance: string;
+        bonus: string;
+        deduction: string;
+        computed_pay: string;
+        notes: string;
+      }>(
+        `select worker_id, doc_date, attendance, bonus, deduction, computed_pay, notes
+         from daily_labor_logs
+         where doc_date between $1 and $2
+         order by doc_date, worker_id`,
+        [from, to],
+      );
+      const payouts = await q<{
+        id: number;
+        doc_date: string;
+        worker: string;
+        worker_id: number;
+        amount: string;
+        period_from: string;
+        period_to: string;
+      }>(
+        `select p.id, p.doc_date, w.name as worker, p.worker_id, p.amount, p.period_from, p.period_to
+         from payroll_payouts p
+         join workers w on w.id = p.worker_id
+         where p.doc_date between $1 and $2
+         order by p.doc_date desc, p.id desc`,
+        [from, to],
+      );
+      const balances = await q<{ id: number; name: string; balance: string; rate: string }>(
+        `select w.id, w.name, w.base_daily_rate as rate,
+           (coalesce((select sum(case when direction='Credit' then amount else -amount end)
+                      from opening_balances o where o.party_type='Worker' and o.party_id=w.id),0)
+            + coalesce((select sum(computed_pay) from daily_labor_logs l where l.worker_id=w.id),0)
+            - coalesce((select sum(amount) from payroll_payouts p where p.worker_id=w.id),0)
+           )::text as balance
+         from workers w where w.is_active order by w.name`,
+      );
+      const hide = !can(s.role, "seeMoney");
+      return {
+        from,
+        to,
+        workers: workers.map((w) => ({
+          ...w,
+          base_daily_rate: hide ? null : w.base_daily_rate,
+        })),
+        logs: logs.map((l) => ({
+          ...l,
+          doc_date: String(l.doc_date).slice(0, 10),
+          bonus: hide ? null : l.bonus,
+          deduction: hide ? null : l.deduction,
+          computed_pay: hide ? null : l.computed_pay,
+        })),
+        payouts: hide ? [] : payouts.map((p) => ({ ...p, doc_date: String(p.doc_date).slice(0, 10) })),
+        balances: balances.map((b) => ({
+          ...b,
+          balance: hide ? null : b.balance,
+          rate: hide ? null : b.rate,
+        })),
+      };
+    } catch (e) {
+      fail(e);
+    }
+  });

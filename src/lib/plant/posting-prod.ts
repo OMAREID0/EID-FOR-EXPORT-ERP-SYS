@@ -275,7 +275,7 @@ export async function previewCloseBatch(q: Q, batchId: number) {
     batchId,
   ]);
   const directs = await q<{ amount: string; description: string }>(
-    `select amount, description from batch_direct_costs where batch_id = $1`,
+    `select amount, description from batch_direct_costs where batch_id = $1 order by id`,
     [batchId],
   );
   const layerSum = layers.reduce((s, l) => s + money(l.layer_cost), 0n);
@@ -308,6 +308,7 @@ export async function previewCloseBatch(q: Q, batchId: number) {
     yieldPercent: formatPct4(yld),
     costPerBag: formatRate6(cpb),
     charcoalValue: formatCents(total),
+    costs: directs.map((d) => ({ amount: asStr(d.amount), description: asStr(d.description) })),
   };
 }
 
@@ -342,6 +343,72 @@ export async function setBatchOutput(
       where id = $1 and status <> 'Closed'`,
     [args.batchId, args.totalBags, formatKg(bw), args.charcoalGradeId, args.endDocDate],
   );
+}
+
+async function advanceBatchToUnloading(q: Q, batchId: number, userId: string) {
+  for (let i = 0; i < BATCH_FLOW.length; i++) {
+    const cur = await one<{ status: string }>(q, `select status from production_batches where id = $1`, [
+      batchId,
+    ]);
+    if (cur.status === "Unloading" || cur.status === "Closed") return;
+    const from = BATCH_FLOW.indexOf(cur.status as BatchStatus);
+    const next = BATCH_FLOW[from + 1];
+    if (!next || next === "Closed") return;
+    await setBatchStatus(q, { batchId, status: next, userId });
+  }
+}
+
+export async function finishBatch(
+  q: Q,
+  args: {
+    batchId: number;
+    totalBags: number;
+    bagTypeId: number;
+    pricePerBag: string;
+    endDocDate: string;
+    closedBy: string;
+  },
+) {
+  const b = await one<{ status: string; wood_type_id: number }>(
+    q,
+    `select status, wood_type_id from production_batches where id = $1`,
+    [args.batchId],
+  );
+  if (b.status === "Closed") throw new PlantError("IMMUTABLE", "Batch is already closed.");
+  const bag = await one<{ weight_kg: string }>(
+    q,
+    `select weight_kg from bag_types where id = $1 and is_active`,
+    [args.bagTypeId],
+  );
+  parseCents(args.pricePerBag);
+  await q(`update bag_types set unit_price = $2 where id = $1`, [args.bagTypeId, args.pricePerBag]);
+  await q(`insert into bag_weights (kg) values ($1) on conflict (kg) do nothing`, [bag.weight_kg]);
+
+  const wood = await one<{ code: string }>(q, `select code from wood_types where id = $1`, [
+    b.wood_type_id,
+  ]);
+  let grade = (
+    await q<{ id: number }>(`select id from charcoal_grades where code = $1 and is_active`, [wood.code])
+  )[0];
+  if (!grade) {
+    grade = (await q<{ id: number }>(`select id from charcoal_grades where is_active order by id limit 1`))[0];
+  }
+  if (!grade) throw new PlantError("MISSING_OUTPUT", "No charcoal category is configured.");
+
+  await setBatchOutput(q, {
+    batchId: args.batchId,
+    totalBags: args.totalBags,
+    bagWeightKg: bag.weight_kg,
+    charcoalGradeId: grade.id,
+    endDocDate: args.endDocDate,
+  });
+  await advanceBatchToUnloading(q, args.batchId, args.closedBy);
+  return closeBatch(q, {
+    batchId: args.batchId,
+    closedBy: args.closedBy,
+    acceptAbnormalYield: true,
+    endDocDate: args.endDocDate,
+  });
 }
 
 export async function closeBatch(

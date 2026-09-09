@@ -22,13 +22,25 @@ This preview is the full plant ledger in the browser (same posting rules and the
 |---|---|
 | Admin | Everything, including View B net, cost/bag, COGS, reopen, openings, users |
 | Accountant | Cash, invoices, revenue, ledgers. **Not** net profit, COGS, FIFO cost, cost/bag |
-| Site supervisor | Chamber board, start/unload, attendance. **No** money |
+| Site supervisor | Chamber board, start / expenses / finish, attendance sheet. **No** money |
 
 ## Units and catalog
 
 - Enter and store weights in **kg**. Values of 1000 kg or more display as tons (max 2 decimal places); smaller values display as kg (max 1 decimal place). Trailing zeros are dropped (`10 kg`, `10.5 kg`, `10 ton`).
 - Wood species: **Casuarina, Lemon, Mango, Guava** (Arabic + English). Woods has a hub plus a page per species.
 - Charcoal bags are a separate catalog. Admins can **add and edit** bag types (name, weight, price).
+
+## Attendance and labor
+
+One spreadsheet: a column per day, a row per worker. Click a cell to mark Full / Half / Absent and enter bonus or deduction. Pay wages stays on the same page.
+
+## Chambers
+
+1. Start the chamber (wood and kg).
+2. Add expenses while it is running.
+3. Finish with bags out, bag type, and price per bag.
+
+Yield is not a screen option. FIFO still posts in the background.
 
 ## Demo figures (March 2026) — must match to the piastre
 
@@ -46,6 +58,6 @@ Settings → Invariant checks should all read **ok**.
 
 ## Rounding
 
-Money is rounded **midpoint away from zero** to 2 decimals **at posting**. Tons 4 d.p., kg 3 d.p., yield stored 4 d.p. (shown 2). Cost per bag stored 6 d.p.
+Money is rounded **midpoint away from zero** to 2 decimals **at posting**. Tons 4 d.p., kg 3 d.p., yield stored 4 d.p. Cost per bag stored 6 d.p.
 
 Posted documents are not deleted. Admin reversing / reopen is audited; reopen is refused if any bags from the lot were sold.

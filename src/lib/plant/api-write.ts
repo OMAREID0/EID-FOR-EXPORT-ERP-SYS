@@ -5,6 +5,7 @@ import { PlantError } from "./errors";
 import {
   addBatchDirectCost,
   closeBatch,
+  finishBatch,
   postCustomerPayment,
   postExpense,
   postExportShipment,
@@ -26,7 +27,7 @@ import { can } from "./rbac";
 import { getQ, withTx } from "./tx";
 import type { Attendance, BatchStatus } from "./types";
 import { parseCents, parseKg } from "./decimal";
-import { actor, fail } from "./api-shared";
+import { actor, actorAny, fail } from "./api-shared";
 
 export const saveWoodDelivery = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
@@ -198,7 +199,7 @@ export const saveDirectCost = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
-        const s = await actor(q, context.userId, "expenses");
+        const s = await actorAny(q, context.userId, ["expenses", "startBatch"]);
         return addBatchDirectCost(q, { ...data, createdBy: s.userId });
       });
     } catch (e) {
@@ -215,9 +216,45 @@ export const getClosePreview = createServerFn({ method: "GET" })
       const s = await actor(q, context.userId, "closeBatch");
       const p = await previewCloseBatch(q, data.batchId);
       if (!can(s.role, "seeCost")) {
-        return { ...p, fifoWoodCost: null, totalDirectCost: null, totalBatchCost: null, costPerBag: null, charcoalValue: null, layers: p.layers.map((l) => ({ ...l, unitCost: null, layerCost: null })) };
+        return {
+          ...p,
+          fifoWoodCost: null,
+          totalDirectCost: null,
+          totalBatchCost: null,
+          costPerBag: null,
+          charcoalValue: null,
+          yieldPercent: null,
+          costs: p.costs.map((c) => ({ ...c, amount: null })),
+          layers: p.layers.map((l) => ({ ...l, unitCost: null, layerCost: null })),
+        };
       }
       return p;
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const saveFinishBatch = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      batchId: z.number(),
+      totalBags: z.number(),
+      bagTypeId: z.number(),
+      pricePerBag: z.string(),
+      endDocDate: z.string(),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actor(q, context.userId, "closeBatch");
+        const r = await finishBatch(q, { ...data, closedBy: s.userId });
+        if (!can(s.role, "seeCost")) {
+          return { ...r, totalBatchCost: null, costPerBag: null, yieldPercent: null };
+        }
+        return r;
+      });
     } catch (e) {
       fail(e);
     }

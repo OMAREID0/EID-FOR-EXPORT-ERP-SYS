@@ -75,64 +75,141 @@ export async function postLaborLog(
   const pay = earned + bonus - deduction;
   if (pay < 0n) throw new PlantError("NEGATIVE_PAY", "Computed pay cannot be negative.");
 
+  const existing = (
+    await q<{ id: number; computed_pay: string; batch_id: number | null }>(
+      `select id, computed_pay, batch_id from daily_labor_logs where doc_date = $1 and worker_id = $2`,
+      [args.docDate, args.workerId],
+    )
+  )[0];
+
+  const batchId = args.batchId ?? existing?.batch_id ?? null;
   let allocateWip = false;
-  if (args.batchId) {
+  if (batchId) {
     const b = await q<{ status: string }>(`select status from production_batches where id = $1`, [
-      args.batchId,
+      batchId,
     ]);
     if (!b[0]) throw new PlantError("NOT_FOUND", "Batch not found.", 404);
     allocateWip = b[0].status !== "Closed";
   }
 
-  const row = await one<{ id: number }>(
-    q,
-    `insert into daily_labor_logs
-      (doc_date, worker_id, attendance, earned_rate, bonus, deduction, computed_pay,
-       chamber_id, batch_id, notes, created_by)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id`,
+  const drAccount = allocateWip ? ACCOUNTS.WIP : ACCOUNTS.LaborPeriod;
+
+  if (!existing) {
+    const row = await one<{ id: number }>(
+      q,
+      `insert into daily_labor_logs
+        (doc_date, worker_id, attendance, earned_rate, bonus, deduction, computed_pay,
+         chamber_id, batch_id, notes, created_by)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id`,
+      [
+        args.docDate,
+        args.workerId,
+        args.attendance,
+        formatCents(earned),
+        formatCents(bonus),
+        formatCents(deduction),
+        formatCents(pay),
+        args.chamberId,
+        batchId,
+        args.notes,
+        args.createdBy,
+      ],
+    );
+    if (pay > 0n) {
+      await postJournal(q, {
+        sourceType: "LaborAccrual",
+        sourceId: row.id,
+        docDate: args.docDate,
+        createdBy: args.createdBy,
+        memo: "Daily labor",
+        lines: [
+          { account: drAccount, debit: pay, credit: 0n },
+          { account: ACCOUNTS.WagesPayable, debit: 0n, credit: pay },
+        ],
+      });
+      if (allocateWip && batchId) {
+        await q(
+          `insert into batch_direct_costs
+            (batch_id, category_id, amount, payment_method, doc_date, description, source_type, source_id, created_by)
+           values ($1, (select id from expense_categories where code = 'Other' limit 1),
+                   $2, 'CreditOnAccount', $3, 'Labor allocated to batch', 'Labor', $4, $5)`,
+          [batchId, formatCents(pay), args.docDate, row.id, args.createdBy],
+        );
+        await q(
+          `update production_batches set total_direct_cost = total_direct_cost + $2::numeric where id = $1`,
+          [batchId, formatCents(pay)],
+        );
+      }
+    }
+    return { id: row.id, computedPay: formatCents(pay) };
+  }
+
+  const oldPay = money(existing.computed_pay);
+  const delta = pay - oldPay;
+  await q(
+    `update daily_labor_logs
+        set attendance = $2, earned_rate = $3, bonus = $4, deduction = $5, computed_pay = $6,
+            chamber_id = $7, batch_id = $8, notes = $9
+      where id = $1`,
     [
-      args.docDate,
-      args.workerId,
+      existing.id,
       args.attendance,
       formatCents(earned),
       formatCents(bonus),
       formatCents(deduction),
       formatCents(pay),
       args.chamberId,
-      args.batchId,
+      batchId,
       args.notes,
-      args.createdBy,
     ],
   );
-  if (pay > 0n) {
-    const drAccount = allocateWip ? ACCOUNTS.WIP : ACCOUNTS.LaborPeriod;
+  if (delta !== 0n) {
+    const abs = delta < 0n ? -delta : delta;
     await postJournal(q, {
       sourceType: "LaborAccrual",
-      sourceId: row.id,
+      sourceId: existing.id,
       docDate: args.docDate,
       createdBy: args.createdBy,
-      memo: "Daily labor",
-      lines: [
-        { account: drAccount, debit: pay, credit: 0n },
-        { account: ACCOUNTS.WagesPayable, debit: 0n, credit: pay },
-      ],
+      memo: "Daily labor adjustment",
+      lines:
+        delta > 0n
+          ? [
+              { account: drAccount, debit: abs, credit: 0n },
+              { account: ACCOUNTS.WagesPayable, debit: 0n, credit: abs },
+            ]
+          : [
+              { account: ACCOUNTS.WagesPayable, debit: abs, credit: 0n },
+              { account: drAccount, debit: 0n, credit: abs },
+            ],
     });
-    if (allocateWip && args.batchId) {
-      await q(
-        `insert into batch_direct_costs
-          (batch_id, category_id, amount, payment_method, doc_date, description, source_type, source_id, created_by)
-         values ($1, (select id from expense_categories where code = 'Other' limit 1),
-                 $2, 'CreditOnAccount', $3, 'Labor allocated to batch', 'Labor', $4, $5)`,
-        [args.batchId, formatCents(pay), args.docDate, row.id, args.createdBy],
-      );
+    if (allocateWip && batchId) {
       await q(
         `update production_batches set total_direct_cost = total_direct_cost + $2::numeric where id = $1`,
-        [args.batchId, formatCents(pay)],
+        [batchId, formatCents(delta)],
       );
+      const laborCost = await q<{ id: number }>(
+        `select id from batch_direct_costs where source_type = 'Labor' and source_id = $1`,
+        [existing.id],
+      );
+      if (laborCost[0]) {
+        await q(`update batch_direct_costs set amount = amount + $2::numeric where id = $1`, [
+          laborCost[0].id,
+          formatCents(delta),
+        ]);
+      } else if (delta > 0n) {
+        await q(
+          `insert into batch_direct_costs
+            (batch_id, category_id, amount, payment_method, doc_date, description, source_type, source_id, created_by)
+           values ($1, (select id from expense_categories where code = 'Other' limit 1),
+                   $2, 'CreditOnAccount', $3, 'Labor allocated to batch', 'Labor', $4, $5)`,
+          [batchId, formatCents(delta), args.docDate, existing.id, args.createdBy],
+        );
+      }
     }
   }
-  return { id: row.id, computedPay: formatCents(pay) };
+  return { id: existing.id, computedPay: formatCents(pay) };
 }
+
 
 function roundHalfPay(base: Cents): Cents {
   // Round(base * 0.5, 2) — already cents so /2 midpoint away

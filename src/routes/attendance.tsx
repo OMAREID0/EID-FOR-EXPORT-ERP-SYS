@@ -1,141 +1,371 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, Field, Input, Select, todayISO } from "@/components/ui";
-import { getAttendanceDay, saveLabor } from "@/lib/plant/api";
+import { Button, Card, Field, Input, Modal, Select, todayISO } from "@/components/ui";
+import { getAttendanceMonth, saveLabor, savePayroll } from "@/lib/plant/api";
+import { cn } from "@/lib/utils";
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/attendance")({ component: Page });
 
+type MonthData = Awaited<ReturnType<typeof getAttendanceMonth>>;
+type LogRow = MonthData["logs"][number];
+type WorkerRow = MonthData["workers"][number];
+
 function Page() {
   return (
     <AppShell>
-      <AttendanceInner />
+      <LaborSheet />
     </AppShell>
   );
 }
 
-function AttendanceInner() {
-  const { tr, allow } = usePlant();
-  const [docDate, setDocDate] = useState(todayISO());
-  const [data, setData] = useState<Awaited<ReturnType<typeof getAttendanceDay>> | null>(null);
+function daysInMonth(year: number, month: number) {
+  const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return Array.from({ length: last }, (_, i) => {
+    const d = i + 1;
+    const iso = `${year}-${String(month).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+    const wd = new Date(Date.UTC(year, month - 1, d)).getUTCDay();
+    return { d, iso, wd };
+  });
+}
 
-  async function load(d = docDate) {
-    setData(await getAttendanceDay({ data: { docDate: d } }));
+function LaborSheet() {
+  const { tr, lang, allow } = usePlant();
+  const now = new Date();
+  const [year, setYear] = useState(now.getFullYear());
+  const [month, setMonth] = useState(now.getMonth() + 1);
+  const [data, setData] = useState<MonthData | null>(null);
+  const [picked, setPicked] = useState<{ worker: WorkerRow; iso: string; log?: LogRow } | null>(null);
+  const [dayIso, setDayIso] = useState(todayISO());
+  const [payOpen, setPayOpen] = useState(false);
+
+  const days = useMemo(() => daysInMonth(year, month), [year, month]);
+
+  async function load(y = year, m = month) {
+    const next = await getAttendanceMonth({ data: { year: y, month: m } });
+    setData(next);
   }
+
   useEffect(() => {
     void load().catch((e) => toast.error(String(e.message ?? e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [docDate]);
+  }, [year, month]);
+
+  const logMap = useMemo(() => {
+    const m = new Map<string, LogRow>();
+    for (const l of data?.logs ?? []) m.set(`${l.worker_id}|${l.doc_date}`, l);
+    return m;
+  }, [data]);
+
+  function shift(delta: number) {
+    const d = new Date(Date.UTC(year, month - 1 + delta, 1));
+    setYear(d.getUTCFullYear());
+    setMonth(d.getUTCMonth() + 1);
+  }
+
+  const weekday = lang === "ar"
+    ? ["ح", "ن", "ث", "ر", "خ", "ج", "س"]
+    : ["S", "M", "T", "W", "T", "F", "S"];
+
+  const dayLogs = (data?.logs ?? []).filter((l) => l.doc_date === dayIso);
+  const monthLabel = new Date(Date.UTC(year, month - 1, 1)).toLocaleDateString(lang === "ar" ? "ar" : "en", {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  });
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <h1 className="font-display text-3xl">{tr("todayAttendance")}</h1>
-        <Field label={tr("docDate")}>
-          <Input type="date" value={docDate} onChange={(e) => setDocDate(e.target.value)} />
-        </Field>
+        <div>
+          <h1 className="font-display text-3xl">{tr("attendanceLabor")}</h1>
+          <p className="mt-1 text-sm text-ink-soft">{monthLabel}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" variant="ghost" className="min-h-11 w-11 px-0" onClick={() => shift(-1)}>
+            <ChevronLeft className="size-4" />
+          </Button>
+          <Button type="button" variant="ghost" className="min-h-11 w-11 px-0" onClick={() => shift(1)}>
+            <ChevronRight className="size-4" />
+          </Button>
+          {allow("laborPayout") ? <Button onClick={() => setPayOpen(true)}>{tr("payWages")}</Button> : null}
+        </div>
       </div>
-      <Card className="overflow-x-auto">
-        <table className="w-full min-w-[640px] text-sm">
+
+      {allow("seeMoney") && data?.balances?.length ? (
+        <div className="grid gap-3 sm:grid-cols-3">
+          {data.balances.map((b) => (
+            <Card key={b.id}>
+              <p className="text-sm text-ink-soft">{b.name}</p>
+              <p className="font-display text-2xl tabular">{b.balance ?? "—"} EGP</p>
+            </Card>
+          ))}
+        </div>
+      ) : null}
+
+      <Card className="overflow-hidden p-0 sm:p-0">
+        <div className="overflow-x-auto">
+          <table className="w-max min-w-full border-separate border-spacing-0 text-sm">
+            <thead>
+              <tr>
+                <th className="sticky start-0 z-10 min-w-36 bg-surface px-3 py-2 text-start font-medium text-ink-faint">
+                  {tr("worker")}
+                </th>
+                {days.map((d) => {
+                  const active = d.iso === dayIso;
+                  const weekend = d.wd === 5 || d.wd === 6;
+                  return (
+                    <th key={d.iso} className="p-0 font-medium">
+                      <button
+                        type="button"
+                        onClick={() => setDayIso(d.iso)}
+                        className={cn(
+                          "flex min-h-11 min-w-11 flex-col items-center justify-center px-1 text-[11px]",
+                          active ? "bg-accent text-accent-fg" : weekend ? "text-ink-faint" : "text-ink-soft",
+                        )}
+                      >
+                        <span>{weekday[d.wd]}</span>
+                        <span className="tabular">{d.d}</span>
+                      </button>
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+            <tbody>
+              {(data?.workers ?? []).map((w) => (
+                <tr key={w.id} className="border-t border-line">
+                  <td className="sticky start-0 z-10 bg-surface px-3 py-1 font-medium">{w.name}</td>
+                  {days.map((d) => {
+                    const log = logMap.get(`${w.id}|${d.iso}`);
+                    const mark =
+                      log?.attendance === "Full" ? "F" : log?.attendance === "Half" ? "½" : log?.attendance === "Absent" ? "A" : "";
+                    const tone =
+                      log?.attendance === "Full"
+                        ? "text-ok"
+                        : log?.attendance === "Half"
+                          ? "text-warn"
+                          : log?.attendance === "Absent"
+                            ? "text-ink-faint"
+                            : "text-ink-faint";
+                    return (
+                      <td key={d.iso} className="p-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDayIso(d.iso);
+                            setPicked({ worker: w, iso: d.iso, log });
+                          }}
+                          className={cn(
+                            "flex min-h-11 min-w-11 flex-col items-center justify-center rounded-[var(--radius-xs)] hover:bg-surface-2",
+                            d.iso === dayIso ? "bg-bg-sunken" : "",
+                            tone,
+                          )}
+                        >
+                          <span className="text-sm font-medium">{mark || "·"}</span>
+                          {allow("seeMoney") && log?.computed_pay ? (
+                            <span className="text-[10px] tabular text-ink-faint">{Number(log.computed_pay)}</span>
+                          ) : null}
+                        </button>
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      <Card>
+        <h2 className="font-medium">{tr("dayRoster")} · {dayIso}</h2>
+        <table className="mt-3 w-full text-sm">
           <thead className="text-left text-ink-faint">
             <tr>
               <th className="py-2">{tr("worker")}</th>
               <th>{tr("attendance")}</th>
               {allow("seeMoney") ? <th>{tr("amount")}</th> : null}
-              <th></th>
             </tr>
           </thead>
           <tbody>
-            {(data?.workers ?? []).map((w) => (
-              <Row key={w.id} w={w} docDate={docDate} batches={data?.openBatches ?? []} onSaved={() => void load()} />
-            ))}
+            {dayLogs.length ? (
+              dayLogs.map((l) => {
+                const w = data?.workers.find((x) => x.id === l.worker_id);
+                return (
+                  <tr key={`${l.worker_id}-${l.doc_date}`} className="border-t border-line">
+                    <td className="py-2">{w?.name ?? l.worker_id}</td>
+                    <td>{l.attendance === "Full" ? tr("full") : l.attendance === "Half" ? tr("half") : tr("absent")}</td>
+                    {allow("seeMoney") ? <td className="tabular">{l.computed_pay ?? "—"}</td> : null}
+                  </tr>
+                );
+              })
+            ) : (
+              <tr>
+                <td className="py-3 text-ink-faint" colSpan={3}>{tr("attendance")}</td>
+              </tr>
+            )}
           </tbody>
         </table>
       </Card>
+
+      <CellEditor
+        picked={picked}
+        onClose={() => setPicked(null)}
+        onSaved={async () => {
+          setPicked(null);
+          await load();
+        }}
+      />
+
+      {allow("laborPayout") ? (
+        <PayModal
+          open={payOpen}
+          onClose={() => setPayOpen(false)}
+          workers={data?.workers ?? []}
+          onSaved={async () => {
+            setPayOpen(false);
+            await load();
+          }}
+        />
+      ) : null}
     </div>
   );
 }
 
-function Row({
-  w,
-  docDate,
-  batches,
+function CellEditor({
+  picked,
+  onClose,
   onSaved,
 }: {
-  w: {
-    id: number;
-    name: string;
-    attendance: string | null;
-    bonus: string | null;
-    deduction: string | null;
-    batch_id: number | null;
-  };
-  docDate: string;
-  batches: { id: number; chamber: string }[];
+  picked: { worker: WorkerRow; iso: string; log?: LogRow } | null;
+  onClose: () => void;
   onSaved: () => void;
 }) {
   const { tr, allow } = usePlant();
-  const [attendance, setAttendance] = useState(w.attendance ?? "Full");
-  const [bonus, setBonus] = useState(w.bonus ?? "0");
-  const [deduction, setDeduction] = useState(w.deduction ?? "0");
-  const [batchId, setBatchId] = useState<string>(w.batch_id ? String(w.batch_id) : "");
+  const [attendance, setAttendance] = useState<"Full" | "Half" | "Absent">("Full");
+  const [bonus, setBonus] = useState("0");
+  const [deduction, setDeduction] = useState("0");
+
+  useEffect(() => {
+    if (!picked) return;
+    setAttendance((picked.log?.attendance as "Full" | "Half" | "Absent") ?? "Full");
+    setBonus(picked.log?.bonus ?? "0");
+    setDeduction(picked.log?.deduction ?? "0");
+  }, [picked]);
+
   return (
-    <tr className="border-t border-line">
-      <td className="py-2">{w.name}</td>
-      <td>
-        <Select value={attendance} onChange={(e) => setAttendance(e.target.value)}>
-          <option value="Full">{tr("full")}</option>
-          <option value="Half">{tr("half")}</option>
-          <option value="Absent">{tr("absent")}</option>
-        </Select>
-      </td>
-      {allow("seeMoney") ? (
-        <td>
-          <div className="flex gap-1">
-            <Input className="w-20" value={bonus} onChange={(e) => setBonus(e.target.value)} placeholder="+" />
-            <Input className="w-20" value={deduction} onChange={(e) => setDeduction(e.target.value)} placeholder="-" />
+    <Modal
+      open={picked != null}
+      onOpenChange={(o) => !o && onClose()}
+      title={picked ? `${picked.worker.name} · ${picked.iso}` : tr("attendance")}
+    >
+      {picked ? (
+        <form
+          className="space-y-3"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            try {
+              await saveLabor({
+                data: {
+                  docDate: picked.iso,
+                  workerId: picked.worker.id,
+                  attendance,
+                  bonus,
+                  deduction,
+                  chamberId: null,
+                  batchId: null,
+                  notes: "",
+                },
+              });
+              toast.success(tr("success"));
+              onSaved();
+            } catch (err) {
+              toast.error(err instanceof Error ? err.message : "Error");
+            }
+          }}
+        >
+          <Field label={tr("attendance")}>
+            <Select value={attendance} onChange={(e) => setAttendance(e.target.value as typeof attendance)}>
+              <option value="Full">{tr("full")}</option>
+              <option value="Half">{tr("half")}</option>
+              <option value="Absent">{tr("absent")}</option>
+            </Select>
+          </Field>
+          {allow("seeMoney") ? (
+            <>
+              <Field label={tr("bonus")}>
+                <Input value={bonus} onChange={(e) => setBonus(e.target.value)} inputMode="decimal" />
+              </Field>
+              <Field label={tr("deduction")}>
+                <Input value={deduction} onChange={(e) => setDeduction(e.target.value)} inputMode="decimal" />
+              </Field>
+            </>
+          ) : null}
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="ghost" onClick={onClose}>{tr("cancel")}</Button>
+            <Button type="submit">{tr("save")}</Button>
           </div>
-        </td>
+        </form>
       ) : null}
-      <td>
-        <div className="flex gap-2">
-          <Select value={batchId} onChange={(e) => setBatchId(e.target.value)}>
-            <option value="">—</option>
-            {batches.map((b) => (
-              <option key={b.id} value={b.id}>
-                B{b.id} {b.chamber}
-              </option>
-            ))}
+    </Modal>
+  );
+}
+
+function PayModal({
+  open,
+  onClose,
+  workers,
+  onSaved,
+}: {
+  open: boolean;
+  onClose: () => void;
+  workers: WorkerRow[];
+  onSaved: () => void;
+}) {
+  const { tr } = usePlant();
+  return (
+    <Modal open={open} onOpenChange={(o) => !o && onClose()} title={tr("payWages")}>
+      <form
+        className="space-y-3"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.currentTarget);
+          try {
+            await savePayroll({
+              data: {
+                periodFrom: String(fd.get("from")),
+                periodTo: String(fd.get("to")),
+                workerId: Number(fd.get("workerId")),
+                amount: String(fd.get("amount")),
+                paymentMethod: String(fd.get("paymentMethod")) as "CashVault" | "Bank",
+                docDate: String(fd.get("docDate")),
+              },
+            });
+            toast.success(tr("success"));
+            onSaved();
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : "Error");
+          }
+        }}
+      >
+        <Field label={tr("worker")}>
+          <Select name="workerId">{workers.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</Select>
+        </Field>
+        <Field label={tr("amount")}><Input name="amount" /></Field>
+        <Field label="From"><Input name="from" type="date" defaultValue={todayISO()} /></Field>
+        <Field label="To"><Input name="to" type="date" defaultValue={todayISO()} /></Field>
+        <Field label={tr("docDate")}><Input name="docDate" type="date" defaultValue={todayISO()} /></Field>
+        <Field label={tr("paymentMethod")}>
+          <Select name="paymentMethod">
+            <option value="CashVault">{tr("cashVault")}</option>
+            <option value="Bank">{tr("bank")}</option>
           </Select>
-          <Button
-            type="button"
-            onClick={async () => {
-              try {
-                await saveLabor({
-                  data: {
-                    docDate,
-                    workerId: w.id,
-                    attendance: attendance as "Full" | "Half" | "Absent",
-                    bonus,
-                    deduction,
-                    chamberId: null,
-                    batchId: batchId ? Number(batchId) : null,
-                    notes: "",
-                  },
-                });
-                toast.success(tr("success"));
-                onSaved();
-              } catch (e) {
-                toast.error(e instanceof Error ? e.message : "Error");
-              }
-            }}
-          >
-            {tr("save")}
-          </Button>
-        </div>
-      </td>
-    </tr>
+        </Field>
+        <Button type="submit">{tr("confirm")}</Button>
+      </form>
+    </Modal>
   );
 }

@@ -28,6 +28,7 @@ const ICONS: Record<string, typeof Home> = {
   home: Home,
   chambers: Flame,
   attendance: Users,
+  attendanceLabor: Factory,
   wood: Wheat,
   inventory: Boxes,
   charcoalBags: Boxes,

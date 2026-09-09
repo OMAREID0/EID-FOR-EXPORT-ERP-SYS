@@ -114,7 +114,7 @@ function Inv() {
             <tr>
               <th className="py-2">B</th>
               <th>{tr("chamber")}</th>
-              <th>{tr("yield")}</th>
+              <th>{tr("bags")}</th>
               {allow("seeCost") ? <th>{tr("totalBatchCost")}</th> : null}
             </tr>
           </thead>
@@ -123,7 +123,7 @@ function Inv() {
               <tr key={b.id as number} className="border-t border-line">
                 <td className="py-2">{String(b.id)}</td>
                 <td>{String(b.chamber)} · {String(b.status)}</td>
-                <td className="tabular">{b.yield_percent ? `${Number(b.yield_percent).toFixed(2)}%` : "—"}</td>
+                <td className="tabular">{b.total_bags_produced ?? "—"}</td>
                 {allow("seeCost") ? <td><Money value={b.total_batch_cost ? String(b.total_batch_cost) : null} /></td> : null}
               </tr>
             ))}

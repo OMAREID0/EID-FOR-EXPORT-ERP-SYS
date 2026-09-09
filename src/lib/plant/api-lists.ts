@@ -308,13 +308,13 @@ export const listInventory = createServerFn({ method: "GET" })
         id: number;
         chamber: string;
         status: string;
-        yield_percent: string | null;
+        total_bags_produced: number | null;
         total_batch_cost: string | null;
         fifo_wood_cost: string | null;
         total_direct_cost: string | null;
         cost_per_bag: string | null;
       }>(
-        `select b.id, ch.name_en as chamber, b.status, b.yield_percent, b.total_batch_cost,
+        `select b.id, ch.name_en as chamber, b.status, b.total_bags_produced, b.total_batch_cost,
                 b.fifo_wood_cost, b.total_direct_cost, b.cost_per_bag
          from production_batches b
          join chambers ch on ch.id = b.chamber_id

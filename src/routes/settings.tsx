@@ -62,12 +62,8 @@ function Inner() {
           <Field label={tr("taxId")}><Input name="taxId" defaultValue={c?.tax_id} /></Field>
           <Field label={tr("phones")}><Input name="phones" defaultValue={c?.phones} /></Field>
           <Field label={tr("tare")}><Input name="tare" defaultValue={c?.default_bag_tare_kg} /></Field>
-          <Field label={tr("yieldWarn")}>
-            <div className="flex gap-2">
-              <Input name="ymin" defaultValue={c?.yield_warn_min} />
-              <Input name="ymax" defaultValue={c?.yield_warn_max} />
-            </div>
-          </Field>
+          <input type="hidden" name="ymin" defaultValue={c?.yield_warn_min ?? "20"} />
+          <input type="hidden" name="ymax" defaultValue={c?.yield_warn_max ?? "40"} />
           <div className="sm:col-span-2">
             <Button type="submit">{tr("save")}</Button>
           </div>
