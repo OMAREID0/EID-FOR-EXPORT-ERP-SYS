@@ -1,4 +1,5 @@
 import { cn } from "@/lib/utils";
+import { formatWeightFromKg, formatWeightFromTons } from "@/lib/plant/units";
 import * as Dialog from "@radix-ui/react-dialog";
 import type { ButtonHTMLAttributes, InputHTMLAttributes, KeyboardEvent, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
 
@@ -81,6 +82,26 @@ export function Field({
   );
 }
 
+export function WeightInput({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <Field label={label}>
+      <Input
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        inputMode="decimal"
+      />
+    </Field>
+  );
+}
+
 export function Card({
   className,
   children,
@@ -148,6 +169,25 @@ export function Modal({
 export function Money({ value, hide }: { value: string | null | undefined; hide?: boolean }) {
   if (hide || value == null) return <span className="text-ink-faint">—</span>;
   return <span className="tabular">{value} EGP</span>;
+}
+
+export function WeightPair({
+  tons,
+  kg,
+  kgLabel = "kg",
+  tonLabel = "ton",
+}: {
+  tons?: string | number | null;
+  kg?: string | number | null;
+  kgLabel?: string;
+  tonLabel?: string;
+}) {
+  const w = kg != null && String(kg) !== "" ? formatWeightFromKg(kg) : formatWeightFromTons(tons);
+  return (
+    <span className="tabular">
+      {w.value} {w.unit === "ton" ? tonLabel : kgLabel}
+    </span>
+  );
 }
 
 export function todayISO() {
