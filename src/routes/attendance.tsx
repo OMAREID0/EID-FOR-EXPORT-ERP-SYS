@@ -1,7 +1,7 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, Field, Input, Modal, Select, todayISO } from "@/components/ui";
-import { getAttendanceMonth, saveLabor, savePayroll } from "@/lib/plant/api";
+import { Button, Card, CardGrid, Field, Input, Modal, PageHead, PageStack, Select, todayISO } from "@/components/ui";
+import { getAttendanceMonth, saveLabor, savePayroll, createWorker } from "@/lib/plant/api";
 import { cn } from "@/lib/utils";
 import { createFileRoute } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight } from "lucide-react";
@@ -33,7 +33,7 @@ function daysInMonth(year: number, month: number) {
 }
 
 function LaborSheet() {
-  const { tr, lang, allow } = usePlant();
+  const { tr, lang, allow, reload } = usePlant();
   const now = new Date();
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
@@ -41,6 +41,7 @@ function LaborSheet() {
   const [picked, setPicked] = useState<{ worker: WorkerRow; iso: string; log?: LogRow } | null>(null);
   const [dayIso, setDayIso] = useState(todayISO());
   const [payOpen, setPayOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
 
   const days = useMemo(() => daysInMonth(year, month), [year, month]);
 
@@ -78,40 +79,39 @@ function LaborSheet() {
   });
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="font-display text-3xl">{tr("attendanceLabor")}</h1>
-          <p className="mt-1 text-sm text-ink-soft">{monthLabel}</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
+    <PageStack>
+      <PageHead title={tr("labor")} sub={monthLabel}>
           <Button type="button" variant="ghost" className="min-h-11 w-11 px-0" onClick={() => shift(-1)}>
-            <ChevronLeft className="size-4" />
+            <ChevronLeft className="size-4 rtl:rotate-180" />
           </Button>
           <Button type="button" variant="ghost" className="min-h-11 w-11 px-0" onClick={() => shift(1)}>
-            <ChevronRight className="size-4" />
+            <ChevronRight className="size-4 rtl:rotate-180" />
           </Button>
+          {allow("attendance") ? (
+            <Button type="button" variant="ghost" onClick={() => setAddOpen(true)}>
+              {tr("addWorker")}
+            </Button>
+          ) : null}
           {allow("laborPayout") ? <Button onClick={() => setPayOpen(true)}>{tr("payWages")}</Button> : null}
-        </div>
-      </div>
+      </PageHead>
 
       {allow("seeMoney") && data?.balances?.length ? (
-        <div className="grid gap-3 sm:grid-cols-3">
+        <CardGrid min="sm">
           {data.balances.map((b) => (
             <Card key={b.id}>
               <p className="text-sm text-ink-soft">{b.name}</p>
               <p className="font-display text-2xl tabular">{b.balance ?? "—"} EGP</p>
             </Card>
           ))}
-        </div>
+        </CardGrid>
       ) : null}
 
       <Card className="overflow-hidden p-0 sm:p-0">
         <div className="overflow-x-auto">
-          <table className="w-max min-w-full border-separate border-spacing-0 text-sm">
+          <table className="labor-sheet w-max min-w-full border-separate border-spacing-0 text-sm">
             <thead>
               <tr>
-                <th className="sticky start-0 z-10 min-w-36 bg-surface px-3 py-2 text-start font-medium text-ink-faint">
+                <th className="sticky start-0 z-10 min-w-40 bg-surface px-4 py-3 text-start font-medium text-ink-faint">
                   {tr("worker")}
                 </th>
                 {days.map((d) => {
@@ -138,7 +138,7 @@ function LaborSheet() {
             <tbody>
               {(data?.workers ?? []).map((w) => (
                 <tr key={w.id} className="border-t border-line">
-                  <td className="sticky start-0 z-10 bg-surface px-3 py-1 font-medium">{w.name}</td>
+                  <td className="sticky start-0 z-10 bg-surface px-4 py-2 font-medium">{w.name}</td>
                   {days.map((d) => {
                     const log = logMap.get(`${w.id}|${d.iso}`);
                     const mark =
@@ -183,9 +183,9 @@ function LaborSheet() {
       <Card>
         <h2 className="font-medium">{tr("dayRoster")} · {dayIso}</h2>
         <table className="mt-3 w-full text-sm">
-          <thead className="text-left text-ink-faint">
+          <thead className="text-start text-ink-faint">
             <tr>
-              <th className="py-2">{tr("worker")}</th>
+              <th>{tr("worker")}</th>
               <th>{tr("attendance")}</th>
               {allow("seeMoney") ? <th>{tr("amount")}</th> : null}
             </tr>
@@ -196,7 +196,7 @@ function LaborSheet() {
                 const w = data?.workers.find((x) => x.id === l.worker_id);
                 return (
                   <tr key={`${l.worker_id}-${l.doc_date}`} className="border-t border-line">
-                    <td className="py-2">{w?.name ?? l.worker_id}</td>
+                    <td>{w?.name ?? l.worker_id}</td>
                     <td>{l.attendance === "Full" ? tr("full") : l.attendance === "Half" ? tr("half") : tr("absent")}</td>
                     {allow("seeMoney") ? <td className="tabular">{l.computed_pay ?? "—"}</td> : null}
                   </tr>
@@ -231,7 +231,19 @@ function LaborSheet() {
           }}
         />
       ) : null}
-    </div>
+
+      {allow("attendance") ? (
+        <AddWorkerModal
+          open={addOpen}
+          onClose={() => setAddOpen(false)}
+          onSaved={async () => {
+            setAddOpen(false);
+            await reload();
+            await load();
+          }}
+        />
+      ) : null}
+    </PageStack>
   );
 }
 
@@ -247,13 +259,11 @@ function CellEditor({
   const { tr, allow } = usePlant();
   const [attendance, setAttendance] = useState<"Full" | "Half" | "Absent">("Full");
   const [bonus, setBonus] = useState("0");
-  const [deduction, setDeduction] = useState("0");
 
   useEffect(() => {
     if (!picked) return;
     setAttendance((picked.log?.attendance as "Full" | "Half" | "Absent") ?? "Full");
-    setBonus(picked.log?.bonus ?? "0");
-    setDeduction(picked.log?.deduction ?? "0");
+    setBonus(picked.log?.bonus ?? picked.worker.default_bonus ?? "0");
   }, [picked]);
 
   return (
@@ -264,7 +274,7 @@ function CellEditor({
     >
       {picked ? (
         <form
-          className="space-y-3"
+          className="form-grid"
           onSubmit={async (e) => {
             e.preventDefault();
             try {
@@ -273,8 +283,7 @@ function CellEditor({
                   docDate: picked.iso,
                   workerId: picked.worker.id,
                   attendance,
-                  bonus,
-                  deduction,
+                  bonus: allow("seeMoney") ? bonus : undefined,
                   chamberId: null,
                   batchId: null,
                   notes: "",
@@ -296,15 +305,15 @@ function CellEditor({
           </Field>
           {allow("seeMoney") ? (
             <>
+              <Field label={tr("dailySalary")}>
+                <Input value={picked.worker.base_daily_rate ?? ""} readOnly />
+              </Field>
               <Field label={tr("bonus")}>
                 <Input value={bonus} onChange={(e) => setBonus(e.target.value)} inputMode="decimal" />
               </Field>
-              <Field label={tr("deduction")}>
-                <Input value={deduction} onChange={(e) => setDeduction(e.target.value)} inputMode="decimal" />
-              </Field>
             </>
           ) : null}
-          <div className="flex justify-end gap-2">
+          <div className="form-actions">
             <Button type="button" variant="ghost" onClick={onClose}>{tr("cancel")}</Button>
             <Button type="submit">{tr("save")}</Button>
           </div>
@@ -329,7 +338,7 @@ function PayModal({
   return (
     <Modal open={open} onOpenChange={(o) => !o && onClose()} title={tr("payWages")}>
       <form
-        className="space-y-3"
+        className="form-grid"
         onSubmit={async (e) => {
           e.preventDefault();
           const fd = new FormData(e.currentTarget);
@@ -364,8 +373,63 @@ function PayModal({
             <option value="Bank">{tr("bank")}</option>
           </Select>
         </Field>
-        <Button type="submit">{tr("confirm")}</Button>
+        <div className="form-actions"><Button type="submit">{tr("confirm")}</Button></div>
       </form>
     </Modal>
   );
 }
+
+function AddWorkerModal({
+  open,
+  onClose,
+  onSaved,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const { tr } = usePlant();
+  return (
+    <Modal open={open} onOpenChange={(o) => !o && onClose()} title={tr("addWorker")}>
+      <form
+        className="form-grid"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.currentTarget);
+          try {
+            await createWorker({
+              data: {
+                name: String(fd.get("name") ?? ""),
+                jobTitle: String(fd.get("jobTitle") ?? ""),
+                baseDailyRate: String(fd.get("baseDailyRate") ?? "0"),
+                defaultBonus: String(fd.get("defaultBonus") ?? "0"),
+              },
+            });
+            toast.success(tr("success"));
+            onSaved();
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : "Error");
+          }
+        }}
+      >
+        <Field label={tr("name")}>
+          <Input name="name" required />
+        </Field>
+        <Field label={tr("jobTitle")}>
+          <Input name="jobTitle" />
+        </Field>
+        <Field label={tr("dailySalary")}>
+          <Input name="baseDailyRate" defaultValue="0.00" inputMode="decimal" required />
+        </Field>
+        <Field label={tr("defaultBonus")}>
+          <Input name="defaultBonus" defaultValue="0.00" inputMode="decimal" />
+        </Field>
+        <div className="form-actions">
+          <Button type="button" variant="ghost" onClick={onClose}>{tr("cancel")}</Button>
+          <Button type="submit">{tr("save")}</Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+

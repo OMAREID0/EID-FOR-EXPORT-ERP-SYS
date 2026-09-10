@@ -1,7 +1,7 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, Field, Input, Modal, Select, WeightInput, WeightPair, nonce, onEnterNext, todayISO } from "@/components/ui";
-import { createSupplier, listWood, saveSupplierPayment, saveWoodDelivery } from "@/lib/plant/api";
+import { Button, Card, CardGrid, Field, Input, Modal, PageHead, PageStack, Select, WeightInput, WeightPair, nonce, onEnterNext, todayISO } from "@/components/ui";
+import { createSupplier, createWoodType, listWood, saveSupplierPayment, saveWoodDelivery } from "@/lib/plant/api";
 import { locName } from "@/lib/plant/i18n";
 import { kgInputToTons, kgPriceToPerTon } from "@/lib/plant/units";
 import { createFileRoute, Link } from "@tanstack/react-router";
@@ -21,7 +21,7 @@ function Page() {
 function WoodInner() {
   const { tr, boot, reload, lang } = usePlant();
   const [data, setData] = useState<Awaited<ReturnType<typeof listWood>> | null>(null);
-  const [open, setOpen] = useState<"d" | "p" | "s" | null>(null);
+  const [open, setOpen] = useState<"d" | "p" | "s" | "t" | null>(null);
   const [lockTypeId, setLockTypeId] = useState<number | undefined>(undefined);
   async function load() {
     setData(await listWood());
@@ -31,17 +31,15 @@ function WoodInner() {
   }, []);
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="font-display text-3xl">{tr("wood")}</h1>
-        <div className="flex gap-2">
-          <Button variant="ghost" onClick={() => setOpen("s")}>{tr("add")} {tr("supplier")}</Button>
-          <Button variant="ghost" onClick={() => setOpen("p")}>{tr("supplierPay")}</Button>
-          <Button onClick={() => { setLockTypeId(undefined); setOpen("d"); }}>{tr("delivery")}</Button>
-        </div>
-      </div>
+    <PageStack>
+      <PageHead title={tr("wood")}>
+        <Button variant="ghost" onClick={() => setOpen("t")}>{tr("addWoodType")}</Button>
+        <Button variant="ghost" onClick={() => setOpen("s")}>{tr("add")} {tr("supplier")}</Button>
+        <Button variant="ghost" onClick={() => setOpen("p")}>{tr("supplierPay")}</Button>
+        <Button onClick={() => { setLockTypeId(undefined); setOpen("d"); }}>{tr("delivery")}</Button>
+      </PageHead>
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <CardGrid min="sm">
         {(data?.types ?? boot?.woodTypes ?? []).map((b) => {
           const incoming = "incoming_tons" in b ? String(b.incoming_tons) : "0";
           const remaining = "remaining_tons" in b ? String(b.remaining_tons) : "0";
@@ -64,22 +62,22 @@ function WoodInner() {
             </Link>
           );
         })}
-      </div>
+      </CardGrid>
 
-      <div className="grid gap-3 md:grid-cols-3">
+      <CardGrid min="sm">
         {(data?.balances ?? []).map((b) => (
           <Card key={b.id}>
             <p className="text-sm text-ink-soft">{b.name}</p>
             <p className="font-display text-2xl tabular">{b.balance} EGP</p>
           </Card>
         ))}
-      </div>
+      </CardGrid>
       <Card className="overflow-x-auto">
-        <h2 className="mb-2 font-medium">{tr("delivery")}</h2>
+        <h2 className="mb-3 font-medium">{tr("delivery")}</h2>
         <table className="w-full text-sm">
-          <thead className="text-left text-ink-faint">
+          <thead className="text-start text-ink-faint">
             <tr>
-              <th className="py-2">{tr("docDate")}</th>
+              <th>{tr("docDate")}</th>
               <th>{tr("supplier")}</th>
               <th>{tr("woodType")}</th>
               <th>{tr("weight")}</th>
@@ -89,7 +87,7 @@ function WoodInner() {
           <tbody>
             {(data?.deliveries ?? []).map((d) => (
               <tr key={d.id as number} className="border-t border-line">
-                <td className="py-2">{String(d.doc_date).slice(0, 10)}</td>
+                <td>{String(d.doc_date).slice(0, 10)}</td>
                 <td>{String(d.supplier)}</td>
                 <td>{lang === "ar" ? String(d.wood_type_ar ?? d.wood_type) : String(d.wood_type)}</td>
                 <td><WeightPair tons={String(d.weight_tons)} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
@@ -119,7 +117,7 @@ function WoodInner() {
       </Modal>
       <Modal open={open === "s"} onOpenChange={(o) => !o && setOpen(null)} title={tr("supplier")}>
         <form
-          className="space-y-3"
+          className="form-grid"
           onSubmit={async (e) => {
             e.preventDefault();
             const fd = new FormData(e.currentTarget);
@@ -136,10 +134,37 @@ function WoodInner() {
         >
           <Field label={tr("name")}><Input name="name" required /></Field>
           <Field label={tr("phone")}><Input name="phone" /></Field>
-          <Button type="submit">{tr("save")}</Button>
+          <div className="form-actions"><Button type="submit">{tr("save")}</Button></div>
         </form>
       </Modal>
-    </div>
+      <Modal open={open === "t"} onOpenChange={(o) => !o && setOpen(null)} title={tr("addWoodType")}>
+        <form
+          className="form-grid"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const fd = new FormData(e.currentTarget);
+            try {
+              await createWoodType({
+                data: {
+                  nameEn: String(fd.get("nameEn") ?? ""),
+                  nameAr: String(fd.get("nameAr") ?? ""),
+                },
+              });
+              toast.success(tr("success"));
+              setOpen(null);
+              await reload();
+              await load();
+            } catch (err) {
+              toast.error(err instanceof Error ? err.message : "Error");
+            }
+          }}
+        >
+          <Field label={tr("nameEn")}><Input name="nameEn" required /></Field>
+          <Field label={tr("nameAr")}><Input name="nameAr" /></Field>
+          <div className="form-actions"><Button type="submit">{tr("save")}</Button></div>
+        </form>
+      </Modal>
+    </PageStack>
   );
 }
 
@@ -158,7 +183,7 @@ export function DeliveryForm({
   const defaultType = lockTypeId ?? types[0]?.id;
   return (
     <form
-      className="space-y-3"
+      className="form-grid"
       onKeyDown={onEnterNext}
       onSubmit={async (e) => {
         e.preventDefault();
@@ -201,7 +226,7 @@ export function DeliveryForm({
         <Input value={price} onChange={(e) => setPrice(e.target.value)} inputMode="decimal" />
       </Field>
       <Field label={tr("notes")}><Input name="notes" /></Field>
-      <Button type="submit">{tr("confirm")}</Button>
+      <div className="form-actions"><Button type="submit">{tr("confirm")}</Button></div>
     </form>
   );
 }
@@ -211,7 +236,7 @@ function PayForm({ onDone }: { onDone: () => void }) {
   const [docDate, setDocDate] = useState(todayISO());
   return (
     <form
-      className="space-y-3"
+      className="form-grid"
       onKeyDown={onEnterNext}
       onSubmit={async (e) => {
         e.preventDefault();
@@ -245,7 +270,7 @@ function PayForm({ onDone }: { onDone: () => void }) {
           <option value="Bank">{tr("bank")}</option>
         </Select>
       </Field>
-      <Button type="submit">{tr("confirm")}</Button>
+      <div className="form-actions"><Button type="submit">{tr("confirm")}</Button></div>
     </form>
   );
 }

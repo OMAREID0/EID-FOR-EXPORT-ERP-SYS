@@ -1,6 +1,6 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, Field, Input, Modal, Select, nonce, onEnterNext, todayISO } from "@/components/ui";
+import { Button, Card, CardGrid, Field, Input, Modal, PageHead, PageStack, Select, nonce, onEnterNext, todayISO } from "@/components/ui";
 import { listSales, saveCustomerPayment, saveSale } from "@/lib/plant/api";
 import { locName } from "@/lib/plant/i18n";
 import { createFileRoute } from "@tanstack/react-router";
@@ -32,15 +32,12 @@ function SalesInner() {
   }, []);
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1 className="font-display text-3xl">{tr("sales")}</h1>
-        <div className="flex gap-2">
+    <PageStack>
+      <PageHead title={tr("sales")}>
           <Button variant="ghost" onClick={() => setOpen("p")}>{tr("receipt")}</Button>
           <Button onClick={() => setOpen("s")}>{tr("localSale")}</Button>
-        </div>
-      </div>
-      <div className="grid gap-3 md:grid-cols-3">
+      </PageHead>
+      <CardGrid min="sm">
         {(data?.balances ?? []).map((b) => (
           <Card key={b.id}>
             <p className="text-sm text-ink-soft">{b.name}</p>
@@ -48,12 +45,12 @@ function SalesInner() {
             <p className="text-xs text-ink-faint">{tr("balance")}</p>
           </Card>
         ))}
-      </div>
+      </CardGrid>
       <Card className="overflow-x-auto">
         <table className="w-full text-sm">
-          <thead className="text-left text-ink-faint">
+          <thead className="text-start text-ink-faint">
             <tr>
-              <th className="py-2">{tr("docDate")}</th>
+              <th>{tr("docDate")}</th>
               <th>{tr("customer")}</th>
               <th>{tr("grade")}</th>
               <th>{tr("bags")}</th>
@@ -64,7 +61,7 @@ function SalesInner() {
           <tbody>
             {(data?.sales ?? []).map((s) => (
               <tr key={s.id as number} className="border-t border-line">
-                <td className="py-2">{String(s.doc_date).slice(0, 10)}</td>
+                <td>{String(s.doc_date).slice(0, 10)}</td>
                 <td>{String(s.customer)}</td>
                 <td>{lang === "ar" ? String(s.grade_ar ?? s.grade) : String(s.grade)}</td>
                 <td className="tabular">{String(s.quantity_bags)}</td>
@@ -77,7 +74,7 @@ function SalesInner() {
       </Card>
       <Modal open={open === "s"} onOpenChange={(o) => !o && setOpen(null)} title={tr("localSale")}>
         <form
-          className="space-y-3"
+          className="form-grid"
           onKeyDown={onEnterNext}
           onSubmit={async (e) => {
             e.preventDefault();
@@ -141,12 +138,12 @@ function SalesInner() {
               <option value="CreditOnAccount">{tr("credit")}</option>
             </Select>
           </Field>
-          <Button type="submit">{tr("confirm")}</Button>
+          <div className="form-actions"><Button type="submit">{tr("confirm")}</Button></div>
         </form>
       </Modal>
       <Modal open={open === "p"} onOpenChange={(o) => !o && setOpen(null)} title={tr("receipt")}>
         <form
-          className="space-y-3"
+          className="form-grid"
           onSubmit={async (e) => {
             e.preventDefault();
             const fd = new FormData(e.currentTarget);
@@ -180,9 +177,9 @@ function SalesInner() {
               <option value="Bank">{tr("bank")}</option>
             </Select>
           </Field>
-          <Button type="submit">{tr("confirm")}</Button>
+          <div className="form-actions"><Button type="submit">{tr("confirm")}</Button></div>
         </form>
       </Modal>
-    </div>
+    </PageStack>
   );
 }

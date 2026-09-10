@@ -1,6 +1,6 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, Field, Input, Select, todayISO } from "@/components/ui";
+import { Button, Card, CardGrid, Field, Input, PageHead, PageStack, Select, todayISO } from "@/components/ui";
 import { listTreasury, saveReconcile } from "@/lib/plant/api";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -26,9 +26,9 @@ function Inner() {
     void load().catch((e) => toast.error(String(e.message ?? e)));
   }, []);
   return (
-    <div className="space-y-4">
-      <h1 className="font-display text-3xl">{tr("treasury")}</h1>
-      <div className="grid gap-3 md:grid-cols-2">
+    <PageStack>
+      <PageHead title={tr("treasury")} />
+      <CardGrid>
         <Card>
           <p className="text-xs text-ink-faint">{tr("vault")}</p>
           <p className="font-display text-3xl tabular">{data?.vault} EGP</p>
@@ -37,11 +37,11 @@ function Inner() {
           <p className="text-xs text-ink-faint">{tr("bank")}</p>
           <p className="font-display text-3xl tabular">{data?.bank} EGP</p>
         </Card>
-      </div>
+      </CardGrid>
       <Card>
         <h2 className="font-medium">{tr("reconcile")}</h2>
         <form
-          className="mt-3 grid gap-3 sm:grid-cols-4"
+          className="form-grid-pack mt-4"
           onSubmit={async (e) => {
             e.preventDefault();
             const fd = new FormData(e.currentTarget);
@@ -69,15 +69,15 @@ function Inner() {
             </Select>
           </Field>
           <Field label={tr("counted")}><Input name="counted" /></Field>
-          <div className="flex items-end"><Button type="submit">{tr("save")}</Button></div>
+          <div className="form-align-end"><Button type="submit">{tr("save")}</Button></div>
         </form>
         <p className="mt-2 text-xs text-ink-faint">{tr("openingBook")}: {data?.vaultOpenToday}</p>
       </Card>
       <Card className="overflow-x-auto">
         <table className="w-full text-sm">
-          <thead className="text-left text-ink-faint">
+          <thead className="text-start text-ink-faint">
             <tr>
-              <th className="py-2">{tr("docDate")}</th>
+              <th>{tr("docDate")}</th>
               <th></th>
               <th>{tr("amount")}</th>
               <th>{tr("description")}</th>
@@ -86,7 +86,7 @@ function Inner() {
           <tbody>
             {(data?.rows ?? []).map((r) => (
               <tr key={r.id as number} className="border-t border-line">
-                <td className="py-2">{String(r.doc_date).slice(0, 10)}</td>
+                <td>{String(r.doc_date).slice(0, 10)}</td>
                 <td>{String(r.direction)} {String(r.wallet)}</td>
                 <td className="tabular">{String(r.amount)}</td>
                 <td>{String(r.description)}</td>
@@ -95,6 +95,6 @@ function Inner() {
           </tbody>
         </table>
       </Card>
-    </div>
+    </PageStack>
   );
 }

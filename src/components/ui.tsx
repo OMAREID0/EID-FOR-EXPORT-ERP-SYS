@@ -75,7 +75,7 @@ export function Field({
   tone?: "paper" | "rail";
 }) {
   return (
-    <label className="flex flex-col gap-1.5 text-sm">
+    <label className="grid gap-2 text-sm">
       <span className={tone === "rail" ? "font-medium text-rail-muted" : "font-medium text-ink-soft"}>{label}</span>
       {children}
     </label>
@@ -112,7 +112,7 @@ export function Card({
   return (
     <section
       className={cn(
-        "rounded-[var(--radius-xl)] border border-line bg-surface p-4 shadow-[var(--shadow-card)] sm:p-5",
+        "rounded-[var(--radius-xl)] border border-line bg-surface p-5 shadow-[var(--shadow-card)] sm:p-6",
         className,
       )}
     >
@@ -157,12 +157,73 @@ export function Modal({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-ink/40" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 max-h-[90vh] w-[min(92vw,640px)] -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-[var(--radius-xl)] border border-line bg-surface p-5 shadow-[var(--shadow-card)]">
+        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 max-h-[90vh] w-[min(92vw,640px)] -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-[var(--radius-xl)] border border-line bg-surface p-6 shadow-[var(--shadow-card)]">
           <Dialog.Title className="font-display text-xl tracking-tight">{title}</Dialog.Title>
-          <div className="mt-4">{children}</div>
+          <div className="mt-5">{children}</div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
+  );
+}
+
+export function PageStack({
+  children,
+  className,
+  roomy,
+}: {
+  children: ReactNode;
+  className?: string;
+  roomy?: boolean;
+}) {
+  return <div className={cn(roomy ? "page-stack-roomy" : "page-stack", className)}>{children}</div>;
+}
+
+export function PageHead({
+  title,
+  sub,
+  children,
+  align = "center",
+}: {
+  title: ReactNode;
+  sub?: ReactNode;
+  children?: ReactNode;
+  align?: "center" | "end";
+}) {
+  return (
+    <header className={cn("page-head", align === "end" && "page-head-end")}>
+      <div>
+        {typeof title === "string" || typeof title === "number" ? (
+          <h1 className="font-display text-3xl tracking-tight">{title}</h1>
+        ) : (
+          title
+        )}
+        {sub ? <div className="mt-1 text-sm text-ink-soft">{sub}</div> : null}
+      </div>
+      {children ? <div className="page-actions">{children}</div> : null}
+    </header>
+  );
+}
+
+export function CardGrid({
+  children,
+  min = "md",
+  className,
+}: {
+  children: ReactNode;
+  min?: "sm" | "md" | "lg";
+  className?: string;
+}) {
+  return (
+    <div
+      className={cn(
+        "card-grid",
+        min === "sm" && "card-grid-sm",
+        min === "lg" && "card-grid-lg",
+        className,
+      )}
+    >
+      {children}
+    </div>
   );
 }
 

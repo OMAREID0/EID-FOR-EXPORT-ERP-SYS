@@ -38,6 +38,19 @@
   --motion-quick: 150ms;
   --motion-fast: 250ms;
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 2.5rem;
+  --rail-width: 14rem;
+  --card-min-sm: 12rem;
+  --card-min: 15rem;
+  --card-min-lg: 20rem;
+  --stat-min: 6.5rem;
+  --field-min: 10rem;
 }
 
 @layer base {
@@ -58,6 +71,281 @@
   input, select, textarea {
     font: inherit;
   }
+  input[type="date"],
+  input[type="time"],
+  input[type="number"] {
+    direction: ltr;
+    unicode-bidi: isolate;
+  }
+}
+
+@layer components {
+  main table:not(.labor-sheet) {
+    width: 100%;
+    text-align: start;
+  }
+  main table:not(.labor-sheet) :is(th, td) {
+    padding-block: 0.75rem;
+    padding-inline: 0.75rem;
+    vertical-align: middle;
+    text-align: start;
+  }
+  main table:not(.labor-sheet) thead :is(th, td) {
+    font-weight: 500;
+    color: var(--color-ink-faint);
+  }
+  main table:not(.labor-sheet) .text-end {
+    text-align: end;
+  }
+
+  /* App shell — viewport grid, logical start/end so RTL flips cleanly */
+  .plant-shell {
+    display: grid;
+    height: 100dvh;
+    min-height: 100dvh;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "header"
+      "main"
+      "bottom";
+    background: var(--color-bg);
+    color: var(--color-ink);
+  }
+  .plant-aside {
+    display: none;
+    grid-area: aside;
+    background: var(--color-rail);
+    color: var(--color-rail-fg);
+  }
+  .plant-header {
+    display: grid;
+    grid-area: header;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--space-3);
+    min-height: 3.5rem;
+    padding-inline: var(--space-4);
+    border-bottom: 1px solid var(--color-line);
+    background: color-mix(in oklab, var(--color-bg) 92%, transparent);
+    backdrop-filter: blur(10px);
+  }
+  .plant-header-tools {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: max-content;
+    gap: var(--space-2);
+    align-items: center;
+    justify-self: end;
+  }
+  .plant-main {
+    grid-area: main;
+    min-width: 0;
+    overflow: auto;
+    width: 100%;
+    padding: var(--space-5) var(--space-4) var(--space-6);
+  }
+  .plant-main-inner {
+    width: min(100%, 72rem);
+    margin-inline: auto;
+  }
+  .plant-bottom {
+    display: grid;
+    grid-area: bottom;
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
+    border-top: 1px solid var(--color-line);
+    background: var(--color-surface);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .plant-tab {
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: 0.25rem;
+    min-height: 3.5rem;
+    font-size: 0.6875rem;
+  }
+  .plant-aside-brand {
+    padding: var(--space-5) var(--space-5) var(--space-4);
+  }
+  .plant-nav {
+    display: grid;
+    align-content: start;
+    gap: 0.25rem;
+    overflow: auto;
+    padding-inline: var(--space-3);
+  }
+  .plant-aside-foot {
+    padding: var(--space-4);
+    font-size: 0.75rem;
+    color: var(--color-rail-muted);
+  }
+  .more-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+    gap: var(--space-3);
+  }
+
+  @media (min-width: 1024px) {
+    .plant-shell {
+      grid-template-columns: var(--rail-width) minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
+      grid-template-areas:
+        "aside header"
+        "aside main";
+    }
+    .plant-aside {
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      height: 100%;
+      overflow: hidden;
+    }
+    .plant-header {
+      padding-inline: var(--space-6);
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .plant-header-brand {
+      display: none;
+    }
+    .plant-main {
+      padding: var(--space-6);
+    }
+    .plant-bottom {
+      display: none;
+    }
+  }
+
+  /* Page vertical rhythm */
+  .page-stack {
+    display: grid;
+    gap: var(--space-5);
+    align-content: start;
+  }
+  .page-stack-roomy {
+    display: grid;
+    gap: var(--space-7);
+    align-content: start;
+  }
+
+  /* Title + actions: first track grows, actions sit at inline-end (flips in RTL) */
+  .page-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-4);
+    align-items: center;
+  }
+  .page-head-end {
+    align-items: end;
+  }
+  .page-actions {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: max-content;
+    gap: var(--space-3);
+    align-items: center;
+    justify-content: end;
+  }
+  @media (max-width: 639px) {
+    .page-head {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .page-actions {
+      justify-content: start;
+      grid-auto-flow: row;
+      grid-template-columns: repeat(auto-fit, minmax(min-content, max-content));
+    }
+  }
+
+  .page-hero {
+    display: grid;
+    gap: var(--space-5);
+    justify-items: center;
+    text-align: center;
+    padding-top: var(--space-4);
+  }
+  .page-hero-period {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: max-content;
+    gap: var(--space-3);
+    justify-content: center;
+    align-items: center;
+  }
+
+  /* Fluid card clusters — auto-fit instead of rigid 12-col breakpoints */
+  .card-grid {
+    display: grid;
+    gap: var(--space-4);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--card-min)), 1fr));
+  }
+  .card-grid-sm {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--card-min-sm)), 1fr));
+  }
+  .card-grid-lg {
+    gap: var(--space-5);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--card-min-lg)), 1fr));
+  }
+
+  .stat-grid {
+    display: grid;
+    gap: var(--space-3);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--stat-min)), 1fr));
+  }
+
+  .form-stack {
+    display: grid;
+    gap: var(--space-4);
+  }
+  .form-grid {
+    display: grid;
+    gap: var(--space-4);
+    grid-template-columns: 1fr;
+  }
+  .form-grid > input[type="hidden"] {
+    display: none;
+  }
+  @media (min-width: 640px) {
+    .form-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  .form-grid-pack {
+    display: grid;
+    gap: var(--space-4);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--field-min)), 1fr));
+  }
+  .form-grid-pack > input[type="hidden"] {
+    display: none;
+  }
+  .span-all {
+    grid-column: 1 / -1;
+  }
+  .form-actions {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: max-content;
+    gap: var(--space-3);
+    justify-content: end;
+    align-items: center;
+    grid-column: 1 / -1;
+  }
+  .form-align-end {
+    display: grid;
+    align-items: end;
+  }
+
+  .split-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-3);
+    align-items: center;
+  }
+  @media (max-width: 419px) {
+    .split-row-wrap {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -69,6 +357,7 @@
 
 .tabular {
   font-variant-numeric: tabular-nums;
+  unicode-bidi: isolate;
 }
 
 .kiln-grid {

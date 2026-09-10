@@ -51,7 +51,7 @@ export function AuthScreen() {
 function SignedInNote() {
   const nav = useNavigate();
   return (
-    <div className="mt-6 space-y-3">
+    <div className="form-stack mt-6">
       <p className="text-sm">You are signed in.</p>
       <Button className="w-full" onClick={() => nav({ to: "/" })}>
         Open plant
@@ -95,9 +95,9 @@ function LoginForm() {
   }
 
   return (
-    <div className="mt-6 space-y-4">
+    <div className="form-stack mt-6">
       {!authEnabled ? <p className="text-sm text-rail-muted">Sign-in is disabled.</p> : null}
-      <form onSubmit={submit} className="space-y-3">
+      <form onSubmit={submit} className="form-stack">
         <Field label="Email" tone="rail">
           <Input
             value={email}

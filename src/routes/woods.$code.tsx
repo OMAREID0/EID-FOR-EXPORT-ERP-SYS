@@ -1,6 +1,6 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, Modal, WeightPair } from "@/components/ui";
+import { Button, Card, CardGrid, Modal, PageHead, PageStack, WeightPair } from "@/components/ui";
 import { listWoodType } from "@/lib/plant/api";
 import { locName } from "@/lib/plant/i18n";
 import { createFileRoute, Link } from "@tanstack/react-router";
@@ -35,18 +35,22 @@ function WoodTypeInner() {
   const title = type ? locName(lang, type) : code;
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <p className="text-sm text-ink-faint">
-            <Link to="/wood" className="underline-offset-2 hover:underline">{tr("wood")}</Link>
-          </p>
-          <h1 className="mt-1 font-display text-3xl tracking-tight">{title}</h1>
-        </div>
+    <PageStack>
+      <PageHead
+        align="end"
+        title={
+          <div>
+            <p className="text-sm text-ink-faint">
+              <Link to="/wood" className="underline-offset-2 hover:underline">{tr("wood")}</Link>
+            </p>
+            <h1 className="mt-1 font-display text-3xl tracking-tight">{title}</h1>
+          </div>
+        }
+      >
         {allow("wood") ? <Button onClick={() => setOpen(true)}>{tr("delivery")}</Button> : null}
-      </div>
+      </PageHead>
 
-      <div className="grid gap-4 sm:grid-cols-2">
+      <CardGrid>
         <Card>
           <p className="text-xs font-medium tracking-wide text-ink-faint uppercase">{tr("incoming")}</p>
           <p className="mt-2 font-display text-2xl">
@@ -59,14 +63,14 @@ function WoodTypeInner() {
             <WeightPair tons={data?.remaining_tons ?? "0"} kgLabel={tr("kg")} tonLabel={tr("ton")} />
           </p>
         </Card>
-      </div>
+      </CardGrid>
 
       <Card className="overflow-x-auto">
-        <h2 className="mb-2 font-medium">{tr("woodInventory")}</h2>
+        <h2 className="mb-3 font-medium">{tr("woodInventory")}</h2>
         <table className="w-full text-sm">
-          <thead className="text-left text-ink-faint">
+          <thead className="text-start text-ink-faint">
             <tr>
-              <th className="py-2">Lot</th>
+              <th>Lot</th>
               <th>{tr("docDate")}</th>
               <th>{tr("incoming")}</th>
               <th>{tr("remaining")}</th>
@@ -76,7 +80,7 @@ function WoodTypeInner() {
           <tbody>
             {(data?.lots ?? []).map((l) => (
               <tr key={l.id} className="border-t border-line">
-                <td className="py-2">{l.id}</td>
+                <td>{l.id}</td>
                 <td>{String(l.doc_date).slice(0, 10)}</td>
                 <td><WeightPair tons={l.tons_original} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
                 <td><WeightPair tons={l.tons_remaining} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
@@ -88,11 +92,11 @@ function WoodTypeInner() {
       </Card>
 
       <Card className="overflow-x-auto">
-        <h2 className="mb-2 font-medium">{tr("delivery")}</h2>
+        <h2 className="mb-3 font-medium">{tr("delivery")}</h2>
         <table className="w-full text-sm">
-          <thead className="text-left text-ink-faint">
+          <thead className="text-start text-ink-faint">
             <tr>
-              <th className="py-2">{tr("docDate")}</th>
+              <th>{tr("docDate")}</th>
               <th>{tr("supplier")}</th>
               <th>{tr("weight")}</th>
               <th>{tr("amount")}</th>
@@ -101,7 +105,7 @@ function WoodTypeInner() {
           <tbody>
             {(data?.deliveries ?? []).map((d) => (
               <tr key={d.id} className="border-t border-line">
-                <td className="py-2">{String(d.doc_date).slice(0, 10)}</td>
+                <td>{String(d.doc_date).slice(0, 10)}</td>
                 <td>{d.supplier}</td>
                 <td><WeightPair tons={d.weight_tons} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
                 <td className="tabular">{d.total_amount}</td>
@@ -123,6 +127,6 @@ function WoodTypeInner() {
           />
         ) : null}
       </Modal>
-    </div>
+    </PageStack>
   );
 }

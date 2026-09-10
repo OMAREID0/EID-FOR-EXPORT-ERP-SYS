@@ -429,3 +429,94 @@ export async function postSupplierPayment(
   return { id: row.id };
 }
 
+export async function postCharcoalPurchase(
+  q: Q,
+  args: {
+    docDate: string;
+    supplierId: number;
+    gradeId: number;
+    bagWeightKg: string;
+    bags: number;
+    pricePerBag: string;
+    paymentMethod: PaymentMethod;
+    notes: string;
+    createdBy: string;
+    clientNonce?: string;
+  },
+) {
+  if (args.bags < 1) throw new PlantError("INVALID_QTY", "Bags must be at least 1.");
+  const bw = parseKg(args.bagWeightKg);
+  if (bw <= 0n) throw new PlantError("INVALID_QTY", "Bag weight must be greater than zero.");
+  const price = parseCents(args.pricePerBag);
+  if (price < 0n) throw new PlantError("INVALID_AMOUNT", "Price cannot be negative.");
+  const total = bagsTimesPrice(args.bags, price);
+  if (total <= 0n) throw new PlantError("INVALID_AMOUNT", "Purchase total must be greater than zero.");
+  if (args.paymentMethod === "Mixed") {
+    throw new PlantError("INVALID_METHOD", "Purchase must be CashVault, Bank, or CreditOnAccount.");
+  }
+  await one<{ id: number }>(q, `select id from charcoal_grades where id = $1 and is_active`, [
+    args.gradeId,
+  ]);
+  const supplier = await one<{ id: number; is_active: boolean }>(
+    q,
+    `select id, is_active from suppliers where id = $1`,
+    [args.supplierId],
+  );
+  if (!supplier.is_active) throw new PlantError("INACTIVE", "Supplier is inactive.");
+
+  const row = await one<{ id: number }>(
+    q,
+    `insert into charcoal_purchases
+      (doc_date, supplier_id, grade_id, bag_weight_kg, bags, price_per_bag, total_amount,
+       payment_method, notes, client_nonce, created_by)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id`,
+    [
+      args.docDate,
+      args.supplierId,
+      args.gradeId,
+      formatKg(bw),
+      args.bags,
+      formatCents(price),
+      formatCents(total),
+      args.paymentMethod,
+      args.notes,
+      args.clientNonce ?? null,
+      args.createdBy,
+    ],
+  );
+  const output = bagsToTons(args.bags, bw);
+  const cpb = costPerBag6(total, args.bags);
+  await q(`insert into bag_weights (kg) values ($1) on conflict (kg) do nothing`, [formatKg(bw)]);
+  await q(
+    `insert into charcoal_lots
+      (batch_id, purchase_id, grade_id, bag_weight_kg, bags_original, bags_remaining,
+       tons_original, tons_remaining, cost_per_bag, closed_doc_date)
+     values (null,$1,$2,$3,$4,$4,$5,$5,$6,$7)`,
+    [row.id, args.gradeId, formatKg(bw), args.bags, formatTons(output), formatRate6(cpb), args.docDate],
+  );
+  await postJournal(q, {
+    sourceType: "CharcoalPurchase",
+    sourceId: row.id,
+    docDate: args.docDate,
+    createdBy: args.createdBy,
+    memo: "Charcoal bag purchase",
+    lines: [
+      { account: ACCOUNTS.CharcoalInventory, debit: total, credit: 0n, memo: "Bags in" },
+      { account: ACCOUNTS.AP, debit: 0n, credit: total, memo: "Supplier AP" },
+    ],
+  });
+  if (args.paymentMethod === "CashVault" || args.paymentMethod === "Bank") {
+    await postSupplierPayment(q, {
+      docDate: args.docDate,
+      supplierId: args.supplierId,
+      amount: formatCents(total),
+      paymentMethod: args.paymentMethod,
+      notes: "Bag purchase",
+      createdBy: args.createdBy,
+      clientNonce: args.clientNonce ? `${args.clientNonce}:pay` : undefined,
+    });
+  }
+  return { id: row.id, totalAmount: formatCents(total) };
+}
+
+

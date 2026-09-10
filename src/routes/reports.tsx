@@ -1,6 +1,6 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, downloadText } from "@/components/ui";
+import { Button, Card, PageHead, PageStack, downloadText } from "@/components/ui";
 import { monthReportCsv, partyLedgerCsv } from "@/lib/plant/api";
 import { createFileRoute } from "@tanstack/react-router";
 import { toast } from "sonner";
@@ -34,14 +34,14 @@ function Inner() {
     }
   }
   return (
-    <div className="space-y-4">
-      <h1 className="font-display text-3xl">{tr("reports")}</h1>
-      <Card className="flex flex-col gap-3">
+    <PageStack>
+      <PageHead title={tr("reports")} />
+      <Card className="form-stack">
         <Button onClick={() => void month()}>{tr("reportMonth")} — {tr("downloadCsv")}</Button>
         <Button variant="ghost" onClick={() => void party("supplier")}>Supplier ledger CSV</Button>
         <Button variant="ghost" onClick={() => void party("customer")}>Customer ledger CSV</Button>
         <Button variant="ghost" onClick={() => window.print()}>{tr("printPdf")}</Button>
       </Card>
-    </div>
+    </PageStack>
   );
 }

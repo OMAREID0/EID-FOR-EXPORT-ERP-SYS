@@ -82,6 +82,7 @@ export const backupJson = createServerFn({ method: "GET" })
         "batch_wood_layers",
         "batch_direct_costs",
         "charcoal_lots",
+        "charcoal_purchases",
         "bag_types",
         "sales_transactions",
         "sale_lines_consumed",
@@ -151,6 +152,9 @@ export const partyLedgerCsv = createServerFn({ method: "GET" })
            union all
            select s.name, p.doc_date, 'Payment', (-p.amount)::text
            from supplier_payments p join suppliers s on s.id=p.supplier_id
+           union all
+           select s.name, cp.doc_date, 'Bag purchase', cp.total_amount::text
+           from charcoal_purchases cp join suppliers s on s.id=cp.supplier_id
            order by 1, 2`,
         );
         const csv = ["Name,Date,Memo,Amount", ...rows.map((r) => `${r.name},${r.doc_date},${r.memo},${r.amount}`)].join("\n");
@@ -274,8 +278,9 @@ export const getAttendanceMonth = createServerFn({ method: "GET" })
         name: string;
         job_title: string;
         base_daily_rate: string;
+        default_bonus: string;
       }>(
-        `select id, name, job_title, base_daily_rate from workers where is_active order by name`,
+        `select id, name, job_title, base_daily_rate, coalesce(default_bonus,0) as default_bonus from workers where is_active order by name`,
       );
       const logs = await q<{
         worker_id: number;
@@ -324,6 +329,7 @@ export const getAttendanceMonth = createServerFn({ method: "GET" })
         workers: workers.map((w) => ({
           ...w,
           base_daily_rate: hide ? null : w.base_daily_rate,
+          default_bonus: hide ? null : w.default_bonus,
         })),
         logs: logs.map((l) => ({
           ...l,

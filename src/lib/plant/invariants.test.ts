@@ -17,9 +17,11 @@ async function makeDb() {
   const schema = readFileSync(join(root, "migrations/0002_plant_schema.sql"), "utf8");
   const lookups = readFileSync(join(root, "migrations/0003_plant_lookups.sql"), "utf8");
   const erp = readFileSync(join(root, "migrations/0004_erp_units_categories.sql"), "utf8");
+  const staffWoodBags = readFileSync(join(root, "migrations/0005_staff_wood_bag_purchases.sql"), "utf8");
   await pg.exec(schema);
   await pg.exec(lookups);
   await pg.exec(erp);
+  await pg.exec(staffWoodBags);
   const q: Q = async <T = Record<string, unknown>>(text: string, params: unknown[] = []) => {
     const r = await pg.query(text, params);
     return r.rows as T[];
@@ -138,5 +140,56 @@ describe("demo seed invariants T1-T17", () => {
       (e: unknown) => e instanceof PlantError && e.code === "IMMUTABLE",
     );
     void closeBatch;
+  });
+
+  it("purchased bags join existing charcoal inventory", async () => {
+    const { q } = await makeDb();
+    await seedDemo(q);
+    const before = (await q<{ b: number }>(
+      `select coalesce(sum(bags_remaining),0)::int as b from charcoal_lots`,
+    ))[0]!.b;
+    const { postCharcoalPurchase } = await import("./posting.ts");
+    const grade = (await q<{ id: number }>(`select id from charcoal_grades where code='casuarina'`))[0]!;
+    const sup = (await q<{ id: number }>(`select id from suppliers limit 1`))[0]!;
+    await postCharcoalPurchase(q, {
+      docDate: "2026-03-20",
+      supplierId: sup.id,
+      gradeId: grade.id,
+      bagWeightKg: "20.000",
+      bags: 10,
+      pricePerBag: "100.00",
+      paymentMethod: "CreditOnAccount",
+      notes: "",
+      createdBy: "test",
+    });
+    const after = (await q<{ b: number }>(
+      `select coalesce(sum(bags_remaining),0)::int as b from charcoal_lots`,
+    ))[0]!.b;
+    assert.equal(after, before + 10);
+    const purchased = (await q<{ n: number }>(
+      `select count(*)::int as n from charcoal_lots where purchase_id is not null and bags_remaining = 10`,
+    ))[0]!.n;
+    assert.equal(purchased, 1);
+  });
+
+  it("new worker stores daily salary and default bonus", async () => {
+    const { q } = await makeDb();
+    await q(
+      `insert into workers (name, job_title, base_daily_rate, default_bonus) values ('New hand','Loader','180.00','20.00')`,
+    );
+    const { postLaborLog } = await import("./posting.ts");
+    const w = (await q<{ id: number }>(`select id from workers where name='New hand'`))[0]!;
+    const r = await postLaborLog(q, {
+      docDate: "2026-03-21",
+      workerId: w.id,
+      attendance: "Full",
+      bonus: undefined,
+      deduction: undefined,
+      chamberId: null,
+      batchId: null,
+      notes: "",
+      createdBy: "test",
+    });
+    assert.equal(r.computedPay, "200.00");
   });
 });

@@ -1,6 +1,6 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, Field, Input, Modal, Select, WeightPair, todayISO } from "@/components/ui";
+import { Button, Card, Field, Input, Modal, PageHead, PageStack, Select, WeightPair, todayISO } from "@/components/ui";
 import { getShipmentDoc, listExport, saveShipment } from "@/lib/plant/api";
 import { locName } from "@/lib/plant/i18n";
 import { createFileRoute } from "@tanstack/react-router";
@@ -34,16 +34,15 @@ function Inner() {
   }, []);
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <h1 className="font-display text-3xl">{tr("export")}</h1>
+    <PageStack>
+      <PageHead title={tr("export")}>
         <Button onClick={() => setOpen(true)}>{tr("add")}</Button>
-      </div>
+      </PageHead>
       <Card className="overflow-x-auto">
         <table className="w-full text-sm">
-          <thead className="text-left text-ink-faint">
+          <thead className="text-start text-ink-faint">
             <tr>
-              <th className="py-2">{tr("docDate")}</th>
+              <th>{tr("docDate")}</th>
               <th>{tr("customer")}</th>
               <th>{tr("revenue")}</th>
               {allow("seeProfit") ? <th>Margin</th> : null}
@@ -53,13 +52,14 @@ function Inner() {
           <tbody>
             {rows.map((r) => (
               <tr key={r.id as number} className="border-t border-line">
-                <td className="py-2">{String(r.doc_date).slice(0, 10)}</td>
+                <td>{String(r.doc_date).slice(0, 10)}</td>
                 <td>{String(r.customer)}</td>
                 <td className="tabular">{String(r.revenue_egp)}</td>
                 {allow("seeProfit") ? <td className="tabular">{String(r.margin ?? "—")}</td> : null}
-                <td>
+                <td className="text-end align-middle">
                   <Button
                     variant="ghost"
+                    className="my-2 min-h-11 px-4"
                     onClick={async () => {
                       setDoc(await getShipmentDoc({ data: { id: r.id as number } }));
                     }}
@@ -75,7 +75,7 @@ function Inner() {
       {doc ? <PrintBlock doc={doc} onClose={() => setDoc(null)} /> : null}
       <Modal open={open} onOpenChange={setOpen} title={tr("shipment")}>
         <form
-          className="space-y-3"
+          className="form-grid"
           onSubmit={async (e) => {
             e.preventDefault();
             const fd = new FormData(e.currentTarget);
@@ -124,11 +124,14 @@ function Inner() {
           <Field label={tr("customer")}>
             <Select name="customerId">{(boot?.customers ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select>
           </Field>
-          <Field label={tr("container")}><Input name="containerNumber" /><Input name="containerType" placeholder="20'" className="mt-2" /></Field>
-          <div className="grid grid-cols-2 gap-2">
-            <Field label="POL"><Input name="loadingPort" /></Field>
-            <Field label="POD"><Input name="dischargePort" /></Field>
-          </div>
+          <Field label={tr("container")}>
+            <div className="form-stack">
+              <Input name="containerNumber" />
+              <Input name="containerType" placeholder="20'" />
+            </div>
+          </Field>
+          <Field label="POL"><Input name="loadingPort" /></Field>
+          <Field label="POD"><Input name="dischargePort" /></Field>
           <Field label={tr("incoterm")}><Input name="incoterm" defaultValue="FOB" /></Field>
           <Field label="Booking"><Input name="bookingRef" /></Field>
           <Field label="USD (info)"><Input name="usd" /></Field>
@@ -151,10 +154,10 @@ function Inner() {
           </Field>
           <Field label={tr("bags")}><Input name="bags" defaultValue="50" /></Field>
           <Field label="Ocean cost"><Input name="shipCost" /></Field>
-          <Button type="submit">{tr("confirm")}</Button>
+          <div className="form-actions"><Button type="submit">{tr("confirm")}</Button></div>
         </form>
       </Modal>
-    </div>
+    </PageStack>
   );
 }
 
@@ -181,7 +184,7 @@ function PrintBlock({
       <p className="text-sm">{tr("container")}: {String(ship.container_number)} {String(ship.container_type)}</p>
       <p className="text-sm">{tr("incoterm")}: {String(ship.incoterm)}</p>
       <table className="mt-3 w-full text-sm">
-        <thead className="text-left text-ink-faint">
+        <thead className="text-start text-ink-faint">
           <tr>
             <th>{tr("grade")}</th>
             <th>{tr("bags")}</th>
@@ -195,7 +198,7 @@ function PrintBlock({
             const gross = net + l.bags * tare;
             return (
               <tr key={i} className="border-t border-line">
-                <td className="py-2">{lang === "ar" ? (l.grade_ar ?? l.grade) : l.grade} · <WeightPair kg={l.bag_weight_kg} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
+                <td>{lang === "ar" ? (l.grade_ar ?? l.grade) : l.grade} · <WeightPair kg={l.bag_weight_kg} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
                 <td>{l.bags}</td>
                 <td className="tabular"><WeightPair kg={net} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
                 <td className="tabular"><WeightPair kg={gross} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>

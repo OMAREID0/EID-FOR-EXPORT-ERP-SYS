@@ -1,6 +1,6 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, Field, Input, downloadText } from "@/components/ui";
+import { Button, Card, Field, Input, PageHead, PageStack, downloadText } from "@/components/ui";
 import { backupJson, getInvariants, saveSettings } from "@/lib/plant/api";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -26,11 +26,11 @@ function Inner() {
   }, []);
 
   return (
-    <div className="space-y-4">
-      <h1 className="font-display text-3xl">{tr("settings")}</h1>
+    <PageStack>
+      <PageHead title={tr("settings")} />
       <Card>
         <form
-          className="grid gap-3 sm:grid-cols-2"
+          className="form-grid"
           onSubmit={async (e) => {
             e.preventDefault();
             const fd = new FormData(e.currentTarget);
@@ -64,12 +64,12 @@ function Inner() {
           <Field label={tr("tare")}><Input name="tare" defaultValue={c?.default_bag_tare_kg} /></Field>
           <input type="hidden" name="ymin" defaultValue={c?.yield_warn_min ?? "20"} />
           <input type="hidden" name="ymax" defaultValue={c?.yield_warn_max ?? "40"} />
-          <div className="sm:col-span-2">
+          <div className="form-actions">
             <Button type="submit">{tr("save")}</Button>
           </div>
         </form>
       </Card>
-      <Card className="flex flex-wrap gap-2">
+      <Card className="page-actions">
         <Button
           variant="ghost"
           onClick={async () => {
@@ -82,7 +82,7 @@ function Inner() {
       </Card>
       <Card>
         <h2 className="font-medium">{tr("invariant")}</h2>
-        <ul className="mt-2 space-y-1 text-sm">
+        <ul className="form-stack mt-2 text-sm">
           {(checks ?? []).map((c) => (
             <li key={c.id} className={c.ok ? "text-ok" : "text-danger"}>
               {c.id} {c.ok ? "ok" : "FAIL"} — {c.detail}
@@ -90,6 +90,7 @@ function Inner() {
           ))}
         </ul>
       </Card>
-    </div>
+    </PageStack>
   );
 }
+

@@ -1,6 +1,6 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, Field, Input, Modal, Select } from "@/components/ui";
+import { Button, Card, Field, Input, Modal, PageHead, PageStack, Select } from "@/components/ui";
 import { createCustomer, listSales } from "@/lib/plant/api";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -24,15 +24,14 @@ function Inner() {
     void listSales().then((d) => setBalances(d.balances)).catch((e) => toast.error(String(e.message ?? e)));
   }, []);
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <h1 className="font-display text-3xl">{tr("customers")}</h1>
+    <PageStack>
+      <PageHead title={tr("customers")}>
         <Button onClick={() => setOpen(true)}>{tr("add")}</Button>
-      </div>
+      </PageHead>
       <Card>
         <ul className="divide-y divide-line">
           {balances.map((c) => (
-            <li key={c.id} className="flex justify-between py-3">
+            <li key={c.id} className="split-row py-4">
               <span>{c.name}</span>
               <span className="tabular">{c.balance} EGP</span>
             </li>
@@ -41,7 +40,7 @@ function Inner() {
       </Card>
       <Modal open={open} onOpenChange={setOpen} title={tr("customer")}>
         <form
-          className="space-y-3"
+          className="form-grid"
           onSubmit={async (e) => {
             e.preventDefault();
             const fd = new FormData(e.currentTarget);
@@ -71,9 +70,9 @@ function Inner() {
             </Select>
           </Field>
           <Field label={tr("phone")}><Input name="phone" /></Field>
-          <Button type="submit">{tr("save")}</Button>
+          <div className="form-actions"><Button type="submit">{tr("save")}</Button></div>
         </form>
       </Modal>
-    </div>
+    </PageStack>
   );
 }

@@ -1,7 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { z } from "zod";
-import { actor, fail } from "./api-shared";
+import { actor, actorAny, fail } from "./api-shared";
 import { getQ } from "./tx";
 import { can } from "./rbac";
 import { walletBalance, walletOpeningBook } from "./posting";
@@ -36,6 +36,7 @@ export const listWood = createServerFn({ method: "GET" })
            (coalesce((select sum(case when direction='Credit' then amount else -amount end)
                       from opening_balances o where o.party_type='Supplier' and o.party_id=s.id),0)
             + coalesce((select sum(total_amount) from wood_deliveries d where d.supplier_id=s.id),0)
+            + coalesce((select sum(total_amount) from charcoal_purchases cp where cp.supplier_id=s.id),0)
             - coalesce((select sum(amount) from supplier_payments p where p.supplier_id=s.id),0)
            )::text as balance
          from suppliers s order by s.name`,
@@ -281,7 +282,7 @@ export const listInventory = createServerFn({ method: "GET" })
   .handler(async ({ context }) => {
     try {
       const q = await getQ();
-      const s = await actor(q, context.userId, "chambers");
+      const s = await actorAny(q, context.userId, ["chambers", "wood", "sales"]);
       const charcoal = await q<{
         id: number;
         grade: string;
@@ -304,6 +305,25 @@ export const listInventory = createServerFn({ method: "GET" })
       }>(
         `select id, name_en, name_ar, weight_kg, unit_price from bag_types where is_active order by weight_kg, id`,
       );
+      const purchases = await q<{
+        id: number;
+        doc_date: string;
+        supplier: string;
+        grade: string;
+        grade_ar: string;
+        bag_weight_kg: string;
+        bags: number;
+        price_per_bag: string;
+        total_amount: string;
+        payment_method: string;
+      }>(
+        `select p.id, p.doc_date, s.name as supplier, g.name_en as grade, g.name_ar as grade_ar,
+                p.bag_weight_kg, p.bags, p.price_per_bag, p.total_amount, p.payment_method
+         from charcoal_purchases p
+         join suppliers s on s.id = p.supplier_id
+         join charcoal_grades g on g.id = p.grade_id
+         order by p.doc_date desc, p.id desc`,
+      );
       const batches = await q<{
         id: number;
         chamber: string;
@@ -324,6 +344,12 @@ export const listInventory = createServerFn({ method: "GET" })
       return {
         charcoal: charcoal.map((r) => ({ ...r, cost_per_bag: hide ? null : r.cost_per_bag })),
         bagTypes,
+        purchases: purchases.map((r) => ({
+          ...r,
+          doc_date: String(r.doc_date).slice(0, 10),
+          price_per_bag: hide ? null : r.price_per_bag,
+          total_amount: hide ? null : r.total_amount,
+        })),
         batches: batches.map((r) => ({
           ...r,
           fifo_wood_cost: hide ? null : r.fifo_wood_cost,

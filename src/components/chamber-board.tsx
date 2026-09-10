@@ -1,5 +1,5 @@
 import { usePlant } from "@/components/plant-state";
-import { Badge, Button, Card, Field, Input, Modal, Money, Select, WeightInput, WeightPair, todayISO } from "@/components/ui";
+import { Badge, Button, Card, CardGrid, Field, Input, Modal, Money, PageHead, PageStack, Select, WeightInput, WeightPair, todayISO } from "@/components/ui";
 import {
   getClosePreview,
   getHomeSnapshot,
@@ -41,16 +41,14 @@ function Board({
   const [runFor, setRunFor] = useState<number | null>(null);
 
   return (
-    <div className="space-y-6">
+    <PageStack>
       {!compact ? (
-        <div>
-          <h1 className="font-display text-3xl">{tr("chambers")}</h1>
-          <p className="mt-1 text-sm text-ink-soft">
-            {tr("startBatch")} → {tr("addExpense")} → {tr("finishChamber")}
-          </p>
-        </div>
+        <PageHead
+          title={tr("chambers")}
+          sub={`${tr("startBatch")} → ${tr("addExpense")} → ${tr("finishChamber")}`}
+        />
       ) : null}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <CardGrid min="sm">
         {snap.chambers.map((c) => {
           const running = Boolean(c.batch_id);
           return (
@@ -61,9 +59,9 @@ function Board({
                 if (!running && allow("startBatch") && c.status === "Available") setStartFor(c.id);
                 else if (running) setRunFor(c.batch_id);
               }}
-              className="rounded-[var(--radius-lg)] border border-line bg-surface p-4 text-start shadow-[var(--shadow-card)]"
+              className="rounded-[var(--radius-lg)] border border-line bg-surface p-5 text-start shadow-[var(--shadow-card)]"
             >
-              <div className="flex items-start justify-between gap-2">
+              <div className="split-row">
                 <p className="font-display text-xl">{lang === "ar" ? c.name_ar : c.name_en}</p>
                 <StatusBadge status={running ? "Running" : c.status} running={running} />
               </div>
@@ -84,14 +82,14 @@ function Board({
             </button>
           );
         })}
-      </div>
+      </CardGrid>
       {!compact ? (
-        <div className="grid gap-4 md:grid-cols-2">
+        <CardGrid>
           <Card>
             <h3 className="text-sm font-medium text-ink-soft">{tr("woodOnHand")}</h3>
-            <ul className="mt-3 space-y-2 text-sm">
+            <ul className="form-stack mt-4 text-sm">
               {snap.wood.map((w) => (
-                <li key={w.code} className="flex justify-between gap-3">
+                <li key={w.code} className="split-row">
                   {allow("wood") ? (
                     <Link to="/woods/$code" params={{ code: w.code }} className="underline-offset-2 hover:underline">
                       {locName(lang, w)}
@@ -106,16 +104,16 @@ function Board({
           </Card>
           <Card>
             <h3 className="text-sm font-medium text-ink-soft">{tr("bagsOnHand")}</h3>
-            <ul className="mt-3 space-y-2 text-sm">
+            <ul className="form-stack mt-4 text-sm">
               {snap.bags.filter((b) => b.kg && Number(b.bags) > 0).map((b) => (
-                <li key={`${b.grade}-${b.kg}`} className="flex justify-between gap-3">
+                <li key={`${b.grade}-${b.kg}`} className="split-row">
                   <span>{lang === "ar" ? b.grade_ar : b.grade} {b.kg}{tr("kg")}</span>
                   <span className="tabular">{b.bags}</span>
                 </li>
               ))}
             </ul>
           </Card>
-        </div>
+        </CardGrid>
       ) : null}
 
       <StartModal
@@ -137,7 +135,7 @@ function Board({
           await onRefresh();
         }}
       />
-    </div>
+    </PageStack>
   );
 }
 
@@ -170,7 +168,7 @@ function StartModal({
   return (
     <Modal open={chamberId != null} onOpenChange={(o) => !o && onClose()} title={tr("startBatch")}>
       <form
-        className="space-y-3"
+        className="form-grid"
         onSubmit={async (e) => {
           e.preventDefault();
           if (chamberId == null) return;
@@ -204,7 +202,7 @@ function StartModal({
         <Field label={tr("docDate")}>
           <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
         </Field>
-        <div className="flex justify-end gap-2">
+        <div className="form-actions">
           <Button type="button" variant="ghost" onClick={onClose}>{tr("cancel")}</Button>
           <Button type="submit" disabled={busy}>{tr("confirm")}</Button>
         </div>
@@ -264,8 +262,8 @@ function RunModal({
   return (
     <Modal open={batchId != null} onOpenChange={(o) => !o && onClose()} title={`${tr("chamber")} B${batchId ?? ""}`}>
       {preview ? (
-        <div className="space-y-5 text-sm">
-          <div className="rounded-[var(--radius-md)] bg-bg-sunken p-3">
+        <div className="form-stack">
+          <div className="rounded-[var(--radius-md)] bg-bg-sunken p-4">
             <p className="text-ink-soft">{tr("consumeTons")}</p>
             <p className="mt-1 font-display text-xl">
               <WeightPair tons={preview.batch.wood_consumed_tons} kgLabel={tr("kg")} tonLabel={tr("ton")} />
@@ -277,10 +275,10 @@ function RunModal({
 
           <div>
             <h3 className="font-medium">{tr("expenses")}</h3>
-            <ul className="mt-2 space-y-1">
+            <ul className="form-stack mt-3">
               {(preview.costs ?? []).length ? (
                 preview.costs.map((c, i) => (
-                  <li key={i} className="flex justify-between gap-3 border-t border-line py-2 first:border-t-0">
+                  <li key={i} className="split-row border-t border-line py-2 first:border-t-0">
                     <span>{c.description || tr("expenses")}</span>
                     <Money value={c.amount} hide={!allow("seeMoney")} />
                   </li>
@@ -291,7 +289,7 @@ function RunModal({
             </ul>
             {!closed ? (
               <form
-                className="mt-3 grid gap-2 sm:grid-cols-2"
+                className="form-grid mt-4"
                 onSubmit={async (e) => {
                   e.preventDefault();
                   if (batchId == null) return;
@@ -335,7 +333,7 @@ function RunModal({
                 <Field label={tr("description")}>
                   <Input value={expDesc} onChange={(e) => setExpDesc(e.target.value)} />
                 </Field>
-                <div className="sm:col-span-2">
+                <div className="form-actions">
                   <Button type="submit">{tr("addExpense")}</Button>
                 </div>
               </form>
@@ -344,7 +342,7 @@ function RunModal({
 
           {!closed && allow("closeBatch") ? (
             <form
-              className="space-y-3 border-t border-line pt-4"
+              className="form-grid border-t border-line pt-5"
               onSubmit={async (e) => {
                 e.preventDefault();
                 if (batchId == null) return;
@@ -365,7 +363,7 @@ function RunModal({
                 }
               }}
             >
-              <h3 className="font-medium">{tr("finishChamber")}</h3>
+              <h3 className="span-all font-medium">{tr("finishChamber")}</h3>
               <Field label={tr("bagsOut")}>
                 <Input value={bags} onChange={(e) => setBags(e.target.value)} inputMode="numeric" required />
               </Field>
@@ -392,7 +390,7 @@ function RunModal({
               <Field label={tr("docDate")}>
                 <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
               </Field>
-              <Button type="submit">{tr("finishChamber")}</Button>
+              <div className="form-actions"><Button type="submit">{tr("finishChamber")}</Button></div>
             </form>
           ) : null}
         </div>

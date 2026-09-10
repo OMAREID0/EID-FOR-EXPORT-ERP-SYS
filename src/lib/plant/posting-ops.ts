@@ -50,17 +50,17 @@ export async function postLaborLog(
     docDate: string;
     workerId: number;
     attendance: Attendance;
-    bonus: string;
-    deduction: string;
+    bonus: string | undefined;
+    deduction: string | undefined;
     chamberId: number | null;
     batchId: number | null;
     notes: string;
     createdBy: string;
   },
 ) {
-  const worker = await one<{ base_daily_rate: string; is_active: boolean }>(
+  const worker = await one<{ base_daily_rate: string; default_bonus: string; is_active: boolean }>(
     q,
-    `select base_daily_rate, is_active from workers where id = $1`,
+    `select base_daily_rate, coalesce(default_bonus,0) as default_bonus, is_active from workers where id = $1`,
     [args.workerId],
   );
   if (!worker.is_active) throw new PlantError("INACTIVE", "Worker is inactive.");
@@ -70,17 +70,17 @@ export async function postLaborLog(
     args.attendance === "Full" ? base : args.attendance === "Half" ? roundHalfPay(base) : 0n;
   void factor;
   void ATTENDANCE_FACTOR;
-  const bonus = parseCents(args.bonus || "0");
-  const deduction = parseCents(args.deduction || "0");
-  const pay = earned + bonus - deduction;
-  if (pay < 0n) throw new PlantError("NEGATIVE_PAY", "Computed pay cannot be negative.");
-
   const existing = (
-    await q<{ id: number; computed_pay: string; batch_id: number | null }>(
-      `select id, computed_pay, batch_id from daily_labor_logs where doc_date = $1 and worker_id = $2`,
+    await q<{ id: number; computed_pay: string; batch_id: number | null; bonus: string }>(
+      `select id, computed_pay, batch_id, bonus from daily_labor_logs where doc_date = $1 and worker_id = $2`,
       [args.docDate, args.workerId],
     )
   )[0];
+
+  const bonus = parseCents(args.bonus ?? existing?.bonus ?? worker.default_bonus ?? "0");
+  const deduction = parseCents(args.deduction ?? "0");
+  const pay = earned + bonus - deduction;
+  if (pay < 0n) throw new PlantError("NEGATIVE_PAY", "Computed pay cannot be negative.");
 
   const batchId = args.batchId ?? existing?.batch_id ?? null;
   let allocateWip = false;

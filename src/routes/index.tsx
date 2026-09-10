@@ -1,7 +1,7 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { ChamberBoard } from "@/components/chamber-board";
-import { Card, Select, WeightPair } from "@/components/ui";
+import { Card, CardGrid, PageStack, Select, WeightPair } from "@/components/ui";
 import { getDashboard } from "@/lib/plant/api";
 import { createFileRoute, Navigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
@@ -64,9 +64,9 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
   const slogan = lang === "ar" ? company?.slogan_ar : company?.slogan_en;
 
   return (
-    <div className="space-y-10">
-      <header className="space-y-6 pt-4">
-        <div className="text-center">
+    <PageStack roomy>
+      <header className="page-hero">
+        <div>
           <h1 className="font-display text-4xl tracking-tight sm:text-5xl">
             {company?.legal_name ?? tr("app")}
           </h1>
@@ -74,7 +74,7 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
             <p className="mx-auto mt-3 max-w-xl text-sm text-ink-soft sm:text-base">{slogan}</p>
           ) : null}
         </div>
-        <div className="flex flex-wrap items-center justify-center gap-3">
+        <div className="page-hero-period">
           <Select value={String(month)} onChange={(e) => setMonth(Number(e.target.value))} className="w-24">
             {Array.from({ length: 12 }, (_, i) => (
               <option key={i + 1} value={i + 1}>
@@ -88,14 +88,14 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
             ))}
           </Select>
         </div>
-        <p className="text-center text-xs text-ink-faint">{tr("demoPinned")}</p>
+        <p className="text-xs text-ink-faint">{tr("demoPinned")}</p>
       </header>
 
-      <div className="grid gap-6 md:grid-cols-2">
+      <CardGrid min="lg">
           <Card>
             <p className="text-xs font-medium tracking-wide text-ink-faint uppercase">{tr("viewA")}</p>
             {data ? (
-              <dl className="mt-4 grid grid-cols-3 gap-3">
+              <dl className="stat-grid mt-4">
                 <Stat label={tr("cashIn")} value={data.viewA.cashIn} />
                 <Stat label={tr("cashOut")} value={data.viewA.cashOut} />
                 <Stat label={tr("cashNet")} value={data.viewA.cashNet} />
@@ -107,7 +107,7 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
           <Card>
             <p className="text-xs font-medium tracking-wide text-ink-faint uppercase">{tr("viewB")}</p>
             {data ? (
-              <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <dl className="stat-grid mt-4">
                 <Stat label={tr("revenue")} value={data.viewB.revenue} />
                 {allow("seeProfit") ? (
                   <>
@@ -122,7 +122,7 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
               <p className="mt-4 text-sm text-ink-soft">Inventory-adjusted month…</p>
             )}
           </Card>
-        </div>
+        </CardGrid>
 
       <p className="text-sm text-ink-soft">{tr("notProfitHint")}</p>
 
@@ -147,9 +147,9 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
           <p className="mt-1 text-sm text-ink-soft">{tr("closedMonth")}</p>
           <div className="mt-4 overflow-x-auto">
             <table className="w-full text-sm">
-              <thead className="text-left text-ink-faint">
+              <thead className="text-start text-ink-faint">
                 <tr>
-                  <th className="py-2">{tr("chamber")}</th>
+                  <th>{tr("chamber")}</th>
                   <th>{tr("weight")}</th>
                   <th>{tr("bags")}</th>
                   {allow("seeCost") ? <th>{tr("totalBatchCost")}</th> : null}
@@ -171,7 +171,7 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
       ) : null}
 
       <ChamberBoard compact />
-    </div>
+    </PageStack>
   );
 }
 

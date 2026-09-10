@@ -82,13 +82,13 @@ function LoadedShell({ children }: { children: ReactNode }) {
   const primary = items.slice(0, 4);
 
   return (
-    <div className="min-h-dvh bg-bg text-ink">
-      <aside className="fixed inset-y-0 start-0 hidden w-56 flex-col bg-rail text-rail-fg lg:flex">
-        <div className="px-5 pt-6 pb-4">
+    <div className="plant-shell">
+      <aside className="plant-aside">
+        <div className="plant-aside-brand">
           <p className="font-display text-2xl leading-none tracking-tight">{tr("app")}</p>
           <p className="mt-1 text-xs text-rail-muted">{tr("tagline")}</p>
         </div>
-        <nav className="flex flex-1 flex-col gap-0.5 px-3">
+        <nav className="plant-nav">
           {items.map((it) => {
             const Icon = ICONS[it.key] ?? Home;
             const active = it.to === "/" ? path === "/" : path.startsWith(it.to);
@@ -107,31 +107,32 @@ function LoadedShell({ children }: { children: ReactNode }) {
             );
           })}
         </nav>
-        <div className="px-4 py-4 text-xs text-rail-muted">
+        <div className="plant-aside-foot">
           {tr("actingAs")} {role}
         </div>
       </aside>
 
-      <div className="lg:ps-56">
-        <header className="sticky top-0 z-20 flex min-h-14 items-center justify-between gap-3 border-b border-line bg-bg/90 px-4 backdrop-blur">
-          <div className="lg:hidden">
-            <p className="font-display text-lg">{tr("app")}</p>
-          </div>
-          <div className="ms-auto flex items-center gap-2">
-            <button
-              type="button"
-              className="min-h-11 rounded-full border border-line px-3 text-sm"
-              onClick={() => setLang(lang === "en" ? "ar" : "en")}
-            >
-              {lang === "en" ? "العربية" : "English"}
-            </button>
-            <UserButton />
-          </div>
-        </header>
-        <main className="mx-auto w-full max-w-6xl px-4 py-5 pb-24 lg:pb-8">{children}</main>
-      </div>
+      <header className="plant-header">
+        <div className="plant-header-brand">
+          <p className="font-display text-lg">{tr("app")}</p>
+        </div>
+        <div className="plant-header-tools">
+          <button
+            type="button"
+            className="min-h-11 rounded-full border border-line px-3 text-sm"
+            onClick={() => setLang(lang === "en" ? "ar" : "en")}
+          >
+            {lang === "en" ? "العربية" : "English"}
+          </button>
+          <UserButton />
+        </div>
+      </header>
 
-      <nav className="fixed inset-x-0 bottom-0 z-20 flex border-t border-line bg-surface lg:hidden">
+      <main className="plant-main">
+        <div className="plant-main-inner">{children}</div>
+      </main>
+
+      <nav className="plant-bottom">
         {primary.map((it) => {
           const Icon = ICONS[it.key] ?? Home;
           const active = it.to === "/" ? path === "/" : path.startsWith(it.to);
@@ -140,7 +141,7 @@ function LoadedShell({ children }: { children: ReactNode }) {
               key={it.to}
               to={it.to}
               className={cn(
-                "flex min-h-14 flex-1 flex-col items-center justify-center gap-1 text-[11px]",
+                "plant-tab",
                 active ? "text-accent" : "text-ink-faint",
               )}
             >
@@ -151,7 +152,7 @@ function LoadedShell({ children }: { children: ReactNode }) {
         })}
         <button
           type="button"
-          className="flex min-h-14 flex-1 flex-col items-center justify-center gap-1 text-[11px] text-ink-faint"
+          className="plant-tab text-ink-faint"
           onClick={() => setMore(true)}
         >
           <Menu className="size-4" />
@@ -162,8 +163,8 @@ function LoadedShell({ children }: { children: ReactNode }) {
       {more ? (
         <div className="fixed inset-0 z-40 lg:hidden">
           <button className="absolute inset-0 bg-ink/40" type="button" onClick={() => setMore(false)} />
-          <div className="absolute inset-x-0 bottom-0 rounded-t-[var(--radius-xl)] bg-surface p-4 pb-8">
-            <div className="grid grid-cols-2 gap-2">
+          <div className="absolute inset-x-0 bottom-0 rounded-t-[var(--radius-xl)] bg-surface p-5 pb-8">
+            <div className="more-grid">
               {items.map((it) => (
                 <Link
                   key={it.to}

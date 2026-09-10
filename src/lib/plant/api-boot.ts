@@ -5,7 +5,8 @@ import { dashboardViews } from "./dashboard";
 import { ensureStaff, requireRole } from "./posting";
 import { getQ, withTx } from "./tx";
 import { parseCents } from "./decimal";
-import { actor, boot, fail } from "./api-shared";
+import { PlantError } from "./errors";
+import { actor, actorAny, boot, fail } from "./api-shared";
 
 export const bootstrapPlant = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
@@ -56,8 +57,8 @@ export const bootstrapPlant = createServerFn({ method: "GET" })
             q<{ id: number; name: string; customer_type: string; phone: string; is_active: boolean }>(
               `select id, name, customer_type, phone, is_active from customers order by name`,
             ),
-            q<{ id: number; name: string; job_title: string; base_daily_rate: string; is_active: boolean }>(
-              `select id, name, job_title, base_daily_rate, is_active from workers order by name`,
+            q<{ id: number; name: string; job_title: string; base_daily_rate: string; default_bonus: string; is_active: boolean }>(
+              `select id, name, job_title, base_daily_rate, coalesce(default_bonus,0) as default_bonus, is_active from workers order by name`,
             ),
           ]);
         return {
@@ -241,20 +242,64 @@ export const createWorker = createServerFn({ method: "POST" })
   .validator(
     z.object({
       name: z.string(),
-      jobTitle: z.string(),
+      jobTitle: z.string().optional(),
       baseDailyRate: z.string(),
+      defaultBonus: z.string().optional(),
     }),
   )
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
-        await actor(q, context.userId, "users");
+        await actorAny(q, context.userId, ["attendance", "users"]);
+        const name = data.name.trim();
+        if (!name) fail(new PlantError("VALIDATION", "Name is required.", 400));
         parseCents(data.baseDailyRate);
+        const bonus = data.defaultBonus?.trim() || "0";
+        parseCents(bonus);
         const row = (await q<{ id: number }>(
-          `insert into workers (name, job_title, base_daily_rate) values ($1,$2,$3) returning id`,
-          [data.name.trim(), data.jobTitle, data.baseDailyRate],
+          `insert into workers (name, job_title, base_daily_rate, default_bonus) values ($1,$2,$3,$4) returning id`,
+          [name, (data.jobTitle ?? "").trim(), data.baseDailyRate, bonus],
         ))[0];
         return { id: row?.id };
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+function woodCodeFromName(nameEn: string): string {
+  const code = nameEn
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 40);
+  if (!code) throw new PlantError("VALIDATION", "English name must contain letters or numbers.", 400);
+  return code;
+}
+
+export const createWoodType = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ nameEn: z.string(), nameAr: z.string().optional() }))
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        await actor(q, context.userId, "wood");
+        const nameEn = data.nameEn.trim();
+        const nameAr = (data.nameAr ?? "").trim() || nameEn;
+        if (!nameEn) throw new PlantError("VALIDATION", "English name is required.", 400);
+        const code = woodCodeFromName(nameEn);
+        const clash = await q<{ id: number }>(`select id from wood_types where code = $1`, [code]);
+        if (clash[0]) throw new PlantError("VALIDATION", "A wood type with that name already exists.", 400);
+        const row = (await q<{ id: number }>(
+          `insert into wood_types (code, name_en, name_ar) values ($1,$2,$3) returning id`,
+          [code, nameEn, nameAr],
+        ))[0];
+        await q(
+          `insert into charcoal_grades (code, name_en, name_ar) values ($1,$2,$3) on conflict (code) do nothing`,
+          [code, nameEn, nameAr],
+        );
+        return { id: row?.id, code };
       });
     } catch (e) {
       fail(e);

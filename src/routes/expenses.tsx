@@ -1,6 +1,6 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, Field, Input, Modal, Select, nonce, todayISO } from "@/components/ui";
+import { Button, Card, Field, Input, Modal, PageHead, PageStack, Select, nonce, todayISO } from "@/components/ui";
 import { listExpenses, saveExpense } from "@/lib/plant/api";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -27,16 +27,15 @@ function Inner() {
     void load().catch((e) => toast.error(String(e.message ?? e)));
   }, []);
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between">
-        <h1 className="font-display text-3xl">{tr("expenses")}</h1>
+    <PageStack>
+      <PageHead title={tr("expenses")}>
         <Button onClick={() => setOpen(true)}>{tr("add")}</Button>
-      </div>
+      </PageHead>
       <Card className="overflow-x-auto">
         <table className="w-full text-sm">
-          <thead className="text-left text-ink-faint">
+          <thead className="text-start text-ink-faint">
             <tr>
-              <th className="py-2">{tr("docDate")}</th>
+              <th>{tr("docDate")}</th>
               <th>{tr("category")}</th>
               <th>{tr("amount")}</th>
               <th>{tr("description")}</th>
@@ -45,7 +44,7 @@ function Inner() {
           <tbody>
             {rows.map((r) => (
               <tr key={r.id as number} className="border-t border-line">
-                <td className="py-2">{String(r.doc_date).slice(0, 10)}</td>
+                <td>{String(r.doc_date).slice(0, 10)}</td>
                 <td>{String(r.category)}</td>
                 <td className="tabular">{String(r.amount)}</td>
                 <td>{String(r.description)}</td>
@@ -56,7 +55,7 @@ function Inner() {
       </Card>
       <Modal open={open} onOpenChange={setOpen} title={tr("expenses")}>
         <form
-          className="space-y-3"
+          className="form-grid"
           onSubmit={async (e) => {
             e.preventDefault();
             const fd = new FormData(e.currentTarget);
@@ -94,9 +93,9 @@ function Inner() {
             </Select>
           </Field>
           <Field label={tr("description")}><Input name="description" /></Field>
-          <Button type="submit">{tr("confirm")}</Button>
+          <div className="form-actions"><Button type="submit">{tr("confirm")}</Button></div>
         </form>
       </Modal>
-    </div>
+    </PageStack>
   );
 }

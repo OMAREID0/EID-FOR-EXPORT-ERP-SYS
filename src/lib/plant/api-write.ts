@@ -16,6 +16,7 @@ import {
   postSale,
   postSupplierPayment,
   postWoodDelivery,
+  postCharcoalPurchase,
   previewCloseBatch,
   reopenBatch,
   setBatchOutput,
@@ -386,8 +387,8 @@ export const saveLabor = createServerFn({ method: "POST" })
         return postLaborLog(q, {
           ...data,
           attendance: data.attendance as Attendance,
-          bonus: data.bonus ?? "0",
-          deduction: data.deduction ?? "0",
+          bonus: data.bonus,
+          deduction: "0",
           notes: data.notes ?? "",
           createdBy: s.userId,
         });
@@ -530,6 +531,38 @@ export const saveOpening = createServerFn({ method: "POST" })
             createdBy: s.userId,
           }),
         };
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const saveCharcoalPurchase = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      docDate: z.string(),
+      supplierId: z.number(),
+      gradeId: z.number(),
+      bagWeightKg: z.string(),
+      bags: z.number(),
+      pricePerBag: z.string(),
+      paymentMethod: z.enum(["CashVault", "Bank", "CreditOnAccount"]),
+      notes: z.string().optional(),
+      clientNonce: z.string(),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actorAny(q, context.userId, ["chambers", "wood", "sales"]);
+        const r = await postCharcoalPurchase(q, {
+          ...data,
+          notes: data.notes ?? "",
+          createdBy: s.userId,
+        });
+        if (!can(s.role, "seeCost")) return { id: r.id, totalAmount: r.totalAmount };
+        return r;
       });
     } catch (e) {
       fail(e);

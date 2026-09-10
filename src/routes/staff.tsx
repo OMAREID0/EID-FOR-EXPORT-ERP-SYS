@@ -1,6 +1,6 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Card, Select } from "@/components/ui";
+import { Card, PageHead, PageStack, Select } from "@/components/ui";
 import { listStaff, setStaffRole } from "@/lib/plant/api";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -26,17 +26,18 @@ function Inner() {
     void load().catch((e) => toast.error(String(e.message ?? e)));
   }, []);
   return (
-    <div className="space-y-4">
-      <h1 className="font-display text-3xl">{tr("staff")}</h1>
+    <PageStack>
+      <PageHead title={tr("staff")} />
       <Card>
         <ul className="divide-y divide-line">
           {rows.map((s) => (
-            <li key={s.user_id as string} className="flex flex-wrap items-center justify-between gap-2 py-3">
+            <li key={s.user_id as string} className="split-row split-row-wrap py-4">
               <div>
                 <p>{String(s.display_name)}</p>
                 <p className="text-xs text-ink-faint">{String(s.email ?? "")}</p>
               </div>
               <Select
+                className="min-w-44"
                 value={String(s.role)}
                 onChange={async (e) => {
                   try {
@@ -61,6 +62,7 @@ function Inner() {
           ))}
         </ul>
       </Card>
-    </div>
+    </PageStack>
   );
 }
+
