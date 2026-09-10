@@ -1,6 +1,6 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, CardGrid, Field, Input, PageHead, PageStack, Select, todayISO } from "@/components/ui";
+import { Button, Card, CardGrid, DateInput, Field, Input, Money, PageHead, PageStack, Select, todayISO } from "@/components/ui";
 import { listTreasury, saveReconcile } from "@/lib/plant/api";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -18,12 +18,16 @@ function Page() {
 
 function Inner() {
   const { tr } = usePlant();
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [wallet, setWallet] = useState<"Vault" | "Bank">("Vault");
   const [data, setData] = useState<Awaited<ReturnType<typeof listTreasury>> | null>(null);
-  async function load() {
-    setData(await listTreasury());
+  async function load(f = from, t = to, w = wallet) {
+    setData(await listTreasury({ data: { from: f || undefined, to: t || undefined, wallet: w } }));
   }
   useEffect(() => {
     void load().catch((e) => toast.error(String(e.message ?? e)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return (
     <PageStack>
@@ -31,13 +35,32 @@ function Inner() {
       <CardGrid>
         <Card>
           <p className="text-xs text-ink-faint">{tr("vault")}</p>
-          <p className="font-display text-3xl tabular">{data?.vault} EGP</p>
+          <p className="font-display text-3xl"><Money value={data?.vault} /></p>
         </Card>
         <Card>
           <p className="text-xs text-ink-faint">{tr("bank")}</p>
-          <p className="font-display text-3xl tabular">{data?.bank} EGP</p>
+          <p className="font-display text-3xl"><Money value={data?.bank} /></p>
         </Card>
       </CardGrid>
+      <Card>
+        <form
+          className="form-grid-pack"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void load().catch((err) => toast.error(String(err.message ?? err)));
+          }}
+        >
+          <Field label={tr("from")}><DateInput value={from} onChange={(e) => setFrom(e.target.value)} /></Field>
+          <Field label={tr("to")}><DateInput value={to} onChange={(e) => setTo(e.target.value)} /></Field>
+          <Field label={tr("wallet")}>
+            <Select value={wallet} onChange={(e) => setWallet(e.target.value as "Vault" | "Bank")}>
+              <option value="Vault">{tr("vault")}</option>
+              <option value="Bank">{tr("bank")}</option>
+            </Select>
+          </Field>
+          <div className="form-align-end"><Button type="submit">{tr("filter")}</Button></div>
+        </form>
+      </Card>
       <Card>
         <h2 className="font-medium">{tr("reconcile")}</h2>
         <form
@@ -61,9 +84,9 @@ function Inner() {
             }
           }}
         >
-          <Field label={tr("docDate")}><Input name="docDate" type="date" defaultValue={todayISO()} /></Field>
-          <Field label={tr("vault")}>
-            <Select name="wallet">
+          <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={todayISO()} /></Field>
+          <Field label={tr("wallet")}>
+            <Select name="wallet" defaultValue={wallet}>
               <option value="Vault">{tr("vault")}</option>
               <option value="Bank">{tr("bank")}</option>
             </Select>
@@ -71,7 +94,10 @@ function Inner() {
           <Field label={tr("counted")}><Input name="counted" /></Field>
           <div className="form-align-end"><Button type="submit">{tr("save")}</Button></div>
         </form>
-        <p className="mt-2 text-xs text-ink-faint">{tr("openingBook")}: {data?.vaultOpenToday}</p>
+        <p className="mt-2 text-xs text-ink-faint">
+          {tr("bookAtStart")} {data?.bookDate ?? todayISO()} ({wallet === "Bank" ? tr("bank") : tr("vault")}):{" "}
+          <Money value={data?.openingBook ?? data?.vaultOpenToday} />
+        </p>
       </Card>
       <Card className="overflow-x-auto">
         <table className="w-full text-sm">
@@ -87,8 +113,10 @@ function Inner() {
             {(data?.rows ?? []).map((r) => (
               <tr key={r.id as number} className="border-t border-line">
                 <td>{String(r.doc_date).slice(0, 10)}</td>
-                <td>{String(r.direction)} {String(r.wallet)}</td>
-                <td className="tabular">{String(r.amount)}</td>
+                <td className={r.direction === "Inflow" ? "flow-in" : "flow-out"}>
+                  {r.direction === "Inflow" ? tr("inflow") : tr("outflow")} {String(r.wallet)}
+                </td>
+                <td><Money value={String(r.amount)} /></td>
                 <td>{String(r.description)}</td>
               </tr>
             ))}

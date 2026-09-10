@@ -191,6 +191,7 @@ export async function addBatchDirectCost(
     docDate: string;
     description: string;
     createdBy: string;
+    supplierId?: number | null;
   },
 ) {
   const b = await one<{ status: string; total_direct_cost: string }>(
@@ -204,11 +205,14 @@ export async function addBatchDirectCost(
   if (args.paymentMethod === "Mixed") {
     throw new PlantError("INVALID_METHOD", "Mixed is not supported on this document.");
   }
+  if (args.paymentMethod === "CreditOnAccount" && !args.supplierId) {
+    throw new PlantError("VALIDATION", "Credit on account requires a supplier.", 400);
+  }
   const row = await one<{ id: number }>(
     q,
     `insert into batch_direct_costs
-      (batch_id, category_id, amount, payment_method, doc_date, description, source_type, created_by)
-     values ($1,$2,$3,$4,$5,$6,'Direct',$7) returning id`,
+      (batch_id, category_id, amount, payment_method, doc_date, description, source_type, created_by, supplier_id)
+     values ($1,$2,$3,$4,$5,$6,'Direct',$7,$8) returning id`,
     [
       args.batchId,
       args.categoryId,
@@ -217,6 +221,7 @@ export async function addBatchDirectCost(
       args.docDate,
       args.description,
       args.createdBy,
+      args.supplierId ?? null,
     ],
   );
   const lines: JournalLine[] = [{ account: ACCOUNTS.WIP, debit: amt, credit: 0n }];
@@ -364,14 +369,14 @@ export async function finishBatch(
     batchId: number;
     totalBags: number;
     bagTypeId: number;
-    pricePerBag: string;
+    charcoalGradeId: number;
     endDocDate: string;
     closedBy: string;
   },
 ) {
-  const b = await one<{ status: string; wood_type_id: number }>(
+  const b = await one<{ status: string }>(
     q,
-    `select status, wood_type_id from production_batches where id = $1`,
+    `select status from production_batches where id = $1`,
     [args.batchId],
   );
   if (b.status === "Closed") throw new PlantError("IMMUTABLE", "Batch is already closed.");
@@ -380,26 +385,18 @@ export async function finishBatch(
     `select weight_kg from bag_types where id = $1 and is_active`,
     [args.bagTypeId],
   );
-  parseCents(args.pricePerBag);
-  await q(`update bag_types set unit_price = $2 where id = $1`, [args.bagTypeId, args.pricePerBag]);
+  await one<{ id: number }>(
+    q,
+    `select id from charcoal_grades where id = $1 and is_active`,
+    [args.charcoalGradeId],
+  );
   await q(`insert into bag_weights (kg) values ($1) on conflict (kg) do nothing`, [bag.weight_kg]);
-
-  const wood = await one<{ code: string }>(q, `select code from wood_types where id = $1`, [
-    b.wood_type_id,
-  ]);
-  let grade = (
-    await q<{ id: number }>(`select id from charcoal_grades where code = $1 and is_active`, [wood.code])
-  )[0];
-  if (!grade) {
-    grade = (await q<{ id: number }>(`select id from charcoal_grades where is_active order by id limit 1`))[0];
-  }
-  if (!grade) throw new PlantError("MISSING_OUTPUT", "No charcoal category is configured.");
 
   await setBatchOutput(q, {
     batchId: args.batchId,
     totalBags: args.totalBags,
     bagWeightKg: bag.weight_kg,
-    charcoalGradeId: grade.id,
+    charcoalGradeId: args.charcoalGradeId,
     endDocDate: args.endDocDate,
   });
   await advanceBatchToUnloading(q, args.batchId, args.closedBy);
@@ -481,6 +478,9 @@ export async function closeBatch(
       `Yield ${formatPct4(yld)}% is outside ${settings.yield_warn_min}–${settings.yield_warn_max}. Admin must accept.`,
     );
   }
+  // cost_per_bag = (FIFO wood + this batch's expenses) / bags_out, 6 d.p.
+  // Lot inventory is posted at `total` so wood + expenses = lot value to the piastre.
+  // FIFO sales round bags × cost_per_bag; the last line takes the remainder.
   const cpb = costPerBag6(total, bags);
 
   await q(

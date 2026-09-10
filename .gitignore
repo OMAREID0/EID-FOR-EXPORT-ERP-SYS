@@ -13,3 +13,4 @@ dist/
 screenshots/*.png
 screenshots/*.json
 !screenshots/.gitkeep
+Data/

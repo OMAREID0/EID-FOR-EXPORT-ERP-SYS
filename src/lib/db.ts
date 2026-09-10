@@ -1,4 +1,5 @@
 import { pendingMigrations } from "../../scripts/migration-plan.mjs";
+import { ensurePlantDataDir, isPlantDemo } from "./plant/persist";
 
 /** Which database backend is active. */
 export type DbSource = "neon" | "pglite";
@@ -106,12 +107,12 @@ function createNeonSql(): Promise<Sql> {
 }
 
 async function createPgliteSql(): Promise<Sql> {
-  // Embedded Postgres, imported on demand so it never loads on the Neon path.
-  // One in-memory instance per process, shared across HMR module instances, so
-  // data survives source edits (it resets on dev-server restart).
+  // Embedded Postgres. PLANT_DEMO=1 stays in-memory and reseeds. Otherwise the
+  // books live in Data/plant (or PLANT_DATA_DIR) so a restart does not wipe them.
   globalRef.__pgliteInstance__ ??= (async () => {
     const { PGlite } = await import("@electric-sql/pglite");
-    const pg = new PGlite({
+    const dataDir = ensurePlantDataDir();
+    const pg = new PGlite(dataDir, {
       parsers: {
         [OID_INT8]: Number,
         [OID_DATE]: identity,
@@ -122,6 +123,11 @@ async function createPgliteSql(): Promise<Sql> {
     await pg.exec(
       "create table if not exists _migrations (name text primary key, applied_at timestamptz not null default now())",
     );
+    if (dataDir) {
+      console.info(`[db] PGLite file store ${dataDir}${isPlantDemo() ? " (demo)" : ""}`);
+    } else {
+      console.info("[db] PGLite in-memory (PLANT_DEMO=1)");
+    }
     return pg;
   })().catch((err) => {
     globalRef.__pgliteInstance__ = undefined;

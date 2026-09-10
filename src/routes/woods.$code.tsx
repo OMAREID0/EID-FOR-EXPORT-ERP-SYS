@@ -1,6 +1,6 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, CardGrid, Modal, PageHead, PageStack, WeightPair } from "@/components/ui";
+import { Button, Card, CardGrid, Modal, Money, PageHead, PageStack, WeightPair } from "@/components/ui";
 import { listWoodType } from "@/lib/plant/api";
 import { locName } from "@/lib/plant/i18n";
 import { createFileRoute, Link } from "@tanstack/react-router";
@@ -84,7 +84,7 @@ function WoodTypeInner() {
                 <td>{String(l.doc_date).slice(0, 10)}</td>
                 <td><WeightPair tons={l.tons_original} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
                 <td><WeightPair tons={l.tons_remaining} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
-                {allow("seeCost") ? <td className="tabular">{l.unit_cost ?? "—"}</td> : null}
+                {allow("seeCost") ? <td><Money value={l.unit_cost} /></td> : null}
               </tr>
             ))}
           </tbody>
@@ -108,7 +108,7 @@ function WoodTypeInner() {
                 <td>{String(d.doc_date).slice(0, 10)}</td>
                 <td>{d.supplier}</td>
                 <td><WeightPair tons={d.weight_tons} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
-                <td className="tabular">{d.total_amount}</td>
+                <td><Money value={d.total_amount} /></td>
               </tr>
             ))}
           </tbody>

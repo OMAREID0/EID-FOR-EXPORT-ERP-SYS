@@ -1,6 +1,6 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, Field, Input, Modal, PageHead, PageStack, Select, WeightPair, todayISO } from "@/components/ui";
+import { Button, Card, DateInput, EmptyState, Field, Input, Modal, Money, PageHead, PageStack, Select, WeightPair, todayISO } from "@/components/ui";
 import { getShipmentDoc, listExport, saveShipment } from "@/lib/plant/api";
 import { locName } from "@/lib/plant/i18n";
 import { createFileRoute } from "@tanstack/react-router";
@@ -36,8 +36,14 @@ function Inner() {
   return (
     <PageStack>
       <PageHead title={tr("export")}>
-        <Button onClick={() => setOpen(true)}>{tr("add")}</Button>
+        <Button onClick={() => setOpen(true)}>{tr("addShipment")}</Button>
       </PageHead>
+      {!rows.length ? (
+        <EmptyState
+          text={tr("emptyExport")}
+          action={<Button onClick={() => setOpen(true)}>{tr("addShipment")}</Button>}
+        />
+      ) : (
       <Card className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="text-start text-ink-faint">
@@ -54,8 +60,8 @@ function Inner() {
               <tr key={r.id as number} className="border-t border-line">
                 <td>{String(r.doc_date).slice(0, 10)}</td>
                 <td>{String(r.customer)}</td>
-                <td className="tabular">{String(r.revenue_egp)}</td>
-                {allow("seeProfit") ? <td className="tabular">{String(r.margin ?? "—")}</td> : null}
+                <td><Money value={String(r.revenue_egp)} /></td>
+                {allow("seeProfit") ? <td><Money value={String(r.margin ?? "—")} /></td> : null}
                 <td className="text-end align-middle">
                   <Button
                     variant="ghost"
@@ -72,6 +78,7 @@ function Inner() {
           </tbody>
         </table>
       </Card>
+      )}
       {doc ? <PrintBlock doc={doc} onClose={() => setDoc(null)} /> : null}
       <Modal open={open} onOpenChange={setOpen} title={tr("shipment")}>
         <form
@@ -207,7 +214,7 @@ function PrintBlock({
           })}
         </tbody>
       </table>
-      <p className="mt-3 font-medium">{tr("revenue")}: {String(ship.revenue_egp)} EGP</p>
+      <p className="mt-3 font-medium">{tr("revenue")}: <Money value={String(ship.revenue_egp)} /></p>
       <Button className="mt-3 print:hidden" variant="ghost" onClick={onClose}>{tr("cancel")}</Button>
     </Card>
   );

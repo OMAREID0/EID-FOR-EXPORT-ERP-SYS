@@ -1,11 +1,11 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, CardGrid, Field, Input, Modal, PageHead, PageStack, Select, todayISO } from "@/components/ui";
+import { Button, Card, CardGrid, DateInput, Field, Input, Modal, Money, PageHead, PageStack, Select, confirmAction, nonce, todayISO } from "@/components/ui";
 import { getAttendanceMonth, saveLabor, savePayroll, createWorker } from "@/lib/plant/api";
 import { cn } from "@/lib/utils";
 import { createFileRoute } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/attendance")({ component: Page });
@@ -42,6 +42,8 @@ function LaborSheet() {
   const [dayIso, setDayIso] = useState(todayISO());
   const [payOpen, setPayOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
+  const todayCol = useRef<HTMLTableCellElement | null>(null);
+  const todayIso = todayISO();
 
   const days = useMemo(() => daysInMonth(year, month), [year, month]);
 
@@ -67,6 +69,18 @@ function LaborSheet() {
     setMonth(d.getUTCMonth() + 1);
   }
 
+  function jumpToday() {
+    const d = new Date();
+    setYear(d.getFullYear());
+    setMonth(d.getMonth() + 1);
+    setDayIso(todayISO());
+  }
+
+  useEffect(() => {
+    if (dayIso !== todayIso) return;
+    todayCol.current?.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
+  }, [year, month, dayIso, todayIso]);
+
   const weekday = lang === "ar"
     ? ["ح", "ن", "ث", "ر", "خ", "ج", "س"]
     : ["S", "M", "T", "W", "T", "F", "S"];
@@ -87,7 +101,8 @@ function LaborSheet() {
           <Button type="button" variant="ghost" className="min-h-11 w-11 px-0" onClick={() => shift(1)}>
             <ChevronRight className="size-4 rtl:rotate-180" />
           </Button>
-          {allow("attendance") ? (
+          <Button type="button" variant="ghost" onClick={jumpToday}>{tr("today")}</Button>
+          {allow("users") || allow("laborPayout") ? (
             <Button type="button" variant="ghost" onClick={() => setAddOpen(true)}>
               {tr("addWorker")}
             </Button>
@@ -100,14 +115,14 @@ function LaborSheet() {
           {data.balances.map((b) => (
             <Card key={b.id}>
               <p className="text-sm text-ink-soft">{b.name}</p>
-              <p className="font-display text-2xl tabular">{b.balance ?? "—"} EGP</p>
+              <p className="font-display text-2xl"><Money value={b.balance} /></p>
             </Card>
           ))}
         </CardGrid>
       ) : null}
 
-      <Card className="overflow-hidden p-0 sm:p-0">
-        <div className="overflow-x-auto">
+      <Card className="labor-card overflow-hidden !p-0">
+        <div className="labor-scroll">
           <table className="labor-sheet w-max min-w-full border-separate border-spacing-0 text-sm">
             <thead>
               <tr>
@@ -117,14 +132,20 @@ function LaborSheet() {
                 {days.map((d) => {
                   const active = d.iso === dayIso;
                   const weekend = d.wd === 5 || d.wd === 6;
+                  const isToday = d.iso === todayIso;
                   return (
-                    <th key={d.iso} className="p-0 font-medium">
+                    <th
+                      key={d.iso}
+                      ref={isToday ? todayCol : undefined}
+                      className="p-0 font-medium"
+                    >
                       <button
                         type="button"
                         onClick={() => setDayIso(d.iso)}
                         className={cn(
-                          "flex min-h-11 min-w-11 flex-col items-center justify-center px-1 text-[11px]",
-                          active ? "bg-accent text-accent-fg" : weekend ? "text-ink-faint" : "text-ink-soft",
+                          "flex min-h-11 min-w-12 flex-col items-center justify-center px-1.5 text-[11px]",
+                          active ? "bg-accent text-accent-fg" : weekend ? "bg-bg-sunken text-ink-faint" : "text-ink-soft",
+                          isToday && !active ? "ring-1 ring-inset ring-ember/40" : "",
                         )}
                       >
                         <span>{weekday[d.wd]}</span>
@@ -133,6 +154,7 @@ function LaborSheet() {
                     </th>
                   );
                 })}
+                <th className="labor-end-pad" aria-hidden />
               </tr>
             </thead>
             <tbody>
@@ -151,8 +173,9 @@ function LaborSheet() {
                           : log?.attendance === "Absent"
                             ? "text-ink-faint"
                             : "text-ink-faint";
+                    const weekend = d.wd === 5 || d.wd === 6;
                     return (
-                      <td key={d.iso} className="p-0">
+                      <td key={d.iso} className={cn("p-0", weekend ? "bg-bg-sunken/70" : "")}>
                         <button
                           type="button"
                           onClick={() => {
@@ -160,7 +183,7 @@ function LaborSheet() {
                             setPicked({ worker: w, iso: d.iso, log });
                           }}
                           className={cn(
-                            "flex min-h-11 min-w-11 flex-col items-center justify-center rounded-[var(--radius-xs)] hover:bg-surface-2",
+                            "flex min-h-11 min-w-12 flex-col items-center justify-center rounded-[var(--radius-xs)] hover:bg-surface-2",
                             d.iso === dayIso ? "bg-bg-sunken" : "",
                             tone,
                           )}
@@ -173,6 +196,7 @@ function LaborSheet() {
                       </td>
                     );
                   })}
+                  <td className="labor-end-pad" aria-hidden />
                 </tr>
               ))}
             </tbody>
@@ -198,7 +222,7 @@ function LaborSheet() {
                   <tr key={`${l.worker_id}-${l.doc_date}`} className="border-t border-line">
                     <td>{w?.name ?? l.worker_id}</td>
                     <td>{l.attendance === "Full" ? tr("full") : l.attendance === "Half" ? tr("half") : tr("absent")}</td>
-                    {allow("seeMoney") ? <td className="tabular">{l.computed_pay ?? "—"}</td> : null}
+                    {allow("seeMoney") ? <td><Money value={l.computed_pay} /></td> : null}
                   </tr>
                 );
               })
@@ -225,6 +249,7 @@ function LaborSheet() {
           open={payOpen}
           onClose={() => setPayOpen(false)}
           workers={data?.workers ?? []}
+          balances={(data?.balances ?? []) as { id: number; name: string; balance: string | null }[]}
           onSaved={async () => {
             setPayOpen(false);
             await load();
@@ -232,7 +257,7 @@ function LaborSheet() {
         />
       ) : null}
 
-      {allow("attendance") ? (
+      {allow("users") || allow("laborPayout") ? (
         <AddWorkerModal
           open={addOpen}
           onClose={() => setAddOpen(false)}
@@ -327,14 +352,28 @@ function PayModal({
   open,
   onClose,
   workers,
+  balances,
   onSaved,
 }: {
   open: boolean;
   onClose: () => void;
   workers: WorkerRow[];
+  balances: { id: number; name: string; balance: string | null }[];
   onSaved: () => void;
 }) {
   const { tr } = usePlant();
+  const [workerId, setWorkerId] = useState<number>(workers[0]?.id ?? 0);
+  const [amount, setAmount] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const id = workers[0]?.id ?? 0;
+    setWorkerId(id);
+    const bal = balances.find((b) => b.id === id)?.balance ?? "";
+    setAmount(bal && Number(bal) > 0 ? String(bal) : "");
+  }, [open, workers, balances]);
+
   return (
     <Modal open={open} onOpenChange={(o) => !o && onClose()} title={tr("payWages")}>
       <form
@@ -342,38 +381,53 @@ function PayModal({
         onSubmit={async (e) => {
           e.preventDefault();
           const fd = new FormData(e.currentTarget);
+          if (!confirmAction(tr("confirmPayout"))) return;
+          setBusy(true);
           try {
             await savePayroll({
               data: {
                 periodFrom: String(fd.get("from")),
                 periodTo: String(fd.get("to")),
-                workerId: Number(fd.get("workerId")),
-                amount: String(fd.get("amount")),
+                workerId,
+                amount,
                 paymentMethod: String(fd.get("paymentMethod")) as "CashVault" | "Bank",
                 docDate: String(fd.get("docDate")),
+                clientNonce: nonce(),
               },
             });
             toast.success(tr("success"));
             onSaved();
           } catch (err) {
             toast.error(err instanceof Error ? err.message : "Error");
+          } finally {
+            setBusy(false);
           }
         }}
       >
         <Field label={tr("worker")}>
-          <Select name="workerId">{workers.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</Select>
+          <Select
+            value={String(workerId)}
+            onChange={(e) => {
+              const id = Number(e.target.value);
+              setWorkerId(id);
+              const bal = balances.find((b) => b.id === id)?.balance ?? "";
+              setAmount(bal && Number(bal) > 0 ? String(bal) : "");
+            }}
+          >
+            {workers.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+          </Select>
         </Field>
-        <Field label={tr("amount")}><Input name="amount" /></Field>
-        <Field label="From"><Input name="from" type="date" defaultValue={todayISO()} /></Field>
-        <Field label="To"><Input name="to" type="date" defaultValue={todayISO()} /></Field>
-        <Field label={tr("docDate")}><Input name="docDate" type="date" defaultValue={todayISO()} /></Field>
+        <Field label={tr("amount")}><Input value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
+        <Field label={tr("from")}><DateInput name="from" defaultValue={todayISO()} /></Field>
+        <Field label={tr("to")}><DateInput name="to" defaultValue={todayISO()} /></Field>
+        <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={todayISO()} /></Field>
         <Field label={tr("paymentMethod")}>
           <Select name="paymentMethod">
             <option value="CashVault">{tr("cashVault")}</option>
             <option value="Bank">{tr("bank")}</option>
           </Select>
         </Field>
-        <div className="form-actions"><Button type="submit">{tr("confirm")}</Button></div>
+        <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
       </form>
     </Modal>
   );
@@ -432,4 +486,3 @@ function AddWorkerModal({
     </Modal>
   );
 }
-

@@ -1,15 +1,15 @@
 import {
   type Cents,
+  bagsTimesCostPerBag,
   bagsTimesPrice,
   bagsToTons,
+  costPerBag6,
   formatCents,
   formatKg,
   formatRate6,
   formatTons,
   parseCents,
   parseKg,
-  parseTons,
-  tonsTimesPrice,
 } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
 import { consumeCharcoalFifo } from "./fifo.ts";
@@ -32,12 +32,14 @@ import {
   asStr,
   audit,
   cashBankLines,
+  findNonceId,
   kg,
   money,
   one,
   postJournal,
   postTreasury,
   rate6,
+  requireNonce,
   tons,
 } from "./posting-core.ts";
 
@@ -104,6 +106,27 @@ export async function postSale(
   },
 ) {
   if (args.quantityBags < 1) throw new PlantError("INVALID_QTY", "Quantity must be at least 1 bag.");
+  const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
+  if (nonce) {
+    const replay = await findNonceId(q, "sales_transactions", nonce);
+    if (replay != null) {
+      const prev = await one<{ id: number; revenue: string; total_weight_tons: string }>(
+        q,
+        `select id, revenue, total_weight_tons from sales_transactions where id = $1`,
+        [replay],
+      );
+      const cogsRow = await q<{ v: string }>(
+        `select coalesce(sum(cogs_amount),0)::text as v from sale_lines_consumed where sale_id = $1`,
+        [replay],
+      );
+      return {
+        id: prev.id,
+        revenue: String(prev.revenue),
+        cogs: cogsRow[0]?.v ?? "0.00",
+        weightTons: String(prev.total_weight_tons),
+      };
+    }
+  }
   const bw = parseKg(args.bagWeightKg);
   const price = parseCents(args.unitPrice);
   const paid = parseCents(args.amountPaid);
@@ -146,7 +169,7 @@ export async function postSale(
       formatCents(paid),
       args.paymentMethod,
       args.notes,
-      args.clientNonce ?? null,
+      nonce ?? null,
       args.createdBy,
     ],
   );
@@ -191,6 +214,19 @@ export async function postSale(
       sourceId: sale.id,
       description: "Local sale cash",
     });
+    await q(
+      `insert into sale_payments (sale_id, doc_date, amount, wallet, notes, client_nonce, created_by)
+       values ($1,$2,$3,$4,$5,$6,$7)`,
+      [
+        sale.id,
+        args.docDate,
+        formatCents(paid),
+        args.paymentMethod === "Bank" ? "Bank" : "Vault",
+        args.notes || "Invoice payment",
+        nonce ? `${nonce}:pay` : null,
+        args.createdBy,
+      ],
+    );
   }
   return {
     id: sale.id,
@@ -212,6 +248,11 @@ export async function postCustomerPayment(
     clientNonce?: string;
   },
 ) {
+  const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
+  if (nonce) {
+    const replay = await findNonceId(q, "customer_payments", nonce);
+    if (replay != null) return { id: replay };
+  }
   const amt = parseCents(args.amount);
   if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
   if (args.paymentMethod !== "CashVault" && args.paymentMethod !== "Bank") {
@@ -228,7 +269,7 @@ export async function postCustomerPayment(
       formatCents(amt),
       args.paymentMethod,
       args.notes,
-      args.clientNonce ?? null,
+      nonce ?? null,
       args.createdBy,
     ],
   );
@@ -254,4 +295,235 @@ export async function postCustomerPayment(
   }
   return { id: row.id };
 }
+
+export async function refreshSalePaid(q: Q, saleId: number) {
+  const row = await one<{ v: string }>(
+    q,
+    `select coalesce(sum(amount),0)::text as v from sale_payments where sale_id = $1`,
+    [saleId],
+  );
+  await q(`update sales_transactions set amount_paid = $2 where id = $1`, [saleId, row.v]);
+  return money(row.v);
+}
+
+export async function postSalePayment(
+  q: Q,
+  args: {
+    saleId: number;
+    docDate: string;
+    amount: string;
+    wallet: Wallet;
+    notes: string;
+    createdBy: string;
+    clientNonce?: string;
+  },
+) {
+  const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
+  if (nonce) {
+    const replay = await findNonceId(q, "sale_payments", nonce);
+    if (replay != null) return { id: replay };
+  }
+  const sale = await one<{ id: number; revenue: string; amount_paid: string; customer_id: number }>(
+    q,
+    `select id, revenue, amount_paid, customer_id from sales_transactions where id = $1`,
+    [args.saleId],
+  );
+  const amt = parseCents(args.amount);
+  if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
+  if (args.wallet !== "Vault" && args.wallet !== "Bank") {
+    throw new PlantError("INVALID_METHOD", "Payment wallet must be Vault or Bank.");
+  }
+  const invoice = money(sale.revenue);
+  const paid = money(sale.amount_paid);
+  const remaining = invoice - paid;
+  if (amt > remaining) {
+    throw new PlantError("OVERPAY", "Amount cannot exceed remaining.");
+  }
+  const row = await one<{ id: number }>(
+    q,
+    `insert into sale_payments (sale_id, doc_date, amount, wallet, notes, client_nonce, created_by)
+     values ($1,$2,$3,$4,$5,$6,$7) returning id`,
+    [
+      args.saleId,
+      args.docDate,
+      formatCents(amt),
+      args.wallet,
+      args.notes,
+      nonce ?? null,
+      args.createdBy,
+    ],
+  );
+  await refreshSalePaid(q, args.saleId);
+  await postJournal(q, {
+    sourceType: "SalePayment",
+    sourceId: row.id,
+    docDate: args.docDate,
+    createdBy: args.createdBy,
+    memo: `Sale ${args.saleId} payment`,
+    lines: [
+      { account: walletAccount(args.wallet), debit: amt, credit: 0n },
+      { account: ACCOUNTS.AR, debit: 0n, credit: amt },
+    ],
+  });
+  await postTreasury(q, {
+    docDate: args.docDate,
+    direction: "Inflow",
+    wallet: args.wallet,
+    amount: amt,
+    sourceType: "SalePayment",
+    sourceId: row.id,
+    description: `Sale ${args.saleId} installment`,
+  });
+  return { id: row.id, remaining: formatCents(remaining - amt) };
+}
+
+export async function postSift(
+  q: Q,
+  args: {
+    docDate: string;
+    sourceGradeId: number;
+    sourceBagWeightKg: string;
+    bagsIn: number;
+    bagsGood: number;
+    bagsFines: number;
+    notes: string;
+    createdBy: string;
+    clientNonce?: string;
+  },
+) {
+  const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
+  if (nonce) {
+    const replay = await findNonceId(q, "sift_documents", nonce);
+    if (replay != null) return { id: replay };
+  }
+  if (!Number.isInteger(args.bagsIn) || args.bagsIn < 1) {
+    throw new PlantError("INVALID_QTY", "Bags in must be at least 1.");
+  }
+  if (!Number.isInteger(args.bagsGood) || args.bagsGood < 0) {
+    throw new PlantError("INVALID_QTY", "Good bags cannot be negative.");
+  }
+  if (!Number.isInteger(args.bagsFines) || args.bagsFines < 0) {
+    throw new PlantError("INVALID_QTY", "Fines bags cannot be negative.");
+  }
+  if (args.bagsGood + args.bagsFines !== args.bagsIn) {
+    throw new PlantError("VALIDATION", "Good bags + fines must equal bags in.");
+  }
+  const sourceKg = parseKg(args.sourceBagWeightKg);
+  const finesGrade = (
+    await q<{ id: number }>(`select id from charcoal_grades where code = 'fines' and is_active`)
+  )[0];
+  if (!finesGrade) throw new PlantError("VALIDATION", "Fines grade is missing from the catalog.");
+  const dust = (
+    await q<{ id: number; weight_kg: string }>(
+      `select id, weight_kg from bag_types where code = 'small_dust' and is_active`,
+    )
+  )[0];
+  if (!dust) throw new PlantError("VALIDATION", "Small / dust bag type is missing from the catalog.");
+  const finesKg = parseKg(dust.weight_kg);
+
+  const lots = await loadCharcoalLots(q, args.sourceGradeId, formatKg(sourceKg));
+  const { lines, totalCogs } = consumeCharcoalFifo(lots, args.bagsIn);
+
+  const doc = await one<{ id: number }>(
+    q,
+    `insert into sift_documents
+      (doc_date, source_grade_id, source_bag_weight_kg, bags_in, bags_good, bags_fines,
+       fines_grade_id, fines_bag_weight_kg, consumed_value, notes, client_nonce, created_by)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id`,
+    [
+      args.docDate,
+      args.sourceGradeId,
+      formatKg(sourceKg),
+      args.bagsIn,
+      args.bagsGood,
+      args.bagsFines,
+      finesGrade.id,
+      formatKg(finesKg),
+      formatCents(totalCogs),
+      args.notes,
+      nonce ?? null,
+      args.createdBy,
+    ],
+  );
+  for (const l of lines) {
+    await q(
+      `insert into sift_lines_consumed (sift_id, charcoal_lot_id, bags, cost_amount)
+       values ($1,$2,$3,$4)`,
+      [doc.id, l.lotId, l.bags, formatCents(l.cogsCents)],
+    );
+  }
+  await applyCharcoalTakes(q, lines);
+
+  const cpb = costPerBag6(totalCogs, args.bagsIn);
+  let goodValue = 0n;
+  let finesValue = 0n;
+  if (args.bagsFines === 0) {
+    goodValue = totalCogs;
+  } else if (args.bagsGood === 0) {
+    finesValue = totalCogs;
+  } else {
+    goodValue = bagsTimesCostPerBag(args.bagsGood, cpb);
+    finesValue = totalCogs - goodValue;
+  }
+
+  if (args.bagsGood > 0) {
+    const tonsOut = bagsToTons(args.bagsGood, sourceKg);
+    const goodCpb = costPerBag6(goodValue, args.bagsGood);
+    await q(
+      `insert into charcoal_lots
+        (batch_id, purchase_id, grade_id, bag_weight_kg, bags_original, bags_remaining,
+         tons_original, tons_remaining, cost_per_bag, closed_doc_date)
+       values (null,null,$1,$2,$3,$3,$4,$4,$5,$6)`,
+      [
+        args.sourceGradeId,
+        formatKg(sourceKg),
+        args.bagsGood,
+        formatTons(tonsOut),
+        formatRate6(goodCpb),
+        args.docDate,
+      ],
+    );
+  }
+  if (args.bagsFines > 0) {
+    const tonsOut = bagsToTons(args.bagsFines, finesKg);
+    const finesCpb = costPerBag6(finesValue, args.bagsFines);
+    await q(`insert into bag_weights (kg) values ($1) on conflict (kg) do nothing`, [formatKg(finesKg)]);
+    await q(
+      `insert into charcoal_lots
+        (batch_id, purchase_id, grade_id, bag_weight_kg, bags_original, bags_remaining,
+         tons_original, tons_remaining, cost_per_bag, closed_doc_date)
+       values (null,null,$1,$2,$3,$3,$4,$4,$5,$6)`,
+      [
+        finesGrade.id,
+        formatKg(finesKg),
+        args.bagsFines,
+        formatTons(tonsOut),
+        formatRate6(finesCpb),
+        args.docDate,
+      ],
+    );
+  }
+
+  if (totalCogs > 0n) {
+    await postJournal(q, {
+      sourceType: "Sift",
+      sourceId: doc.id,
+      docDate: args.docDate,
+      createdBy: args.createdBy,
+      memo: `Sift ${args.bagsIn} bags`,
+      lines: [
+        { account: ACCOUNTS.CharcoalInventory, debit: totalCogs, credit: 0n, memo: "Sift out lots" },
+        { account: ACCOUNTS.CharcoalInventory, debit: 0n, credit: totalCogs, memo: "Sift consumed" },
+      ],
+    });
+  }
+
+  return {
+    id: doc.id,
+    consumedValue: formatCents(totalCogs),
+    bagsGood: args.bagsGood,
+    bagsFines: args.bagsFines,
+  };
+}
+
 

@@ -3,14 +3,18 @@ import { describe, it } from "node:test";
 import {
   DEMO,
   bagsTimesCostPerBag,
+  bagsTimesPrice,
   bagsToTons,
   charcoalCogsLines,
   costPerBag6,
+  displayMoney,
+  displayPriceOrDash,
   formatCents,
   formatKg,
   formatPct4,
   formatRate6,
   formatTons,
+  groupThousands,
   parseCents,
   parseKg,
   parseRate6,
@@ -36,6 +40,20 @@ describe("rounding", () => {
     assert.equal(formatCents(roundAway(15333333300n, 6, 2)), "15333.33");
     assert.equal(formatCents(roundAway(-15333333300n, 6, 2)), "-15333.33");
     assert.equal(formatCents(roundAway(7666666650n, 6, 2)), "7666.67");
+  });
+  it("groups thousands for display only", () => {
+    assert.equal(groupThousands("54750.00"), "54,750.00");
+    assert.equal(displayMoney("54750.00"), "54,750.00 EGP");
+    assert.equal(displayPriceOrDash("0.00"), "—");
+    assert.equal(displayPriceOrDash("250.00"), "250.00 EGP");
+    assert.equal(formatCents(parseCents("54750.00")), "54750.00");
+  });
+  it("invoice line = bags × unit price, due = total − paid", () => {
+    const line = bagsTimesPrice(100, parseCents("250.00"));
+    const paid = parseCents("15000.00");
+    assert.equal(formatCents(line), "25000.00");
+    assert.equal(groupThousands(formatCents(line)), "25,000.00");
+    assert.equal(formatCents(line - paid), "10000.00");
   });
 });
 
@@ -92,6 +110,7 @@ describe("kg/ton conversion 1 t = 1000 kg", () => {
     assert.deepEqual(formatWeightFromKg("10250"), { value: "10.25", unit: "ton" });
     assert.deepEqual(formatWeightFromKg("10200"), { value: "10.2", unit: "ton" });
     assert.deepEqual(formatWeightFromKg("20"), { value: "20", unit: "kg" });
+    assert.deepEqual(formatWeightFromKg("20.000"), { value: "20", unit: "kg" });
     assert.deepEqual(formatWeightFromTons("10.0000"), { value: "10", unit: "ton" });
     assert.deepEqual(formatWeightFromTons("0.0200"), { value: "20", unit: "kg" });
     assert.deepEqual(formatWeightFromTons("3.0000"), { value: "3", unit: "ton" });

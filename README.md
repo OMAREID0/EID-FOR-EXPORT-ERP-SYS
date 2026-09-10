@@ -4,42 +4,59 @@ Single-site charcoal plant books: wood in, kilns, bags out, labor, cash, custome
 
 Base currency is **Egyptian pounds (EGP)**. The only costing method is **FIFO**. English and Arabic (RTL) are first-class.
 
-The app is a browser ledger with the same posting rules as the plant. First boot loads a pinned **March 2026** demo so every total can be checked to the piastre.
+The app is a browser ledger with the same posting rules as the plant. First boot on an **empty** company record loads a pinned **March 2026** demo so every total can be checked to the piastre. After that, books **persist** across restarts.
 
 ---
 
-## What you can do
+## Run on Windows (one plant PC)
 
-| Area | What it covers |
-|---|---|
-| **Home** | Company name and slogan, month picker, cash View A, inventory-adjusted View B, closed chambers for the month |
-| **Chambers** | Start a kiln, add running expenses, finish with bags / bag type / price |
-| **Labor** | Excel-like month sheet (one row per worker, one column per day), add workers, pay wages |
-| **Woods** | Species hub, per-species lots, deliveries, supplier balances, create wood types |
-| **Charcoal bags** | Bag-type catalog, on-hand lots, buy bags from suppliers, edit types |
-| **Sales** | Local invoices, receipts, customer balances |
-| **Customers** | Local and export parties |
-| **Export** | Shipments, container fields, printable packing set |
-| **Expenses** | Period factory costs (or attach to a running batch) |
-| **Treasury** | Vault and bank, daily count / variance |
-| **Reports** | Month CSV, supplier CSV, customer CSV, print |
-| **Staff** | Login users and roles (not kiln workers) |
-| **Settings** | Legal name, slogans, address, tare, JSON backup, invariant checks |
+No Grok login is required. Email and password only.
 
-There is **no Ledgers screen**. Posted journals still exist in the database and in backup; they are not a menu item.
+1. Install [Node.js 22](https://nodejs.org/) LTS.
+2. Copy the app folder to the PC (for example `C:\PlantLedger`).
+3. In that folder: `npm install` then `npm run build`.
+4. Start bound to this machine only:
+
+```
+npm run start:plant
+```
+
+That serves `http://127.0.0.1:8080`. Do not expose it on the LAN.
+
+**Where the database lives**
+
+- Engine: embedded Postgres via **PGLite** (a directory, not a single `.db` file).
+- Default path: `{AppDir}\Data\plant`  (next to `package.json`).
+- Override: set `PLANT_DATA_DIR` to another folder.
+- A restart **does not wipe** the books.
+
+**Demo mode** (in-memory, reseeds every process start):
+
+```
+set PLANT_DEMO=1
+npm run start:plant:dev
+```
+
+The demo login `admin@plant.local` is shown on the sign-in card **only** when `PLANT_DEMO=1`.
+
+**Backup / restore**
+
+- Settings → **Backup** downloads `plant-YYYYMMDD-HHMM.json` (all plant tables). Save a copy under `Documents\PlantBackups` if you want that folder on disk — the browser cannot write it for you.
+- Settings → **Restore** (Admin) replaces live books after a confirm. This cannot be undone.
+
+If `DATABASE_URL` is set (Neon / Vercel), that Postgres is used instead of the file store.
 
 ---
 
 ## Sign in
 
-Email and password only. Google / X sign-in is not shown.
+Email and password only. Google / X are not shown.
 
-1. Open the app.
-2. If the plant has no users yet, choose **Need the first admin account? Create it** and register. That first account is **Admin**.
-3. After that, sign in with the same email and password.
-4. The short name `admin` is accepted as `admin@plant.local`.
+1. If the plant has **no users yet**, choose **Need the first admin account? Create it**. That first account is **Admin**.
+2. After any user exists, public sign-up is closed (403). Create further logins on **Staff**.
+3. Sign in with email and password.
 
-Kiln **workers** (attendance / wages) are not login users. Create them on **Labor**. Login accounts and roles live on **Staff**.
+Kiln **workers** (attendance / wages) are not login users. Create them on **Labor**.
 
 ---
 
@@ -48,247 +65,125 @@ Kiln **workers** (attendance / wages) are not login users. Create them on **Labo
 | Role | Sees and can do | Hidden |
 |---|---|---|
 | **Admin** | Everything: View B net, cost/bag, COGS, reopen, openings, users, settings | — |
-| **Accountant** | Cash, invoices, revenue, wood, bags, labor pay, expenses, treasury, reports, export | Net profit, COGS, FIFO cost, cost/bag |
-| **Site supervisor** | Chamber board (start → expenses → finish), labor sheet | Money, home dashboard (lands on Chambers) |
+| **Accountant** | Cash, invoices, revenue, wood, bags, labor pay, expenses, treasury, reports, export, bag catalog, sale payments, sift selling price | Net profit, COGS, FIFO cost, cost/bag, yield, export margin |
+| **Site supervisor** | Chamber start/finish counts, labor marks, bag **counts**, sift **counts** | Money, pay methods, vault, catalog edit, home dashboard (lands on Chambers) |
+
+Mobile tabs: Admin Home / Chambers / Sales; Accountant Sales / Treasury / Woods; Supervisor Chambers / Labor / Charcoal bags. **More** holds the rest.
+
+The last Admin cannot be demoted.
+
+---
+
+## What you can do
+
+| Area | What it covers |
+|---|---|
+| **Home** | Left-aligned company name + slogan, vault / wood / bags / month revenue, cash View A, inventory-adjusted View B, grouped chart |
+| **Chambers** | Line 1 / Line 2 board. Start a kiln, add running expenses (money roles), finish with bags / bag type / **grade** |
+| **Labor** | Excel-like month sheet (Egypt weekend Fri+Sat), Today pin, add workers, pay wages |
+| **Woods** | Species hub, deliveries, supplier **payable**, create wood types |
+| **Charcoal bags** | Woods-style stock cards, bag catalog, buy bags, **sift** standard bags into good + fines |
+| **Sales** | Local invoices, installment payments, Unpaid/Partial/Paid, print invoice (never “Revenue”) |
+| **Customers** | Search, type + phone, click for movements |
+| **Export** | Shipments, printable packing set (gross = net + tare × bags) |
+| **Expenses** | Period factory costs (credit requires a supplier) |
+| **Treasury** | Vault and bank, opening book for the selected wallet, date range |
+| **Reports** | Month + year picker, CSV (not Excel), print layout |
+| **Staff** | Login users, display name, add user, roles |
+| **Settings** | Company form (save in the header), backup / restore, T1–T17 |
+
+There is **no Ledgers screen**. Posted journals still exist in the database and in backup.
 
 ---
 
 ## Units
 
-- Type and store weights in **kilograms only**. There is no kg/ton toggle.
-- Display:
-  - **1 000 kg or more** → tons, at most **2** decimal places
-  - **under 1 000 kg** → kg, at most **1** decimal place
-  - Trailing zeros are dropped: `10 kg`, `10.5 kg`, `10 ton` (not `10.00 ton`)
-- Internally, wood journals still post in **tons (4 d.p.)** and bag weights in **kg (3 d.p.)**. Conversion is `1 t = 1 000 kg` at the UI boundary so the demo figures stay exact.
+- Type and store weights in **kilograms only**.
+- Display: **1 000 kg or more** → tons (max 2 d.p.); **under 1 000 kg** → kg (max 1 d.p.); trim zeros.
+- Internally, wood journals still post in **tons (4 d.p.)**. `1 t = 1 000 kg`.
+
+Money on screen is grouped: `54,750.00 EGP`. Posting still uses ungrouped cents.
 
 ---
 
 ## Catalogs
 
-### Wood types
+Default wood / charcoal grades: Casuarina, Lemon, Mango, Guava (EN+AR), plus **Fines** / ناعم (`fines`). Do not reuse Export for sifted dust.
 
-Default species (English + Arabic):
+Bag types: name (≥ 2 letters), weight (≥ 1 kg), optional selling price (`—` until set). Admins and accountants add/edit types. Cost/bag under 10 EGP shows an Admin warning.
 
-- Casuarina — كازوارينا
-- Lemon — ليمون
-- Mango — مانجو
-- Guava — جوافة
-
-**Woods** is a hub of remaining / incoming cards. Each species has its own lot page. Admins can **add a wood type** in the app (English name required; Arabic optional). The code is derived from the English name. A matching charcoal grade is created so finishing a chamber can map wood → grade.
-
-### Charcoal bag types
-
-Bags are a separate catalog from wood. Each type has:
-
-- English name, Arabic name
-- Weight (kg)
-- Default price per bag
-
-Admins can **add and edit** bag types. The Edit control is vertically centered in the row.
-
-### Buy bags from suppliers
-
-On **Charcoal bags**, **Buy bags** posts a purchase into the **same FIFO inventory** as production lots:
-
-- Supplier, grade, bag type, quantity, price per bag
-- Pay from vault, bank, or credit on account
-- Purchased lots have no production batch; they mix with kiln lots by close/purchase date, then id
-- Cash or bank also clears AP in the same posting so the supplier balance nets to zero when paid immediately
+Built-in **Small / dust** / ناعم / تراب is 10 kg, code `small_dust`, selling price empty until the accountant sets it. The Small/dust card shows **fines-grade** lots only. A separate 10 kg type (if any) is non-fines.
 
 ---
 
 ## Chambers
 
-Eight kilns. A chamber has at most one non-closed batch.
-
-**Operator flow (no yield field on screen):**
+Eight kilns on two lines (**Line 1 / Line 2**). Status on the board: **Available | Running | Maintenance** (Loading / In progress / Cooling / Unloading map to Running).
 
 1. **Start** — wood type and kilograms consumed.
-2. **Expenses while running** — fuel, covers, and other direct costs against the batch.
-3. **Finish** — number of bags out, bag type, price per bag.
+2. **Expenses while running** — Admin/Accountant only (cash, bank, or credit with a supplier).
+3. **Finish** — bags out, bag type, charcoal grade, date. No selling price. Confirm before post.
 
-Behind the scenes the batch walks Loading → In progress → Cooling → Unloading → Closed. Yield is computed and auto-accepted on finish so a supervisor can close without an Admin yield checkbox.
+Yield is computed internally and auto-accepted on finish. Supervisor does not see cost or yield.
 
-FIFO wood is consumed on start. Direct costs hit WIP. On finish:
+**Bag cost**
 
-- Charcoal inventory (bags) is received
-- WIP is cleared
-- Cost per bag is stored at 6 decimal places
-
-Reopen is Admin-only and is refused if any bag from that lot was already sold.
+`cost_per_bag = (FIFO wood + this batch’s expenses) / bags_out`, 6 decimal places. The charcoal lot is posted at wood + expenses. FIFO sales round bags × cost_per_bag; the last consumed line takes the remainder piastres.
 
 ---
 
-## Labor
+## Sales and installments
 
-One page named **Labor** (Arabic: **العمالة**). Attendance and wages are the same spreadsheet.
+Invoice total = bags × unit price. Amount paid is the sum of `sale_payments`. Remaining = total − paid.
 
-- One **row per worker**, one **column per day** of the month
-- Click a cell: Full / Half / Absent, plus bonus
-- Daily salary is shown read-only from the worker record
-- There is **no deduction field** on screen (stored as zero)
-- Same worker + same day **updates** (it does not insert a second row)
-- **Add worker** on this page: name, job title, daily salary, default bonus
-- **Pay wages** on the same page (vault or bank, period from/to)
-
-**Staff** (`/staff`) is login users (`plant_staff`), not kiln workers.
+- First invoice may take cash on the document (Mixed / CashVault / Bank). That cash is one journal (Dr wallet + Dr AR + Cr Revenue + Dr COGS + Cr Inventory) and one `sale_payments` row — **not** a second cash post.
+- Click a sale row to open its sheet. Add later payments: date, amount, Vault or Bank, memo. Each later save is Dr wallet, Cr AR. Overpay is rejected.
+- Status: **Unpaid** (paid 0) / **Partial** / **Paid** (remaining 0).
+- Print: Item | Bag weight | Bags | Unit price | Line total, then **Total due / Amount paid / Balance due**. Never print “Revenue”. Weights print as `20 kg`, not `20.000`.
 
 ---
 
-## Sales, customers, export
+## Sifting
 
-- **Local sale** — customer, grade, bag type, bags, unit price, amount paid, payment method (including mixed)
-- FIFO charcoal is relieved; COGS is posted from lot cost
-- **Receipt** — later cash/bank against AR
-- **Customers** — local or export; balances from open invoices
-- **Export** — container number/type, POL/POD, incoterm, bags, EGP revenue, ocean cost; packing document can be opened for print
+Sifting is an **inventory conversion**, not an expense and not a sale.
 
----
+- Constraint: good bags + fines bags = bags in.
+- FIFO consumes the input charcoal. Cost per out bag = consumed value / bags in. Remainder piastres land on the fines lot.
+- Good lot keeps the source grade and bag weight. Fines lot is grade `fines` and bag type Small/dust (10 kg).
+- Journal is a 1400 / 1400 wash for the same amount. Inventory **value** does not change. No COGS until those bags are sold.
+- Typical fines preview is `round(bags_in × 0.18)` (about 1.5–2 per 10).
+- Supervisor records counts only. Accountant sets the Small/dust selling price. Selling fines uses lot cost as COGS, not the selling price.
 
-## Treasury and expenses
-
-- Vault (1100) and bank (1110)
-- **Reconcile** — counted cash vs book; variance is posted
-- **Expenses** — category, amount, payment method, optional batch
-- Running-chamber expenses can also be entered from the chamber tile
+Example: sift 10 × 20 kg → 8 good + 2 fines. Standard on-hand −2, Small/dust +2, 1400 unchanged.
 
 ---
 
-## Dashboard — two views on purpose
+## Demo pin (fresh books, March 2026)
 
-They are **not** the same number.
+Lemon 10 t × 2,000, pay 8,000, fuel+covers 3,000, 150 × 20 kg, sale 100 × 250 paid 15,000 on 2026-03-10:
 
-| | View A (cash) | View B (books) |
-|---|---|---|
-| Idea | Money that moved this month | Revenue minus COGS (and period labor / expenses when shown) |
-| Demo March 2026 | Cash in 15,000.00 − out 11,000.00 = **net 4,000.00** | Revenue 25,000.00 − COGS 15,333.33 = **net 9,666.67** |
-
-Company **legal name** sits at the top center; the **slogan** (English or Arabic to match the language) sits under it.
-
-Site supervisors never see this page; they are sent to Chambers.
-
----
-
-## Chart of accounts
-
-| Code | Account |
+| Check | Amount |
 |---|---|
-| 1100 | Cash — vault |
-| 1110 | Bank |
-| 1200 | Accounts receivable |
-| 1300 | Wood inventory |
-| 1350 | Work in progress |
-| 1400 | Charcoal inventory |
-| 2100 | Accounts payable |
-| 2200 | Wages payable |
-| 3900 | Equity / openings |
-| 4000 | Sales revenue |
-| 4100 | Cost of goods sold |
-| 5100 | Period labor |
-| 5200 | Factory expenses |
-| 5300 | Shipping / export |
-
-Posted documents are **not deleted**. Reversals and reopen are audited.
-
----
-
-## FIFO and money rules
-
-- Wood lots and charcoal lots issue **oldest remaining first** (by closed/document date, then id).
-- Purchased charcoal lots join that same queue.
-- Money is integer **cents**, rounded **midpoint away from zero** to 2 decimals **at posting**.
-- Tons: 4 decimal places. Kilograms: 3. Yield stored 4 d.p. Cost per bag stored 6 d.p.
-- Idempotency: write APIs take a client nonce so a double submit does not double-post.
-
----
-
-## Demo figures (March 2026)
-
-Must match **to the piastre**:
-
-| Step | Result |
-|---|---|
-| Vault opening | 100,000.00 |
-| Lemon 10 t × 2,000.00 | 20,000.00 AP |
-| Pay supplier 8,000.00 cash | AP 12,000.00, vault 92,000.00 |
-| Batch B1 consumes 10 t | FIFO wood 20,000.00 into WIP |
-| Fuel 2,000 + covers 1,000 | Vault 89,000.00, WIP +3,000 |
-| Close 150 × 20 kg Casuarina | 3.0000 t, yield 30.0000%, cost/bag 153.333333, lot 23,000.00 |
-| Sale 100 bags × 250.00 | Revenue 25,000.00, cash 15,000.00, AR 10,000.00, COGS 15,333.33 |
-| Remaining 50 bags | 7,666.67 |
-| Vault after sale | 104,000.00 |
+| Vault after demo path | 104,000.00 |
+| Invoice total | 25,000.00 |
+| Amount paid (one payment 2026-03-10) | 15,000.00 |
+| Remaining | 10,000.00 |
+| COGS | 15,333.33 |
+| 50 bags left | 7,666.67 |
 | View B net | 9,666.67 |
 | View A cash net | 4,000.00 |
 
-**Settings → Invariant checks** should all read **ok** (T1–T17: no negative stock, one open batch per chamber, supplier/AR/vault/WIP, remaining bags 50, View A vs View B, and so on).
+Cash net is not accounting net. Keep that sentence on Home.
+
+A second payment of 4,000.00 against that invoice moves remaining to 6,000.00, vault +4,000.00, AR −4,000.00. That extra payment is **not** part of the pin — tests use a fresh in-memory database.
 
 ---
 
-## Language and layout
+## Developer notes
 
-- Toggle **العربية / English** in the header.
-- Arabic is full RTL: sidebar on the right, titles at the start, actions at the end, tables and forms follow the inline direction.
-- Dates, times, numbers, and money stay left-to-right so figures do not scramble.
-- Pages use **CSS Grid**: fluid card rows (`minmax` / `auto-fit`), title + actions headers, two-column forms on a wide screen that stack on a phone.
-- Phone: bottom tabs for the first four destinations plus **More**.
+- Preview / sandbox: `npm run dev` → `0.0.0.0:8080`.
+- Tests: `npm test` (decimal + T1–T17 + sale payments + sift). `npm run typecheck`.
+- Schema: `migrations/0002`…`0007`. Do not treat live extra rows as the pin — tests use a fresh in-memory database.
+- FIFO consumption and posting math are frozen. Sales posting itself is already correct; later installments only Dr wallet / Cr AR.
 
----
-
-## Backup
-
-**Settings → Backup** downloads a JSON snapshot of company, catalogs, lots, journals, purchases, labor, and users.
-
-Keep copies wherever you archive plant files. This web build reseeds the March 2026 demo on a fresh empty store; restoring a JSON dump is a full replace of that store, not an in-place merge.
-
----
-
-## Tech
-
-| Piece | Choice |
-|---|---|
-| UI | React 19, TanStack Start / Router / Query |
-| Style | Tailwind v4, CSS Grid layout primitives |
-| Auth | Better Auth, email + password |
-| Database | PostgreSQL dialect (PGLite in this build) |
-| Money | Integer cents, midpoint-away-from-zero |
-| Charts | Recharts on the home month view |
-| Tests | Node test runner — posting invariants T1–T17 plus worker / purchased-bag cases |
-
-### Layout of the repo
-
-```
-migrations/          SQL: auth, plant schema, lookups, bag types, purchases
-src/routes/          Screens (home, chambers, labor, woods, bags, sales, …)
-src/components/      Shell, chamber board, fields, cards, grid helpers
-src/lib/plant/       FIFO, posting, seed, RBAC, i18n, units, APIs
-src/lib/auth/        Email/password session
-src/styles.css       Tokens + grid system
-```
-
-Plant posting lives under `src/lib/plant/`. Do not change FIFO, rounding, or the March seed without re-running invariant tests.
-
-### Scripts
-
-```bash
-npm install
-npm run dev          # local app
-npm test             # includes plant invariant suite
-npm run typecheck
-npm run build
-```
-
----
-
-## Invariants (T1–T17)
-
-The seed plus posting engine are locked by automated checks, including:
-
-- T1 / T2 — wood tons remaining and bags remaining never go negative
-- T3 — at most one non-closed batch per chamber
-- T4 / T5 — closed batches immutable; reopen blocked if bags were sold
-- T6 — Green Wood Co supplier balance after the demo pay
-- Remaining bag count **50** on the demo lot
-- Vault, WIP (0 when all batches closed), View A cash net **4,000.00**, View B net **9,666.67**
-
-Extra tests cover **purchased bags joining charcoal FIFO** and **new workers storing daily salary + default bonus**.
+See [CHANGELOG.md](CHANGELOG.md) for v3–v6.

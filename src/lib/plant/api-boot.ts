@@ -7,6 +7,8 @@ import { getQ, withTx } from "./tx";
 import { parseCents } from "./decimal";
 import { PlantError } from "./errors";
 import { actor, actorAny, boot, fail } from "./api-shared";
+import { isPlantDemo } from "./persist";
+import { getSql } from "@/lib/db";
 
 export const bootstrapPlant = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
@@ -31,8 +33,8 @@ export const bootstrapPlant = createServerFn({ method: "GET" })
               `select id, code, name_en, name_ar, is_active from charcoal_grades order by id`,
             ),
             q<{ id: number; kg: string; is_active: boolean }>(`select id, kg, is_active from bag_weights order by kg`),
-            q<{ id: number; name_en: string; name_ar: string; weight_kg: string; unit_price: string; is_active: boolean }>(
-              `select id, name_en, name_ar, weight_kg, unit_price, is_active from bag_types where is_active order by weight_kg, id`,
+            q<{ id: number; name_en: string; name_ar: string; weight_kg: string; unit_price: string; is_active: boolean; code: string | null }>(
+              `select id, name_en, name_ar, weight_kg, unit_price, is_active, code from bag_types where is_active order by weight_kg, id`,
             ),
             q<{ id: number; code: string; name_en: string; name_ar: string; account_code: string }>(
               `select id, code, name_en, name_ar, account_code from expense_categories order by id`,
@@ -73,6 +75,7 @@ export const bootstrapPlant = createServerFn({ method: "GET" })
           suppliers,
           customers,
           workers,
+          demo: isPlantDemo(),
         };
       });
     } catch (e) {
@@ -96,6 +99,10 @@ export const setStaffRole = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         await actor(q, context.userId, "users");
+        if (data.role !== "Admin") {
+          const { assertCanChangeRole } = await import("./validate");
+          await assertCanChangeRole(q, data.userId, data.role);
+        }
         await q(`update plant_staff set role = $2 where user_id = $1`, [data.userId, data.role]);
         return { ok: true };
       });
@@ -131,7 +138,16 @@ export const getDashboard = createServerFn({ method: "GET" })
       if (staff.role !== "Admin") {
         return {
           ...views,
-          viewB: { ...views.viewB, cogs: null, gross: null, net: null, periodLabor: views.viewB.periodLabor, periodExpenses: views.viewB.periodExpenses },
+          viewB: {
+            ...views.viewB,
+            cogs: null,
+            gross: null,
+            net: null,
+            periodLabor: views.viewB.periodLabor,
+            periodExpenses: views.viewB.periodExpenses,
+          },
+          chart: { ...views.chart, net: null },
+          trend: views.trend.map((r) => ({ ...r, net: null })),
         };
       }
       return views;
@@ -250,7 +266,7 @@ export const createWorker = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
-        await actorAny(q, context.userId, ["attendance", "users"]);
+        await actorAny(q, context.userId, ["users", "laborPayout"]);
         const name = data.name.trim();
         if (!name) fail(new PlantError("VALIDATION", "Name is required.", 400));
         parseCents(data.baseDailyRate);
@@ -300,6 +316,61 @@ export const createWoodType = createServerFn({ method: "POST" })
           [code, nameEn, nameAr],
         );
         return { id: row?.id, code };
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const getPublicConfig = createServerFn({ method: "GET" }).handler(async () => {
+  try {
+    const sql = await getSql();
+    const rows = await sql.query<{ n: number }>(`select count(*)::int as n from "user"`);
+    return { demo: isPlantDemo(), signupOpen: (rows[0]?.n ?? 0) === 0 };
+  } catch {
+    return { demo: isPlantDemo(), signupOpen: true };
+  }
+});
+
+export const createStaffUser = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      email: z.string(),
+      password: z.string().min(8),
+      displayName: z.string(),
+      role: z.enum(["Admin", "Accountant", "SiteSupervisor"]),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        await actor(q, context.userId, "users");
+        const { hashPassword } = await import("better-auth/crypto");
+        const id = crypto.randomUUID();
+        const email = data.email.trim().toLowerCase();
+        if (!email.includes("@")) throw new PlantError("VALIDATION", "A valid email is required.", 400);
+        const name = data.displayName.trim() || email;
+        const exists = await q<{ id: string }>(`select id from "user" where email = $1`, [email]);
+        if (exists[0]) throw new PlantError("VALIDATION", "That email is already registered.", 400);
+        const hash = await hashPassword(data.password);
+        await q(
+          `insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
+           values ($1,$2,$3,true, now(), now())`,
+          [id, name, email],
+        );
+        await q(
+          `insert into "account" (id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
+           values ($1,$2,'credential',$3,$4, now(), now())`,
+          [crypto.randomUUID(), email, id, hash],
+        );
+        await q(
+          `insert into plant_staff (user_id, display_name, email, role, language, is_active)
+           values ($1,$2,$3,$4,'en', true)
+           on conflict (user_id) do update set display_name = excluded.display_name, email = excluded.email, role = excluded.role`,
+          [id, name, email, data.role],
+        );
+        return { id };
       });
     } catch (e) {
       fail(e);

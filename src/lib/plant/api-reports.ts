@@ -7,6 +7,10 @@ import { type Json } from "./posting";
 import { can } from "./rbac";
 import { getQ, withTx } from "./tx";
 import { actor, boot, fail } from "./api-shared";
+import { isPlantDemo } from "./persist";
+import { seedDemo } from "./seed";
+import { PlantError } from "./errors";
+
 
 export const getInvariants = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
@@ -84,7 +88,10 @@ export const backupJson = createServerFn({ method: "GET" })
         "charcoal_lots",
         "charcoal_purchases",
         "bag_types",
+        "sift_documents",
+        "sift_lines_consumed",
         "sales_transactions",
+        "sale_payments",
         "sale_lines_consumed",
         "customer_payments",
         "daily_labor_logs",
@@ -103,6 +110,162 @@ export const backupJson = createServerFn({ method: "GET" })
         dump[t] = await q(`select * from ${t}`);
       }
       return dump;
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+const RESTORE_TABLES = [
+  "opening_balances",
+  "suppliers",
+  "customers",
+  "workers",
+  "wood_deliveries",
+  "wood_lots",
+  "supplier_payments",
+  "production_batches",
+  "batch_wood_layers",
+  "batch_direct_costs",
+  "charcoal_lots",
+  "sift_documents",
+  "sift_lines_consumed",
+  "charcoal_purchases",
+  "bag_types",
+  "sales_transactions",
+  "sale_payments",
+  "sale_lines_consumed",
+  "customer_payments",
+  "daily_labor_logs",
+  "payroll_payouts",
+  "expenses_ledger",
+  "export_shipments",
+  "shipment_loads",
+  "shipping_costs",
+  "treasury_ledger",
+  "journal_entries",
+  "journal_lines",
+  "company_settings",
+] as const;
+
+export const restoreJson = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ dump: z.record(z.string(), z.any()) }))
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actor(q, context.userId, "settings");
+        if (s.role !== "Admin") throw new PlantError("FORBIDDEN", "Only Admin can restore books.", 403);
+        const dump = data.dump as Record<string, unknown>;
+        await q(`set session_replication_role = replica`);
+        try {
+          for (const t of [...RESTORE_TABLES].reverse()) {
+            await q(`delete from ${t}`);
+          }
+          for (const t of RESTORE_TABLES) {
+            const rows = dump[t];
+            if (!Array.isArray(rows)) continue;
+            for (const row of rows) {
+              if (!row || typeof row !== "object") continue;
+              const obj = row as Record<string, unknown>;
+              const keys = Object.keys(obj);
+              if (!keys.length) continue;
+              const cols = keys.map((k) => `"${k.replace(/"/g, "")}"`).join(", ");
+              const params = keys.map((_, i) => `$${i + 1}`).join(", ");
+              const vals = keys.map((k) => obj[k]);
+              await q(`insert into ${t} (${cols}) values (${params})`, vals);
+            }
+          }
+        } finally {
+          await q(`set session_replication_role = origin`);
+        }
+        return { ok: true };
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const resetDemoBooks = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    try {
+      if (!isPlantDemo()) throw new PlantError("FORBIDDEN", "Demo reset is only available when PLANT_DEMO=1.", 403);
+      return await withTx(async (q) => {
+        await actor(q, context.userId, "settings");
+        await q(`set session_replication_role = replica`);
+        try {
+          for (const t of [...RESTORE_TABLES].reverse()) {
+            if (t === "company_settings") continue;
+            await q(`delete from ${t}`);
+          }
+        } finally {
+          await q(`set session_replication_role = origin`);
+        }
+        await q(`update company_settings set demo_seeded = false where id = 1`);
+        await seedDemo(q);
+        await q(`update company_settings set demo_seeded = true where id = 1`);
+        return { ok: true };
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const getSaleInvoice = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator(z.object({ id: z.number() }))
+  .handler(async ({ context, data }) => {
+    try {
+      const q = await getQ();
+      await actor(q, context.userId, "sales");
+      const sale = (
+        await q<{
+          id: number;
+          doc_date: string;
+          customer: string;
+          customer_phone: string;
+          grade: string;
+          grade_ar: string;
+          bag_weight_kg: string;
+          quantity_bags: number;
+          unit_price: string;
+          revenue: string;
+          amount_paid: string;
+        }>(
+          `select st.id, st.doc_date, c.name as customer, c.phone as customer_phone,
+                  g.name_en as grade, g.name_ar as grade_ar, st.bag_weight_kg, st.quantity_bags,
+                  st.unit_price, st.revenue, st.amount_paid
+           from sales_transactions st
+           join customers c on c.id = st.customer_id
+           join charcoal_grades g on g.id = st.grade_id
+           where st.id = $1`,
+          [data.id],
+        )
+      )[0] ?? null;
+      const payments = sale
+        ? await q<{
+            id: number;
+            doc_date: string;
+            amount: string;
+            wallet: string;
+            notes: string;
+          }>(
+            `select id, doc_date, amount::text as amount, wallet, notes
+             from sale_payments where sale_id = $1 order by doc_date, id`,
+            [sale.id],
+          )
+        : [];
+      const company = (
+        await q<{
+          legal_name: string;
+          slogan_en: string;
+          slogan_ar: string;
+          address: string;
+          tax_id: string;
+          phones: string;
+        }>(`select legal_name, slogan_en, slogan_ar, address, tax_id, phones from company_settings where id=1`)
+      )[0] ?? null;
+      return { sale, company, payments: payments.map((p) => ({ ...p, doc_date: String(p.doc_date).slice(0, 10) })) };
     } catch (e) {
       fail(e);
     }

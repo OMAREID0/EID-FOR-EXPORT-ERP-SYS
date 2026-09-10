@@ -1,9 +1,9 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, Field, Input, PageHead, PageStack, downloadText } from "@/components/ui";
-import { backupJson, getInvariants, saveSettings } from "@/lib/plant/api";
+import { Button, Card, Field, Input, PageHead, PageStack, backupFileName, confirmAction, downloadText } from "@/components/ui";
+import { backupJson, getInvariants, resetDemoBooks, restoreJson, saveSettings } from "@/lib/plant/api";
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/settings")({ component: Page });
@@ -19,7 +19,11 @@ function Page() {
 function Inner() {
   const { tr, boot, reload } = usePlant();
   const c = boot?.company as Record<string, string> | undefined;
+  const demo = Boolean((boot as { demo?: boolean } | null)?.demo);
   const [checks, setChecks] = useState<{ id: string; ok: boolean; detail: string }[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     void getInvariants().then(setChecks).catch(() => undefined);
@@ -27,13 +31,23 @@ function Inner() {
 
   return (
     <PageStack>
-      <PageHead title={tr("settings")} />
+      <PageHead title={tr("settings")}>
+        <Button
+          type="button"
+          disabled={busy}
+          onClick={() => formRef.current?.requestSubmit()}
+        >
+          {tr("save")}
+        </Button>
+      </PageHead>
       <Card>
         <form
+          ref={formRef}
           className="form-grid"
           onSubmit={async (e) => {
             e.preventDefault();
             const fd = new FormData(e.currentTarget);
+            setBusy(true);
             try {
               await saveSettings({
                 data: {
@@ -52,6 +66,8 @@ function Inner() {
               await reload();
             } catch (err) {
               toast.error(err instanceof Error ? err.message : "Error");
+            } finally {
+              setBusy(false);
             }
           }}
         >
@@ -64,28 +80,68 @@ function Inner() {
           <Field label={tr("tare")}><Input name="tare" defaultValue={c?.default_bag_tare_kg} /></Field>
           <input type="hidden" name="ymin" defaultValue={c?.yield_warn_min ?? "20"} />
           <input type="hidden" name="ymax" defaultValue={c?.yield_warn_max ?? "40"} />
-          <div className="form-actions">
-            <Button type="submit">{tr("save")}</Button>
-          </div>
         </form>
       </Card>
-      <Card className="page-actions">
-        <Button
-          variant="ghost"
-          onClick={async () => {
-            const dump = await backupJson();
-            downloadText(`plant-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(dump, null, 2), "application/json");
-          }}
-        >
-          {tr("backup")}
-        </Button>
+      <Card>
+        <div className="page-actions" style={{ justifyContent: "start" }}>
+          <Button
+            variant="ghost"
+            onClick={async () => {
+              const dump = await backupJson();
+              downloadText(backupFileName(), JSON.stringify(dump, null, 2), "application/json");
+            }}
+          >
+            {tr("backup")}
+          </Button>
+          <Button variant="ghost" onClick={() => fileRef.current?.click()}>
+            {tr("replaceBooks")}
+          </Button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="application/json"
+            className="hidden"
+            onChange={async (e) => {
+              const file = e.target.files?.[0];
+              e.target.value = "";
+              if (!file) return;
+              if (!confirmAction(tr("confirmRestore"))) return;
+              try {
+                const dump = JSON.parse(await file.text()) as Record<string, unknown>;
+                await restoreJson({ data: { dump } });
+                toast.success(tr("success"));
+                await reload();
+              } catch (err) {
+                toast.error(err instanceof Error ? err.message : "Error");
+              }
+            }}
+          />
+          {demo ? (
+            <Button
+              variant="danger"
+              onClick={async () => {
+                if (!confirmAction(tr("demoReset"))) return;
+                try {
+                  await resetDemoBooks();
+                  toast.success(tr("success"));
+                  await reload();
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : "Error");
+                }
+              }}
+            >
+              {tr("demoReset")}
+            </Button>
+          ) : null}
+        </div>
+        <p className="mt-3 text-sm text-ink-soft">{tr("backupHint")}</p>
       </Card>
       <Card>
         <h2 className="font-medium">{tr("invariant")}</h2>
         <ul className="form-stack mt-2 text-sm">
-          {(checks ?? []).map((c) => (
-            <li key={c.id} className={c.ok ? "text-ok" : "text-danger"}>
-              {c.id} {c.ok ? "ok" : "FAIL"} — {c.detail}
+          {(checks ?? []).map((row) => (
+            <li key={row.id} className={row.ok ? "text-ok" : "text-danger"}>
+              {row.id} {row.ok ? "ok" : "FAIL"} — {row.detail}
             </li>
           ))}
         </ul>
@@ -93,4 +149,3 @@ function Inner() {
     </PageStack>
   );
 }
-

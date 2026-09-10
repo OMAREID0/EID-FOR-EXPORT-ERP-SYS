@@ -273,6 +273,127 @@
     align-items: center;
   }
 
+
+  /* Kiln board — two lines of four, titles never truncated */
+  .kiln-line {
+    display: grid;
+    gap: var(--space-4);
+  }
+  .kiln-line-title {
+    font-family: var(--font-display);
+    font-size: 1.125rem;
+    letter-spacing: -0.02em;
+  }
+  .kiln-line-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+  @media (max-width: 1023px) {
+    .kiln-line-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 479px) {
+    .kiln-line-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .kiln-card {
+    display: grid;
+    gap: var(--space-4);
+    justify-items: start;
+    min-width: 0;
+    padding: var(--space-5);
+    border-radius: var(--radius-xl);
+    border: 1px solid var(--color-line);
+    background: var(--color-surface);
+    box-shadow: var(--shadow-card);
+  }
+  .kiln-line-moss .kiln-card {
+    background: color-mix(in oklab, var(--color-surface) 90%, var(--color-accent) 10%);
+  }
+  .kiln-card-btn {
+    justify-self: center;
+    min-width: 7rem;
+  }
+  .chamber-title {
+    white-space: nowrap;
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  .home-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-4);
+    align-items: start;
+  }
+  @media (max-width: 639px) {
+    .home-head {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  .pnl-stack {
+    display: grid;
+    gap: var(--space-4);
+  }
+
+  .labor-card {
+    overflow: hidden;
+    padding: 0 !important;
+  }
+  .labor-scroll {
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding-block: 0.5rem 1rem;
+    padding-inline: 0.75rem 1.25rem;
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-ink-faint) var(--color-surface);
+  }
+  .labor-scroll::-webkit-scrollbar {
+    height: 8px;
+  }
+  .labor-scroll::-webkit-scrollbar-track {
+    background: var(--color-surface);
+    margin-inline: 12px;
+    border-radius: 999px;
+  }
+  .labor-scroll::-webkit-scrollbar-thumb {
+    background: var(--color-ink-faint);
+    border-radius: 999px;
+  }
+  .labor-end-pad {
+    width: 1.5rem;
+    min-width: 1.5rem;
+    padding: 0;
+  }
+  .labor-sheet th.sticky,
+  .labor-sheet td.sticky {
+    box-shadow: 4px 0 8px -6px rgba(28, 24, 20, 0.25);
+  }
+  [dir="rtl"] .labor-sheet th.sticky,
+  [dir="rtl"] .labor-sheet td.sticky {
+    box-shadow: -4px 0 8px -6px rgba(28, 24, 20, 0.25);
+  }
+
+  .flow-in { color: var(--color-ok); }
+  .flow-out { color: var(--color-ember); }
+
+  @media print {
+    .plant-aside, .plant-header, .plant-bottom, .page-actions, .plant-tab {
+      display: none !important;
+    }
+    .plant-shell, .plant-main {
+      display: block;
+      height: auto;
+      overflow: visible;
+    }
+    .print-sheet {
+      display: block;
+    }
+  }
+
   /* Fluid card clusters — auto-fit instead of rigid 12-col breakpoints */
   .card-grid {
     display: grid;

@@ -1,8 +1,10 @@
 import { Button, Field, Input } from "@/components/ui";
 import { authClient, authEnabled } from "@/lib/auth/client";
 import { SignInGate } from "@/lib/auth/gates";
+import { getPublicConfig } from "@/lib/plant/api";
+import { t, type Lang } from "@/lib/plant/i18n";
 import { useNavigate } from "@tanstack/react-router";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 
 export function AuthFrame({ children }: { children: ReactNode }) {
   return (
@@ -15,10 +17,10 @@ export function AuthFrame({ children }: { children: ReactNode }) {
   );
 }
 
-export function KilnMark({ subtitle }: { subtitle?: string }) {
+export function KilnMark({ subtitle, title }: { subtitle?: string; title?: string }) {
   return (
     <div>
-      <p className="font-display text-3xl tracking-tight">Plant Ledger</p>
+      <p className="font-display text-3xl tracking-tight">{title ?? "Plant Ledger"}</p>
       <p className="mt-1 text-sm text-rail-muted">دفتر المصنع — kiln, wood, charcoal, cash</p>
       {subtitle ? <p className="mt-3 text-sm text-rail-muted">{subtitle}</p> : null}
     </div>
@@ -40,42 +42,87 @@ export function AuthSplash() {
 export function AuthScreen() {
   return (
     <AuthFrame>
-      <KilnMark />
-      <SignInGate fallback={<LoginForm />}>
-        <SignedInNote />
-      </SignInGate>
+      <LoginCard />
     </AuthFrame>
   );
 }
 
-function SignedInNote() {
+function SignedInNote({ lang }: { lang: Lang }) {
   const nav = useNavigate();
   return (
     <div className="form-stack mt-6">
-      <p className="text-sm">You are signed in.</p>
+      <p className="text-sm">{t(lang, "actingAs")}</p>
       <Button className="w-full" onClick={() => nav({ to: "/" })}>
-        Open plant
+        {t(lang, "app")}
       </Button>
     </div>
   );
 }
 
-function LoginForm() {
+function LoginCard() {
+  const [lang, setLang] = useState<Lang>("en");
+  useEffect(() => {
+    document.documentElement.lang = lang === "ar" ? "ar" : "en";
+    document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+  }, [lang]);
+  return (
+    <>
+      <div className="flex items-start justify-between gap-3">
+        <KilnMark title={t(lang, "app")} />
+        <button
+          type="button"
+          className="min-h-11 shrink-0 rounded-full border border-rail-line px-3 text-xs text-rail-muted"
+          onClick={() => setLang(lang === "en" ? "ar" : "en")}
+        >
+          {lang === "en" ? "العربية" : "English"}
+        </button>
+      </div>
+      <SignInGate fallback={<LoginForm lang={lang} />}>
+        <SignedInNote lang={lang} />
+      </SignInGate>
+    </>
+  );
+}
+
+function LoginForm({ lang }: { lang: Lang }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [mode, setMode] = useState<"in" | "up">("in");
   const [err, setErr] = useState<string | null>(null);
+  const [emailErr, setEmailErr] = useState<string | null>(null);
+  const [passErr, setPassErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [showPw, setShowPw] = useState(false);
+  const [cfg, setCfg] = useState({ demo: false, signupOpen: true });
   const nav = useNavigate();
+
+  useEffect(() => {
+    void getPublicConfig()
+      .then((c) => setCfg(c))
+      .catch(() => undefined);
+  }, []);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     setErr(null);
+    setEmailErr(null);
+    setPassErr(null);
     const addr = email.trim();
+    if (!addr.includes("@")) {
+      setEmailErr(t(lang, "email"));
+      setBusy(false);
+      return;
+    }
+    if (password.length < 8) {
+      setPassErr(t(lang, "password"));
+      setBusy(false);
+      return;
+    }
     try {
       if (!authEnabled) throw new Error("Sign-in is disabled");
       if (mode === "up") {
+        if (!cfg.signupOpen) throw new Error(t(lang, "signupClosed"));
         const r = await authClient.signUp.email({
           email: addr,
           password,
@@ -98,7 +145,7 @@ function LoginForm() {
     <div className="form-stack mt-6">
       {!authEnabled ? <p className="text-sm text-rail-muted">Sign-in is disabled.</p> : null}
       <form onSubmit={submit} className="form-stack">
-        <Field label="Email" tone="rail">
+        <Field label={t(lang, "email")} tone="rail" error={emailErr}>
           <Input
             value={email}
             onChange={(e) => setEmail(e.target.value)}
@@ -107,26 +154,40 @@ function LoginForm() {
             required
           />
         </Field>
-        <Field label="Password" tone="rail">
-          <Input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            autoComplete="current-password"
-            required
-          />
+        <Field label={t(lang, "password")} tone="rail" error={passErr}>
+          <div className="relative">
+            <Input
+              type={showPw ? "text" : "password"}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              autoComplete="current-password"
+              required
+            />
+            <button
+              type="button"
+              className="absolute inset-e-2 top-1/2 -translate-y-1/2 text-xs text-ink-faint"
+              onClick={() => setShowPw((v) => !v)}
+            >
+              {showPw ? t(lang, "hidePassword") : t(lang, "showPassword")}
+            </button>
+          </div>
         </Field>
         {err ? <p className="text-sm text-ember">{err}</p> : null}
+        {cfg.demo ? <p className="text-xs text-rail-muted">{t(lang, "demoLoginHint")}</p> : null}
         <Button type="submit" className="w-full" disabled={busy}>
-          {mode === "in" ? "Sign in" : "Create plant admin"}
+          {mode === "in" ? t(lang, "signIn") : t(lang, "createAdmin")}
         </Button>
-        <button
-          type="button"
-          className="w-full text-center text-xs text-rail-muted"
-          onClick={() => setMode(mode === "in" ? "up" : "in")}
-        >
-          {mode === "in" ? "Need the first admin account? Create it" : "Have an account? Sign in"}
-        </button>
+        {cfg.signupOpen ? (
+          <button
+            type="button"
+            className="w-full text-center text-xs text-rail-muted"
+            onClick={() => setMode(mode === "in" ? "up" : "in")}
+          >
+            {mode === "in" ? t(lang, "firstAdminHint") : t(lang, "haveAccount")}
+          </button>
+        ) : (
+          <p className="text-center text-xs text-rail-muted">{t(lang, "signupClosed")}</p>
+        )}
       </form>
     </div>
   );

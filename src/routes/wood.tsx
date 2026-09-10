@@ -1,9 +1,10 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, CardGrid, Field, Input, Modal, PageHead, PageStack, Select, WeightInput, WeightPair, nonce, onEnterNext, todayISO } from "@/components/ui";
+import { Button, Card, CardGrid, DateInput, Field, Input, Modal, Money, PageHead, PageStack, Select, WeightInput, WeightPair, nonce, onEnterNext, todayISO } from "@/components/ui";
 import { createSupplier, createWoodType, listWood, saveSupplierPayment, saveWoodDelivery } from "@/lib/plant/api";
 import { locName } from "@/lib/plant/i18n";
 import { kgInputToTons, kgPriceToPerTon } from "@/lib/plant/units";
+import { displayMoney } from "@/lib/plant/decimal";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -21,7 +22,7 @@ function Page() {
 function WoodInner() {
   const { tr, boot, reload, lang } = usePlant();
   const [data, setData] = useState<Awaited<ReturnType<typeof listWood>> | null>(null);
-  const [open, setOpen] = useState<"d" | "p" | "s" | "t" | null>(null);
+  const [open, setOpen] = useState<"d" | "p" | "s" | "t" | "more" | null>(null);
   const [lockTypeId, setLockTypeId] = useState<number | undefined>(undefined);
   async function load() {
     setData(await listWood());
@@ -33,10 +34,17 @@ function WoodInner() {
   return (
     <PageStack>
       <PageHead title={tr("wood")}>
-        <Button variant="ghost" onClick={() => setOpen("t")}>{tr("addWoodType")}</Button>
-        <Button variant="ghost" onClick={() => setOpen("s")}>{tr("add")} {tr("supplier")}</Button>
-        <Button variant="ghost" onClick={() => setOpen("p")}>{tr("supplierPay")}</Button>
         <Button onClick={() => { setLockTypeId(undefined); setOpen("d"); }}>{tr("delivery")}</Button>
+        <div className="relative">
+          <Button variant="ghost" type="button" onClick={() => setOpen(open === "more" ? null : "more")}>{tr("moreActions")}</Button>
+          {open === "more" ? (
+            <div className="absolute end-0 z-20 mt-2 min-w-48 rounded-[var(--radius-md)] border border-line bg-surface p-2 shadow-[var(--shadow-card)]">
+              <button type="button" className="flex min-h-11 w-full items-center rounded-[var(--radius-sm)] px-3 text-start text-sm hover:bg-surface-2" onClick={() => setOpen("p")}>{tr("supplierPay")}</button>
+              <button type="button" className="flex min-h-11 w-full items-center rounded-[var(--radius-sm)] px-3 text-start text-sm hover:bg-surface-2" onClick={() => setOpen("s")}>{tr("add")} {tr("supplier")}</button>
+              <button type="button" className="flex min-h-11 w-full items-center rounded-[var(--radius-sm)] px-3 text-start text-sm hover:bg-surface-2" onClick={() => setOpen("t")}>{tr("addWoodType")}</button>
+            </div>
+          ) : null}
+        </div>
       </PageHead>
 
       <CardGrid min="sm">
@@ -68,7 +76,8 @@ function WoodInner() {
         {(data?.balances ?? []).map((b) => (
           <Card key={b.id}>
             <p className="text-sm text-ink-soft">{b.name}</p>
-            <p className="font-display text-2xl tabular">{b.balance} EGP</p>
+            <p className="text-xs text-ink-faint">{tr("payable")}</p>
+            <p className="font-display text-2xl"><Money value={b.balance} /></p>
           </Card>
         ))}
       </CardGrid>
@@ -91,7 +100,7 @@ function WoodInner() {
                 <td>{String(d.supplier)}</td>
                 <td>{lang === "ar" ? String(d.wood_type_ar ?? d.wood_type) : String(d.wood_type)}</td>
                 <td><WeightPair tons={String(d.weight_tons)} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
-                <td className="tabular">{String(d.total_amount)}</td>
+                <td><Money value={String(d.total_amount)} /></td>
               </tr>
             ))}
           </tbody>
@@ -207,7 +216,7 @@ export function DeliveryForm({
         }
       }}
     >
-      <Field label={tr("docDate")}><Input type="date" value={docDate} onChange={(e) => setDocDate(e.target.value)} /></Field>
+      <Field label={tr("docDate")}><DateInput value={docDate} onChange={(e) => setDocDate(e.target.value)} /></Field>
       <Field label={tr("supplier")}>
         <Select name="supplierId">{(boot?.suppliers ?? []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select>
       </Field>
@@ -225,6 +234,17 @@ export function DeliveryForm({
       <Field label={tr("pricePerKg")}>
         <Input value={price} onChange={(e) => setPrice(e.target.value)} inputMode="decimal" />
       </Field>
+      <p className="span-all text-sm text-ink-soft">
+        {tr("computedTotal")}: {(() => {
+          try {
+            const tons = Number(kgInputToTons(weight));
+            const perTon = Number(kgPriceToPerTon(price));
+            return displayMoney((tons * perTon).toFixed(2));
+          } catch {
+            return "—";
+          }
+        })()}
+      </p>
       <Field label={tr("notes")}><Input name="notes" /></Field>
       <div className="form-actions"><Button type="submit">{tr("confirm")}</Button></div>
     </form>
@@ -259,7 +279,7 @@ function PayForm({ onDone }: { onDone: () => void }) {
         }
       }}
     >
-      <Field label={tr("docDate")}><Input type="date" value={docDate} onChange={(e) => setDocDate(e.target.value)} /></Field>
+      <Field label={tr("docDate")}><DateInput value={docDate} onChange={(e) => setDocDate(e.target.value)} /></Field>
       <Field label={tr("supplier")}>
         <Select name="supplierId">{(boot?.suppliers ?? []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select>
       </Field>

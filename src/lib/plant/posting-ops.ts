@@ -32,12 +32,14 @@ import {
   asStr,
   audit,
   cashBankLines,
+  findNonceId,
   kg,
   money,
   one,
   postJournal,
   postTreasury,
   rate6,
+  requireNonce,
   tons,
 } from "./posting-core.ts";
 import { applyCharcoalTakes, loadCharcoalLots } from "./posting-sales.ts";
@@ -228,8 +230,14 @@ export async function postPayroll(
     paymentMethod: PaymentMethod;
     docDate: string;
     createdBy: string;
+    clientNonce?: string;
   },
 ) {
+  const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
+  if (nonce) {
+    const replay = await findNonceId(q, "payroll_payouts", nonce);
+    if (replay != null) return { id: replay };
+  }
   const amt = parseCents(args.amount);
   if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
   if (args.paymentMethod !== "CashVault" && args.paymentMethod !== "Bank") {
@@ -238,8 +246,8 @@ export async function postPayroll(
   const row = await one<{ id: number }>(
     q,
     `insert into payroll_payouts
-      (period_from, period_to, worker_id, amount, payment_method, doc_date, created_by)
-     values ($1,$2,$3,$4,$5,$6,$7) returning id`,
+      (period_from, period_to, worker_id, amount, payment_method, doc_date, created_by, client_nonce)
+     values ($1,$2,$3,$4,$5,$6,$7,$8) returning id`,
     [
       args.periodFrom,
       args.periodTo,
@@ -248,6 +256,7 @@ export async function postPayroll(
       args.paymentMethod,
       args.docDate,
       args.createdBy,
+      nonce ?? null,
     ],
   );
   const cb = cashBankLines(args.paymentMethod, amt, "pay");
@@ -287,10 +296,19 @@ export async function postExpense(
     batchId: number | null;
     createdBy: string;
     clientNonce?: string;
+    supplierId?: number | null;
   },
 ) {
+  const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
+  if (nonce) {
+    const replay = await findNonceId(q, "expenses_ledger", nonce);
+    if (replay != null) return { id: replay };
+  }
   const amt = parseCents(args.amount);
   if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
+  if (args.paymentMethod === "CreditOnAccount" && !args.supplierId) {
+    throw new PlantError("VALIDATION", "Credit on account requires a supplier.", 400);
+  }
   const cat = await one<{ account_code: string; code: string }>(
     q,
     `select account_code, code from expense_categories where id = $1`,
@@ -307,8 +325,8 @@ export async function postExpense(
   const row = await one<{ id: number }>(
     q,
     `insert into expenses_ledger
-      (doc_date, category_id, amount, payment_method, description, chamber_id, batch_id, client_nonce, created_by)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id`,
+      (doc_date, category_id, amount, payment_method, description, chamber_id, batch_id, client_nonce, created_by, supplier_id)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id`,
     [
       args.docDate,
       args.categoryId,
@@ -317,8 +335,9 @@ export async function postExpense(
       args.description,
       args.chamberId,
       args.batchId,
-      args.clientNonce ?? null,
+      nonce ?? null,
       args.createdBy,
+      args.supplierId ?? null,
     ],
   );
   const drAccount = toWip ? ACCOUNTS.WIP : cat.account_code;
@@ -353,8 +372,8 @@ export async function postExpense(
   if (toWip && args.batchId) {
     await q(
       `insert into batch_direct_costs
-        (batch_id, category_id, amount, payment_method, doc_date, description, source_type, source_id, created_by)
-       values ($1,$2,$3,$4,$5,$6,'Expense',$7,$8)`,
+        (batch_id, category_id, amount, payment_method, doc_date, description, source_type, source_id, created_by, supplier_id)
+       values ($1,$2,$3,$4,$5,$6,'Expense',$7,$8,$9)`,
       [
         args.batchId,
         args.categoryId,
@@ -364,6 +383,7 @@ export async function postExpense(
         args.description,
         row.id,
         args.createdBy,
+        args.supplierId ?? null,
       ],
     );
     await q(

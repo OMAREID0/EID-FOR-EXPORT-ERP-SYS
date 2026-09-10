@@ -79,6 +79,37 @@ export async function one<T>(q: Q, text: string, params: unknown[] = []): Promis
   return rows[0];
 }
 
+const NONCE_TABLE = {
+  wood_deliveries: "wood_deliveries",
+  supplier_payments: "supplier_payments",
+  sales_transactions: "sales_transactions",
+  customer_payments: "customer_payments",
+  expenses_ledger: "expenses_ledger",
+  charcoal_purchases: "charcoal_purchases",
+  payroll_payouts: "payroll_payouts",
+  sale_payments: "sale_payments",
+  sift_documents: "sift_documents",
+} as const;
+
+export async function findNonceId(
+  q: Q,
+  table: keyof typeof NONCE_TABLE,
+  nonce?: string | null,
+): Promise<number | null> {
+  if (!nonce) return null;
+  const rows = await q<{ id: number }>(
+    `select id from ${NONCE_TABLE[table]} where client_nonce = $1`,
+    [nonce],
+  );
+  return rows[0]?.id ?? null;
+}
+
+export function requireNonce(nonce?: string | null): string {
+  const n = (nonce ?? "").trim();
+  if (!n) throw new PlantError("VALIDATION", "Client nonce is required.", 400);
+  return n;
+}
+
 export async function audit(
   q: Q,
   userId: string,
@@ -334,6 +365,18 @@ export async function postWoodDelivery(
     clientNonce?: string;
   },
 ) {
+  const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
+  if (nonce) {
+    const replay = await findNonceId(q, "wood_deliveries", nonce);
+    if (replay != null) {
+      const prev = await one<{ id: number; total_amount: string }>(
+        q,
+        `select id, total_amount from wood_deliveries where id = $1`,
+        [replay],
+      );
+      return { id: prev.id, totalAmount: String(prev.total_amount) };
+    }
+  }
   const w = parseTons(args.weightTons);
   const p = parseCents(args.pricePerTon);
   if (w <= 0n) throw new PlantError("INVALID_QTY", "Weight must be greater than zero.");
@@ -351,7 +394,7 @@ export async function postWoodDelivery(
       formatCents(p),
       formatCents(totalR),
       args.notes,
-      args.clientNonce ?? null,
+      nonce ?? null,
       args.createdBy,
     ],
   );
@@ -386,6 +429,11 @@ export async function postSupplierPayment(
     clientNonce?: string;
   },
 ) {
+  const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
+  if (nonce) {
+    const replay = await findNonceId(q, "supplier_payments", nonce);
+    if (replay != null) return { id: replay };
+  }
   const amt = parseCents(args.amount);
   if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
   if (args.paymentMethod === "CreditOnAccount" || args.paymentMethod === "Mixed") {
@@ -402,7 +450,7 @@ export async function postSupplierPayment(
       formatCents(amt),
       args.paymentMethod,
       args.notes,
-      args.clientNonce ?? null,
+      nonce ?? null,
       args.createdBy,
     ],
   );
@@ -444,6 +492,11 @@ export async function postCharcoalPurchase(
     clientNonce?: string;
   },
 ) {
+  const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
+  if (nonce) {
+    const replay = await findNonceId(q, "charcoal_purchases", nonce);
+    if (replay != null) return { id: replay };
+  }
   if (args.bags < 1) throw new PlantError("INVALID_QTY", "Bags must be at least 1.");
   const bw = parseKg(args.bagWeightKg);
   if (bw <= 0n) throw new PlantError("INVALID_QTY", "Bag weight must be greater than zero.");
@@ -480,7 +533,7 @@ export async function postCharcoalPurchase(
       formatCents(total),
       args.paymentMethod,
       args.notes,
-      args.clientNonce ?? null,
+      nonce ?? null,
       args.createdBy,
     ],
   );

@@ -78,6 +78,29 @@ export function can(role: Role, perm: Permission): boolean {
   return MAP[role].includes(perm);
 }
 
+/** Mobile four slots = these three + More. */
+export function primaryNav(role: Role): { to: string; key: string }[] {
+  if (role === "SiteSupervisor") {
+    return [
+      { to: "/chambers", key: "chambers" },
+      { to: "/attendance", key: "labor" },
+      { to: "/inventory", key: "charcoalBags" },
+    ];
+  }
+  if (role === "Accountant") {
+    return [
+      { to: "/sales", key: "sales" },
+      { to: "/treasury", key: "treasury" },
+      { to: "/wood", key: "wood" },
+    ];
+  }
+  return [
+    { to: "/", key: "home" },
+    { to: "/chambers", key: "chambers" },
+    { to: "/sales", key: "sales" },
+  ];
+}
+
 export function navFor(role: Role): { to: string; key: string }[] {
   const items: { to: string; key: string; need: Permission | Permission[] }[] = [
     { to: "/", key: "home", need: role === "SiteSupervisor" ? "chambers" : "dashboard" },

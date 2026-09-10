@@ -102,6 +102,37 @@ export function formatPctDisplay(n: Pct4): string {
   return formatScaled(roundAway(n, 4, 2), 2);
 }
 
+/** Display grouping only — never use in posting. 54750.00 → 54,750.00 */
+export function groupThousands(raw: string): string {
+  const s = String(raw).trim();
+  const neg = s.startsWith("-");
+  const body = (neg ? s.slice(1) : s).replace(/,/g, "");
+  if (!/^\d+(\.\d+)?$/.test(body)) return s;
+  const [w, f] = body.split(".");
+  const g = w.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  return `${neg ? "-" : ""}${g}${f != null ? `.${f}` : ""}`;
+}
+
+export function displayMoney(value: string | number | null | undefined): string {
+  if (value == null || value === "" || value === "—") return "—";
+  try {
+    return `${groupThousands(formatCents(parseCents(String(value))))} EGP`;
+  } catch {
+    return String(value);
+  }
+}
+
+/** Selling price: 0.00 is unset, not a real price. */
+export function displayPriceOrDash(value: string | number | null | undefined): string {
+  if (value == null || value === "" || value === "—") return "—";
+  try {
+    if (parseCents(String(value)) === 0n) return "—";
+    return displayMoney(value);
+  } catch {
+    return "—";
+  }
+}
+
 export function formatMoneyGroup(n: Cents, locale: "en" | "ar" = "en"): string {
   const s = formatCents(n);
   const [w, f] = s.replace("-", "").split(".");

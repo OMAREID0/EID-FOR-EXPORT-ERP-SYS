@@ -1,4 +1,5 @@
 import { cn } from "@/lib/utils";
+import { displayMoney, displayPriceOrDash } from "@/lib/plant/decimal";
 import { formatWeightFromKg, formatWeightFromTons } from "@/lib/plant/units";
 import * as Dialog from "@radix-ui/react-dialog";
 import type { ButtonHTMLAttributes, InputHTMLAttributes, KeyboardEvent, ReactNode, SelectHTMLAttributes, TextareaHTMLAttributes } from "react";
@@ -41,6 +42,11 @@ export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
   );
 }
 
+export function DateInput(props: InputHTMLAttributes<HTMLInputElement>) {
+  const lang = typeof document !== "undefined" ? document.documentElement.lang || "en" : "en";
+  return <Input type="date" lang={lang} dir="ltr" {...props} />;
+}
+
 export function Textarea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
   return (
     <textarea
@@ -69,15 +75,18 @@ export function Field({
   label,
   children,
   tone = "paper",
+  error,
 }: {
   label: string;
   children: ReactNode;
   tone?: "paper" | "rail";
+  error?: string | null;
 }) {
   return (
     <label className="grid gap-2 text-sm">
       <span className={tone === "rail" ? "font-medium text-rail-muted" : "font-medium text-ink-soft"}>{label}</span>
       {children}
+      {error ? <span className="text-xs text-ember">{error}</span> : null}
     </label>
   );
 }
@@ -147,17 +156,24 @@ export function Modal({
   onOpenChange,
   title,
   children,
+  wide,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   title: string;
   children: ReactNode;
+  wide?: boolean;
 }) {
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-40 bg-ink/40" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 max-h-[90vh] w-[min(92vw,640px)] -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-[var(--radius-xl)] border border-line bg-surface p-6 shadow-[var(--shadow-card)]">
+        <Dialog.Content
+          className={cn(
+            "fixed top-1/2 left-1/2 z-50 max-h-[90vh] -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-[var(--radius-xl)] border border-line bg-surface p-6 shadow-[var(--shadow-card)]",
+            wide ? "w-[min(92vw,40rem)]" : "w-[min(92vw,640px)]",
+          )}
+        >
           <Dialog.Title className="font-display text-xl tracking-tight">{title}</Dialog.Title>
           <div className="mt-5">{children}</div>
         </Dialog.Content>
@@ -227,9 +243,35 @@ export function CardGrid({
   );
 }
 
-export function Money({ value, hide }: { value: string | null | undefined; hide?: boolean }) {
-  if (hide || value == null) return <span className="text-ink-faint">—</span>;
-  return <span className="tabular">{value} EGP</span>;
+export function Money({ value, hide }: { value: string | number | null | undefined; hide?: boolean }) {
+  if (hide || value == null || value === "") return <span className="text-ink-faint">—</span>;
+  return <span className="tabular">{displayMoney(value)}</span>;
+}
+
+export function Price({ value }: { value: string | number | null | undefined }) {
+  return <span className="tabular">{displayPriceOrDash(value)}</span>;
+}
+
+export function Stat({ label, value }: { label: string; value: ReactNode }) {
+  return (
+    <div>
+      <dt className="text-xs text-ink-faint">{label}</dt>
+      <dd className="font-display text-2xl tabular tracking-tight">{value}</dd>
+    </div>
+  );
+}
+
+export function EmptyState({ text, action }: { text: string; action?: ReactNode }) {
+  return (
+    <Card className="text-center">
+      <p className="text-sm text-ink-soft">{text}</p>
+      {action ? <div className="mt-4 flex justify-center">{action}</div> : null}
+    </Card>
+  );
+}
+
+export function confirmAction(message: string): boolean {
+  return typeof window === "undefined" ? false : window.confirm(message);
 }
 
 export function WeightPair({
@@ -282,4 +324,9 @@ export function downloadText(filename: string, text: string, mime = "text/csv") 
   a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+export function backupFileName(d = new Date()) {
+  const z = (n: number) => String(n).padStart(2, "0");
+  return `plant-${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}.json`;
 }

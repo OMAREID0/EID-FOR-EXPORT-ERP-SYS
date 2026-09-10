@@ -37,6 +37,10 @@ export const listWood = createServerFn({ method: "GET" })
                       from opening_balances o where o.party_type='Supplier' and o.party_id=s.id),0)
             + coalesce((select sum(total_amount) from wood_deliveries d where d.supplier_id=s.id),0)
             + coalesce((select sum(total_amount) from charcoal_purchases cp where cp.supplier_id=s.id),0)
+            + coalesce((select sum(amount) from expenses_ledger e
+                        where e.supplier_id=s.id and e.payment_method='CreditOnAccount'),0)
+            + coalesce((select sum(amount) from batch_direct_costs d
+                        where d.supplier_id=s.id and d.payment_method='CreditOnAccount' and d.source_type='Direct'),0)
             - coalesce((select sum(amount) from supplier_payments p where p.supplier_id=s.id),0)
            )::text as balance
          from suppliers s order by s.name`,
@@ -137,8 +141,14 @@ export const listSales = createServerFn({ method: "GET" })
          join customers c on c.id = p.customer_id
          order by p.doc_date desc, p.id desc`,
       );
-      const balances = await q<{ id: number; name: string; balance: string }>(
-        `select c.id, c.name,
+      const balances = await q<{
+        id: number;
+        name: string;
+        customer_type: string;
+        phone: string;
+        balance: string;
+      }>(
+        `select c.id, c.name, c.customer_type, c.phone,
            (coalesce((select sum(case when direction='Debit' then amount else -amount end)
                       from opening_balances o where o.party_type='Customer' and o.party_id=c.id),0)
             + coalesce((select sum(revenue) from sales_transactions s where s.customer_id=c.id),0)
@@ -233,11 +243,17 @@ export const listExpenses = createServerFn({ method: "GET" })
         id: number;
         doc_date: string;
         category: string;
+        category_ar: string;
         amount: string;
         description: string;
+        payment_method: string;
+        supplier: string | null;
       }>(
-        `select e.id, e.doc_date, c.name_en as category, e.amount, e.description from expenses_ledger e
+        `select e.id, e.doc_date, c.name_en as category, c.name_ar as category_ar,
+                e.amount, e.description, e.payment_method, s.name as supplier
+         from expenses_ledger e
          join expense_categories c on c.id = e.category_id
+         left join suppliers s on s.id = e.supplier_id
          order by e.doc_date desc, e.id desc`,
       );
     } catch (e) {
@@ -247,12 +263,23 @@ export const listExpenses = createServerFn({ method: "GET" })
 
 export const listTreasury = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
-  .handler(async ({ context }) => {
+  .validator(
+    z.object({
+      from: z.string().optional(),
+      to: z.string().optional(),
+      wallet: z.enum(["Vault", "Bank"]).optional(),
+    }),
+  )
+  .handler(async ({ context, data }) => {
     try {
       const q = await getQ();
       await actor(q, context.userId, "treasury");
       const vault = await walletBalance(q, "Vault");
       const bank = await walletBalance(q, "Bank");
+      const wallet = data.wallet ?? "Vault";
+      const from = data.from ?? "1900-01-01";
+      const to = data.to ?? "9999-12-31";
+      const bookDate = data.from ?? new Date().toISOString().slice(0, 10);
       const rows = await q<{
         id: number;
         doc_date: string;
@@ -262,7 +289,10 @@ export const listTreasury = createServerFn({ method: "GET" })
         description: string;
       }>(
         `select id, doc_date, direction, wallet, amount, description from treasury_ledger
+         where doc_date between $1 and $2
+           and ($3::text is null or wallet = $3)
          order by doc_date desc, id desc limit 300`,
+        [from, to, data.wallet ?? null],
       );
       const rec = await q(`select * from daily_reconciliation order by doc_date desc limit 30`);
       return {
@@ -270,6 +300,9 @@ export const listTreasury = createServerFn({ method: "GET" })
         bank: formatCents(bank),
         rows,
         rec,
+        wallet,
+        bookDate,
+        openingBook: formatCents(await walletOpeningBook(q, wallet, bookDate)),
         vaultOpenToday: formatCents(await walletOpeningBook(q, "Vault", new Date().toISOString().slice(0, 10))),
       };
     } catch (e) {
@@ -287,11 +320,13 @@ export const listInventory = createServerFn({ method: "GET" })
         id: number;
         grade: string;
         grade_ar: string;
+        grade_code: string;
         bag_weight_kg: string;
         bags_remaining: number;
         cost_per_bag: string;
       }>(
-        `select l.id, g.name_en as grade, g.name_ar as grade_ar, l.bag_weight_kg, l.bags_remaining, l.cost_per_bag
+        `select l.id, g.name_en as grade, g.name_ar as grade_ar, g.code as grade_code,
+                l.bag_weight_kg, l.bags_remaining, l.cost_per_bag
          from charcoal_lots l
          join charcoal_grades g on g.id = l.grade_id
          where l.bags_remaining > 0 order by l.closed_doc_date, l.id`,
@@ -302,8 +337,9 @@ export const listInventory = createServerFn({ method: "GET" })
         name_ar: string;
         weight_kg: string;
         unit_price: string;
+        code: string | null;
       }>(
-        `select id, name_en, name_ar, weight_kg, unit_price from bag_types where is_active order by weight_kg, id`,
+        `select id, name_en, name_ar, weight_kg, unit_price, code from bag_types where is_active order by weight_kg, id`,
       );
       const purchases = await q<{
         id: number;
@@ -425,6 +461,61 @@ export const listExport = createServerFn({ method: "GET" })
           ? (Number(r.revenue_egp) - Number(r.cogs) - Number(r.ship_cost)).toFixed(2)
           : null,
       }));
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const getBagStock = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator(z.object({ gradeId: z.number(), bagWeightKg: z.string() }))
+  .handler(async ({ context, data }) => {
+    try {
+      const q = await getQ();
+      await actorAny(q, context.userId, ["sales", "chambers", "wood"]);
+      const row = (
+        await q<{ n: number }>(
+          `select coalesce(sum(bags_remaining),0)::int as n from charcoal_lots
+           where grade_id = $1 and bag_weight_kg = $2::numeric`,
+          [data.gradeId, data.bagWeightKg],
+        )
+      )[0];
+      return { bags: row?.n ?? 0 };
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const getCustomerMovements = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator(z.object({ customerId: z.number() }))
+  .handler(async ({ context, data }) => {
+    try {
+      const q = await getQ();
+      await actor(q, context.userId, "sales");
+      const sales = await q<{
+        id: number;
+        doc_date: string;
+        kind: string;
+        bags: number;
+        amount: string;
+        paid: string;
+      }>(
+        `select id, doc_date, 'Sale' as kind, quantity_bags as bags, revenue::text as amount, amount_paid::text as paid
+         from sales_transactions where customer_id = $1
+         union all
+         select id, doc_date, 'Receipt', 0, amount::text, amount::text
+         from customer_payments where customer_id = $1
+         order by 2 desc, 1 desc`,
+        [data.customerId],
+      );
+      const customer = (
+        await q<{ id: number; name: string; customer_type: string; phone: string }>(
+          `select id, name, customer_type, phone from customers where id = $1`,
+          [data.customerId],
+        )
+      )[0] ?? null;
+      return { customer, sales };
     } catch (e) {
       fail(e);
     }

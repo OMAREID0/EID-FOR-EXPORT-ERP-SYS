@@ -2,6 +2,7 @@ import { AuthScreen, AuthSplash } from "@/components/auth-screen";
 import { UserButton } from "@/lib/auth/gates";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
 import { t, type DictKey } from "@/lib/plant/i18n";
+import { primaryNav } from "@/lib/plant/rbac";
 import { cn } from "@/lib/utils";
 import { Link, useRouterState } from "@tanstack/react-router";
 import {
@@ -11,14 +12,13 @@ import {
   FileSpreadsheet,
   Flame,
   Home,
-  Landmark,
+  Logs,
   Menu,
   Settings,
   Ship,
   Truck,
   Users,
   Wallet,
-  Wheat,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { PlantState, useNav, usePlant } from "./plant-state";
@@ -29,7 +29,7 @@ const ICONS: Record<string, typeof Home> = {
   chambers: Flame,
   attendance: Users,
   attendanceLabor: Factory,
-  wood: Wheat,
+  wood: Logs,
   inventory: Boxes,
   charcoalBags: Boxes,
   sales: Coins,
@@ -38,7 +38,6 @@ const ICONS: Record<string, typeof Home> = {
   labor: Factory,
   expenses: Truck,
   treasury: Wallet,
-  ledgers: Landmark,
   reports: FileSpreadsheet,
   staff: Users,
   settings: Settings,
@@ -79,7 +78,8 @@ function LoadedShell({ children }: { children: ReactNode }) {
     );
   }
 
-  const primary = items.slice(0, 4);
+  const primary = primaryNav(role);
+  const demo = Boolean((boot as { demo?: boolean } | null)?.demo);
 
   return (
     <div className="plant-shell">
@@ -109,6 +109,7 @@ function LoadedShell({ children }: { children: ReactNode }) {
         </nav>
         <div className="plant-aside-foot">
           {tr("actingAs")} {role}
+          {demo ? <span className="ms-2 rounded-full bg-ember/20 px-2 py-0.5 text-[10px] text-ember">{tr("demoChip")}</span> : null}
         </div>
       </aside>
 
@@ -117,6 +118,11 @@ function LoadedShell({ children }: { children: ReactNode }) {
           <p className="font-display text-lg">{tr("app")}</p>
         </div>
         <div className="plant-header-tools">
+          {demo ? (
+            <span className="hidden rounded-full border border-line px-2 py-1 text-[11px] text-ink-faint sm:inline">
+              {tr("demoChip")}
+            </span>
+          ) : null}
           <button
             type="button"
             className="min-h-11 rounded-full border border-line px-3 text-sm"
