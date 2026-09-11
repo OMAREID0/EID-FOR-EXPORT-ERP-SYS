@@ -1,7 +1,7 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { Badge, Button, Card, CardGrid, DateInput, Field, Input, Modal, Money, PageHead, PageStack, Select, WeightPair, nonce, onEnterNext, todayISO } from "@/components/ui";
-import { bagsTimesPrice, displayMoney, formatCents, parseCents } from "@/lib/plant/decimal";
+import { bagsTimesPrice, displayMoney, dustBagsFor, formatCents, parseCents } from "@/lib/plant/decimal";
 import { locName } from "@/lib/plant/i18n";
 import { getBagStock, getSaleInvoice, listSales, saveCustomerPayment, saveSale, saveSalePayment } from "@/lib/plant/api";
 import { createFileRoute } from "@tanstack/react-router";
@@ -25,7 +25,7 @@ function SalesInner() {
   const [unpaidOnly, setUnpaidOnly] = useState(false);
   const [invoice, setInvoice] = useState<Awaited<ReturnType<typeof getSaleInvoice>> | null>(null);
   const [sheet, setSheet] = useState<Awaited<ReturnType<typeof getSaleInvoice>> | null>(null);
-  const bagTypes = boot?.bagTypes ?? [];
+  const bagTypes = (boot?.bagTypes ?? []).filter((b) => b.code !== "small_dust");
   const [bagTypeId, setBagTypeId] = useState<number>(bagTypes[0]?.id ?? 0);
   const selectedBag = bagTypes.find((b) => b.id === bagTypeId) ?? bagTypes[0];
   async function load() {
@@ -36,6 +36,7 @@ function SalesInner() {
   }, []);
 
   const rows = (data?.sales ?? []).filter((s) => {
+    if ((s as { grade_code?: string }).grade_code === "fines") return false;
     if (!unpaidOnly) return true;
     return Number(s.amount_paid) < Number(s.revenue);
   });
@@ -197,8 +198,9 @@ function SaleForm({
   onDone: () => void;
 }) {
   const { tr, boot, lang } = usePlant();
-  const bagTypes = boot?.bagTypes ?? [];
-  const [gradeId, setGradeId] = useState<number>(boot?.grades?.[0]?.id ?? 0);
+  const bagTypes = (boot?.bagTypes ?? []).filter((b) => b.code !== "small_dust");
+  const grades = (boot?.grades ?? []).filter((g) => g.code !== "fines");
+  const [gradeId, setGradeId] = useState<number>(grades[0]?.id ?? 0);
   const [qty, setQty] = useState("100");
   const [unitPrice, setUnitPrice] = useState(
     selectedBag?.unit_price && Number(selectedBag.unit_price) > 0 ? String(selectedBag.unit_price) : "250.00",
@@ -209,6 +211,10 @@ function SaleForm({
   const [busy, setBusy] = useState(false);
 
   const weight = String(selectedBag?.weight_kg ?? "20.000");
+  const siftRate = String((boot?.company as { sift_percent?: string; sift_per_10?: string } | null)?.sift_percent ?? "15.00");
+  const yardQ = Number(qty) || 0;
+  const dustQ = dustBagsFor(yardQ, siftRate);
+  const goodQ = Math.max(0, yardQ - dustQ);
 
   useEffect(() => {
     if (selectedBag?.unit_price && Number(selectedBag.unit_price) > 0) {
@@ -271,7 +277,7 @@ function SaleForm({
       </Field>
       <Field label={tr("grade")}>
         <Select value={String(gradeId)} onChange={(e) => setGradeId(Number(e.target.value))}>
-          {(boot?.grades ?? []).map((g) => <option key={g.id} value={g.id}>{locName(lang, g)}</option>)}
+          {grades.map((g) => <option key={g.id} value={g.id}>{locName(lang, g)}</option>)}
         </Select>
       </Field>
       <Field label={tr("bagType")}>
@@ -283,11 +289,15 @@ function SaleForm({
           ))}
         </Select>
       </Field>
-      <Field label={tr("qtyBags")}>
+      <Field label={tr("yardBagsPulled")}>
         <Input value={qty} onChange={(e) => setQty(e.target.value)} inputMode="numeric" />
       </Field>
       <p className="text-sm text-ink-soft">
         {tr("bagsAvailable")}: {stock == null ? "…" : stock}
+      </p>
+      <p className="span-all text-sm text-ink-soft">
+        {tr("invoiceBags")} {goodQ} · {tr("dustPlus")} {dustQ}
+        {selectedBag ? ` (${dustQ * Number(selectedBag.weight_kg || 0)} ${tr("kg")})` : ""} · {tr("dustAutoHint").replace("{rate}", String(Number(siftRate)))}
       </p>
       <Field label={tr("unitPrice")}>
         <Input value={unitPrice} onChange={(e) => setUnitPrice(e.target.value)} inputMode="decimal" />

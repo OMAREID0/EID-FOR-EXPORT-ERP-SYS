@@ -5,14 +5,24 @@ import {
   formatCents,
   formatKg,
   formatRate6,
+  formatScaled,
   formatTons,
   parseCents,
   parseKg,
+  parseScaled,
   parseTons,
   tonsTimesPrice,
 } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
 import { consumeCharcoalFifo } from "./fifo.ts";
+import { planPack, formatBags3, yardBagsFromNetKg } from "./pack-math.ts";
+import {
+  CONTAINER_FILE_TYPES,
+  assertContainerFile,
+  removeContainerFile,
+  removeShipmentFiles,
+  writeContainerFile,
+} from "./container-files.ts";
 import {
   ACCOUNTS,
   ATTENDANCE_FACTOR,
@@ -22,6 +32,7 @@ import {
   type Role,
   type Wallet,
   EXPORT_EXPENSE_CODES,
+  CONTAINER_COST_KINDS,
   paymentWallet,
   walletAccount,
 } from "./types.ts";
@@ -42,7 +53,16 @@ import {
   requireNonce,
   tons,
 } from "./posting-core.ts";
-import { applyCharcoalTakes, loadCharcoalLots } from "./posting-sales.ts";
+import {
+  applyCharcoalTakes,
+  applyCharcoalGives,
+  bookAutoSift,
+  loadCharcoalLots,
+  loadSiftPercent,
+  loadYardLots,
+} from "./posting-sales.ts";
+
+export { planPack, yardBagsFromNetKg };
 
 /* ─────────────── labor ─────────────── */
 
@@ -521,6 +541,874 @@ export async function postExportShipment(
   }
 
   return { id: ship.id, cogs: formatCents(totalCogs) };
+}
+
+/* ─────────────── export containers ─────────────── */
+
+type PackLineArg = { packSizeKg: string; bags: number; unitPrice?: string };
+
+function formatBagsQty(bags: number): string {
+  return formatBags3(parseScaled(String(bags), 3));
+}
+
+export async function previewContainerTake(
+  q: Q,
+  args: { lines: { packSizeKg: string; bags: number }[]; sourceBagWeightKg: string },
+) {
+  const usable = args.lines.filter((l) => l.bags > 0);
+  const rate = await loadSiftPercent(q);
+  if (!usable.length) {
+    return {
+      packBags: 0,
+      netKg: "0.000",
+      goodKg: "0.000",
+      yardKg: "0.000",
+      dustKg: "0.000",
+      yardBags: 0,
+      dustBags: 0,
+      sourceKg: formatKg(parseKg(args.sourceBagWeightKg || "20")),
+      siftPercent: rate,
+      siftPer10: rate,
+      onHand: 0,
+      short: false,
+    };
+  }
+  const plan = planPack({
+    lines: usable,
+    sourceBagWeightKg: args.sourceBagWeightKg,
+    siftPercent: rate,
+  });
+  const lots = await loadYardLots(q, plan.sourceKgText);
+  const onHand3 = lots.reduce((n, l) => n + parseScaled(String(l.bagsRemaining), 3), 0n);
+  return {
+    packBags: plan.packBags,
+    netKg: plan.netKgText,
+    goodKg: plan.goodKgText,
+    yardKg: plan.yardKgText,
+    dustKg: plan.dustKgText,
+    yardBags: plan.yardBags,
+    dustBags: plan.dustBags,
+    sourceKg: plan.sourceKgText,
+    siftPercent: rate,
+    siftPer10: rate,
+    onHand: Number(formatScaled(onHand3, 3)),
+    short: plan.yardBags3 > onHand3,
+  };
+}
+
+export async function replacePackLines(q: Q, shipmentId: number, lines: PackLineArg[]) {
+  const ship = await one<{ status: string; source_bag_weight_kg: string }>(
+    q,
+    `select status, source_bag_weight_kg from export_shipments where id = $1`,
+    [shipmentId],
+  );
+  if (ship.status === "Shipped" || ship.status === "Void") {
+    throw new PlantError("IMMUTABLE", "Shipped container pack lines cannot be changed.");
+  }
+  const plan = planPack({
+    lines: lines.map((l) => ({ packSizeKg: l.packSizeKg, bags: l.bags })),
+    sourceBagWeightKg: String(ship.source_bag_weight_kg),
+  });
+  await q(`delete from export_pack_lines where shipment_id = $1`, [shipmentId]);
+  for (const l of lines) {
+    const pk = parseKg(l.packSizeKg);
+    const net = pk * BigInt(l.bags);
+    await q(
+      `insert into export_pack_lines (shipment_id, pack_size_kg, bags, line_net_kg, unit_price)
+       values ($1,$2,$3,$4,$5)`,
+      [
+        shipmentId,
+        formatKg(pk),
+        l.bags,
+        formatKg(net),
+        formatCents(parseCents(l.unitPrice ?? "0")),
+      ],
+    );
+  }
+  return plan;
+}
+
+export async function createContainer(
+  q: Q,
+  args: {
+    customerId: number;
+    docDate: string;
+    containerNo: string;
+    containerType: string;
+    sealNo: string;
+    booking: string;
+    vesselBl: string;
+    loadingPort: string;
+    dischargePort: string;
+    incoterm: string;
+    sourceBagWeightKg: string;
+    laborNotes: string;
+    notes: string;
+    lines: PackLineArg[];
+    createdBy: string;
+    clientNonce?: string;
+  },
+) {
+  await one<{ id: number }>(q, `select id from customers where id = $1`, [args.customerId]);
+  const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
+  if (nonce) {
+    const replay = await findNonceId(q, "export_shipments", nonce);
+    if (replay != null) return { id: replay };
+  }
+  planPack({
+    lines: args.lines.map((l) => ({ packSizeKg: l.packSizeKg, bags: l.bags })),
+    sourceBagWeightKg: args.sourceBagWeightKg,
+  });
+  const sourceKg = formatKg(parseKg(args.sourceBagWeightKg));
+  const row = await one<{ id: number }>(
+    q,
+    `insert into export_shipments
+      (customer_id, doc_date, container_type, container_number, loading_port, discharge_port,
+       booking_ref, incoterm, currency_usd, revenue_egp, notes, created_by,
+       status, seal_no, vessel_bl, source_bag_weight_kg, labor_notes, client_nonce)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,null,0,$9,$10,'Preparing',$11,$12,$13,$14,$15)
+     returning id`,
+    [
+      args.customerId,
+      args.docDate,
+      args.containerType,
+      args.containerNo,
+      args.loadingPort,
+      args.dischargePort,
+      args.booking,
+      args.incoterm,
+      args.notes,
+      args.createdBy,
+      args.sealNo,
+      args.vesselBl,
+      sourceKg,
+      args.laborNotes,
+      nonce ?? null,
+    ],
+  );
+  await replacePackLines(q, row.id, args.lines);
+  return { id: row.id };
+}
+
+export async function postContainerCost(
+  q: Q,
+  args: {
+    shipmentId: number;
+    kind: string;
+    docDate: string;
+    amount: string;
+    paymentMethod: PaymentMethod;
+    supplierId?: number | null;
+    notes: string;
+    createdBy: string;
+    clientNonce?: string;
+  },
+) {
+  const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
+  if (nonce) {
+    const replay = await findNonceId(q, "export_container_costs", nonce);
+    if (replay != null) return { id: replay };
+  }
+  const ship = await one<{ status: string }>(
+    q,
+    `select status from export_shipments where id = $1`,
+    [args.shipmentId],
+  );
+  if (ship.status === "Shipped") {
+    throw new PlantError("IMMUTABLE", "Cannot add costs after the container has shipped.");
+  }
+  if (!(CONTAINER_COST_KINDS as readonly string[]).includes(args.kind)) {
+    throw new PlantError("VALIDATION", "Unknown container cost kind.");
+  }
+  const amt = parseCents(args.amount);
+  if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
+  if (args.paymentMethod === "CreditOnAccount" && !args.supplierId) {
+    throw new PlantError("VALIDATION", "Credit on account requires a supplier.", 400);
+  }
+  const row = await one<{ id: number }>(
+    q,
+    `insert into export_container_costs
+      (shipment_id, kind, doc_date, amount, payment_method, supplier_id, notes, client_nonce, created_by)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id`,
+    [
+      args.shipmentId,
+      args.kind,
+      args.docDate,
+      formatCents(amt),
+      args.paymentMethod,
+      args.supplierId ?? null,
+      args.notes,
+      nonce ?? null,
+      args.createdBy,
+    ],
+  );
+  const lines: JournalLine[] = [{ account: ACCOUNTS.WIP, debit: amt, credit: 0n }];
+  if (args.paymentMethod === "CreditOnAccount") {
+    lines.push({ account: ACCOUNTS.AP, debit: 0n, credit: amt });
+  } else {
+    const cb = cashBankLines(args.paymentMethod, amt, "pay");
+    lines.push(...cb.lines);
+    if (cb.wallet) {
+      await postTreasury(q, {
+        docDate: args.docDate,
+        direction: "Outflow",
+        wallet: cb.wallet,
+        amount: amt,
+        sourceType: "ShippingCost",
+        sourceId: row.id,
+        description: `Container ${args.kind}`,
+      });
+    }
+  }
+  await postJournal(q, {
+    sourceType: "ShippingCost",
+    sourceId: row.id,
+    docDate: args.docDate,
+    createdBy: args.createdBy,
+    memo: `Container ${args.kind}`,
+    lines,
+  });
+  return { id: row.id };
+}
+
+export async function shipContainer(
+  q: Q,
+  args: { shipmentId: number; shipDate: string; createdBy: string },
+) {
+  const ship = await one<{
+    status: string;
+    source_bag_weight_kg: string;
+    container_number: string;
+  }>(
+    q,
+    `select status, source_bag_weight_kg, container_number from export_shipments where id = $1`,
+    [args.shipmentId],
+  );
+  if (ship.status === "Shipped" || ship.status === "Void") {
+    throw new PlantError("IMMUTABLE", "Container is already shipped.");
+  }
+  const packRows = await q<{ pack_size_kg: string; bags: number }>(
+    `select pack_size_kg, bags from export_pack_lines where shipment_id = $1 order by id`,
+    [args.shipmentId],
+  );
+  const rate = await loadSiftPercent(q);
+  const plan = planPack({
+    lines: packRows.map((l) => ({ packSizeKg: String(l.pack_size_kg), bags: Number(l.bags) })),
+    sourceBagWeightKg: String(ship.source_bag_weight_kg),
+    siftPercent: rate,
+  });
+  const lots = await loadYardLots(q, plan.sourceKgText);
+  const { lines: fifoLines, totalCogs: consumedValue } = consumeCharcoalFifo(lots, plan.yardBags);
+  await applyCharcoalTakes(q, fifoLines);
+  const sifted = await bookAutoSift(q, {
+    yardBags: plan.yardBags,
+    bagWeightKg: plan.sourceKgText,
+    consumedValue,
+    fifoTakes: fifoLines.map((l) => ({ lotId: l.lotId, bags: l.bags })),
+    docDate: args.shipDate,
+    createdBy: args.createdBy,
+    sourceType: "Shipment",
+    sourceId: args.shipmentId,
+    dustBags: plan.dustBags,
+  });
+
+  const firstLot = fifoLines[0];
+  if (firstLot) {
+    const meta = await one<{ grade_id: number }>(
+      q,
+      `select grade_id from charcoal_lots where id = $1`,
+      [firstLot.lotId],
+    );
+    await q(
+      `insert into shipment_loads (shipment_id, grade_id, bag_weight_kg, bags) values ($1,$2,$3,$4)`,
+      [args.shipmentId, meta.grade_id, plan.sourceKgText, formatBagsQty(plan.yardBags)],
+    );
+  }
+  for (const l of sifted.cogsLines) {
+    await q(
+      `insert into shipment_load_consumed (shipment_id, charcoal_lot_id, bags, cogs_amount)
+       values ($1,$2,$3,$4)`,
+      [args.shipmentId, l.lotId, formatBagsQty(l.bags), formatCents(l.cogsCents)],
+    );
+  }
+
+  const costRow = (
+    await q<{ v: string }>(
+      `select coalesce(sum(amount),0)::text as v from export_container_costs where shipment_id = $1`,
+      [args.shipmentId],
+    )
+  )[0]!;
+  const logistics = money(costRow.v);
+  const j: JournalLine[] = [];
+  if (sifted.saleCogs > 0n) {
+    j.push({ account: ACCOUNTS.SalesCOGS, debit: sifted.saleCogs, credit: 0n });
+    j.push({ account: ACCOUNTS.CharcoalInventory, debit: 0n, credit: sifted.saleCogs });
+  }
+  if (logistics > 0n) {
+    j.push({ account: ACCOUNTS.ShippingExport, debit: logistics, credit: 0n });
+    j.push({ account: ACCOUNTS.WIP, debit: 0n, credit: logistics });
+  }
+  if (j.length) {
+    await postJournal(q, {
+      sourceType: "Shipment",
+      sourceId: args.shipmentId,
+      docDate: args.shipDate,
+      createdBy: args.createdBy,
+      memo: `Export container ${ship.container_number || args.shipmentId}`,
+      lines: j,
+    });
+  }
+  await q(
+    `update export_shipments
+        set status = 'Shipped',
+            ship_date = $2,
+            product_cogs = $3,
+            logistics_cogs = $4
+      where id = $1`,
+    [args.shipmentId, args.shipDate, formatCents(sifted.saleCogs), formatCents(logistics)],
+  );
+  return {
+    id: args.shipmentId,
+    yardBags: plan.yardBags,
+    yardKg: plan.yardKgText,
+    dustBags: sifted.dustBags,
+    dustKg: sifted.dustKg,
+    cogs: formatCents(sifted.saleCogs),
+    logistics: formatCents(logistics),
+  };
+}
+
+export async function invoiceContainer(
+  q: Q,
+  args: {
+    shipmentId: number;
+    invoiceDate: string;
+    pricePerTon?: string | null;
+    createdBy: string;
+  },
+) {
+  const ship = await one<{ status: string; invoice_date: string | null; source_bag_weight_kg: string }>(
+    q,
+    `select status, invoice_date, source_bag_weight_kg from export_shipments where id = $1`,
+    [args.shipmentId],
+  );
+  if (ship.status !== "Shipped") {
+    throw new PlantError("IMMUTABLE", "Invoice after the container is shipped.");
+  }
+  if (ship.invoice_date) {
+    throw new PlantError("IMMUTABLE", "Export invoice already issued.");
+  }
+  const packs = await q<{ bags: number; unit_price: string; line_net_kg: string }>(
+    `select bags, unit_price, line_net_kg from export_pack_lines where shipment_id = $1`,
+    [args.shipmentId],
+  );
+  let revenue = 0n;
+  let netKg = 0n;
+  for (const p of packs) {
+    revenue += bagsTimesPrice(Number(p.bags), parseCents(p.unit_price));
+    netKg += parseKg(String(p.line_net_kg));
+  }
+  if (args.pricePerTon != null && String(args.pricePerTon).trim() !== "") {
+    const perTon = parseCents(args.pricePerTon);
+    if (perTon > 0n) {
+      const tns = netKg / 100n;
+      revenue = tonsTimesPrice(tns, perTon);
+    }
+  }
+  if (revenue > 0n) {
+    await postJournal(q, {
+      sourceType: "ShipmentInvoice",
+      sourceId: args.shipmentId,
+      docDate: args.invoiceDate,
+      createdBy: args.createdBy,
+      memo: `Export invoice ${args.shipmentId}`,
+      lines: [
+        { account: ACCOUNTS.AR, debit: revenue, credit: 0n },
+        { account: ACCOUNTS.SalesRevenue, debit: 0n, credit: revenue },
+      ],
+    });
+  }
+  await q(
+    `update export_shipments set revenue_egp = $2, invoice_date = $3 where id = $1`,
+    [args.shipmentId, formatCents(revenue), args.invoiceDate],
+  );
+  return { id: args.shipmentId, revenue: formatCents(revenue) };
+}
+
+export async function refreshExportPaid(q: Q, shipmentId: number) {
+  const row = await one<{ v: string }>(
+    q,
+    `select coalesce(sum(amount),0)::text as v from export_payments where shipment_id = $1`,
+    [shipmentId],
+  );
+  await q(`update export_shipments set amount_paid = $2 where id = $1`, [shipmentId, row.v]);
+  return money(row.v);
+}
+
+export async function postExportPayment(
+  q: Q,
+  args: {
+    shipmentId: number;
+    docDate: string;
+    amount: string;
+    wallet: Wallet;
+    notes: string;
+    createdBy: string;
+    clientNonce?: string;
+  },
+) {
+  const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
+  if (nonce) {
+    const replay = await findNonceId(q, "export_payments", nonce);
+    if (replay != null) return { id: replay };
+  }
+  const ship = await one<{ id: number; revenue_egp: string; amount_paid: string; status: string }>(
+    q,
+    `select id, revenue_egp, amount_paid, status from export_shipments where id = $1`,
+    [args.shipmentId],
+  );
+  if (ship.status !== "Shipped") {
+    throw new PlantError("IMMUTABLE", "Pay after the container is shipped.");
+  }
+  const amt = parseCents(args.amount);
+  if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
+  if (args.wallet !== "Vault" && args.wallet !== "Bank") {
+    throw new PlantError("INVALID_METHOD", "Payment wallet must be Vault or Bank.");
+  }
+  const invoice = money(ship.revenue_egp);
+  const paid = money(ship.amount_paid);
+  const remaining = invoice - paid;
+  if (amt > remaining) {
+    throw new PlantError("OVERPAY", "Amount cannot exceed remaining.");
+  }
+  const row = await one<{ id: number }>(
+    q,
+    `insert into export_payments (shipment_id, doc_date, amount, wallet, notes, client_nonce, created_by)
+     values ($1,$2,$3,$4,$5,$6,$7) returning id`,
+    [
+      args.shipmentId,
+      args.docDate,
+      formatCents(amt),
+      args.wallet,
+      args.notes,
+      nonce ?? null,
+      args.createdBy,
+    ],
+  );
+  await refreshExportPaid(q, args.shipmentId);
+  await postJournal(q, {
+    sourceType: "ExportPayment",
+    sourceId: row.id,
+    docDate: args.docDate,
+    createdBy: args.createdBy,
+    memo: `Export ${args.shipmentId} payment`,
+    lines: [
+      { account: walletAccount(args.wallet), debit: amt, credit: 0n },
+      { account: ACCOUNTS.AR, debit: 0n, credit: amt },
+    ],
+  });
+  await postTreasury(q, {
+    docDate: args.docDate,
+    direction: "Inflow",
+    wallet: args.wallet,
+    amount: amt,
+    sourceType: "ExportPayment",
+    sourceId: row.id,
+    description: `Export ${args.shipmentId} installment`,
+  });
+  return { id: row.id, remaining: formatCents(remaining - amt) };
+}
+
+export async function reverseContainer(
+  q: Q,
+  args: {
+    shipmentId: number;
+    docDate: string;
+    userId: string;
+    role: Role;
+    reverseLogistics?: boolean;
+    resetStatus?: boolean;
+  },
+) {
+  if (args.role !== "Admin") {
+    throw new PlantError("FORBIDDEN", "Reverse container is Admin only.", 403);
+  }
+  const ship = await one<{
+    status: string;
+    product_cogs: string;
+    logistics_cogs: string;
+    revenue_egp: string;
+    invoice_date: string | null;
+    container_number: string;
+  }>(
+    q,
+    `select status, product_cogs, logistics_cogs, revenue_egp, invoice_date, container_number
+       from export_shipments where id = $1`,
+    [args.shipmentId],
+  );
+  if (ship.status !== "Shipped") {
+    throw new PlantError("IMMUTABLE", "Only a shipped container can be reversed.");
+  }
+  const pays = await q<{ id: number }>(`select id from export_payments where shipment_id = $1`, [
+    args.shipmentId,
+  ]);
+  if (pays.length) {
+    throw new PlantError("BAGS_SOLD", "Reverse rejected: export payments already posted.");
+  }
+  const consumed = await q<{ charcoal_lot_id: number; bags: string }>(
+    `select charcoal_lot_id, bags::text as bags from shipment_load_consumed where shipment_id = $1`,
+    [args.shipmentId],
+  );
+  await applyCharcoalGives(
+    q,
+    consumed.map((c) => ({ lotId: c.charcoal_lot_id, bags: Number(c.bags) })),
+  );
+  const ev = (
+    await q<{ dust_lot_id: number | null; dust_bags: number }>(
+      `select dust_lot_id, dust_bags from auto_sift_events
+        where source_type = 'Shipment' and source_id = $1`,
+      [args.shipmentId],
+    )
+  )[0];
+  if (ev?.dust_lot_id) {
+    const dust = await one<{ bags_original: string; bags_remaining: string }>(
+      q,
+      `select bags_original::text as bags_original, bags_remaining::text as bags_remaining
+         from charcoal_lots where id = $1`,
+      [ev.dust_lot_id],
+    );
+    if (Number(dust.bags_remaining) !== Number(dust.bags_original)) {
+      throw new PlantError("BAGS_SOLD", "Reverse rejected: dust from this pack has been sold.");
+    }
+  }
+  await q(`delete from auto_sift_events where source_type = 'Shipment' and source_id = $1`, [
+    args.shipmentId,
+  ]);
+  if (ev?.dust_lot_id) {
+    await q(`delete from charcoal_lots where id = $1`, [ev.dust_lot_id]);
+  }
+  await q(`delete from shipment_load_consumed where shipment_id = $1`, [args.shipmentId]);
+  await q(`delete from shipment_loads where shipment_id = $1`, [args.shipmentId]);
+
+  const product = money(ship.product_cogs);
+  const logistics = money(ship.logistics_cogs);
+  const revenue = money(ship.revenue_egp);
+  const reverseLogistics = args.reverseLogistics !== false;
+  const resetStatus = args.resetStatus !== false;
+  const lines: JournalLine[] = [];
+  if (product > 0n) {
+    lines.push({ account: ACCOUNTS.CharcoalInventory, debit: product, credit: 0n });
+    lines.push({ account: ACCOUNTS.SalesCOGS, debit: 0n, credit: product });
+  }
+  if (reverseLogistics && logistics > 0n) {
+    lines.push({ account: ACCOUNTS.WIP, debit: logistics, credit: 0n });
+    lines.push({ account: ACCOUNTS.ShippingExport, debit: 0n, credit: logistics });
+  }
+  if (revenue > 0n) {
+    lines.push({ account: ACCOUNTS.SalesRevenue, debit: revenue, credit: 0n });
+    lines.push({ account: ACCOUNTS.AR, debit: 0n, credit: revenue });
+  }
+  if (lines.length) {
+    await postJournal(q, {
+      sourceType: "ShipmentReverse",
+      sourceId: args.shipmentId,
+      docDate: args.docDate,
+      createdBy: args.userId,
+      memo: `Reverse container ${ship.container_number || args.shipmentId}`,
+      lines,
+    });
+  }
+  if (resetStatus) {
+    await q(
+      `update export_shipments
+          set status = 'Preparing',
+              ship_date = null,
+              invoice_date = null,
+              product_cogs = 0,
+              logistics_cogs = 0,
+              revenue_egp = 0,
+              amount_paid = 0
+        where id = $1`,
+      [args.shipmentId],
+    );
+  }
+  await audit(
+    q,
+    args.userId,
+    "ExportShipment",
+    args.shipmentId,
+    "Reverse",
+    ship,
+    { status: resetStatus ? "Preparing" : ship.status },
+  );
+  return { id: args.shipmentId };
+}
+
+export async function updateContainerHeader(
+  q: Q,
+  args: {
+    shipmentId: number;
+    customerId?: number;
+    containerNo?: string;
+    containerType?: string;
+    sealNo?: string;
+    booking?: string;
+    vesselBl?: string;
+    loadingPort?: string;
+    dischargePort?: string;
+    incoterm?: string;
+    notes?: string;
+    laborNotes?: string;
+    role: Role;
+  },
+) {
+  const ship = await one<{ status: string }>(
+    q,
+    `select status from export_shipments where id = $1`,
+    [args.shipmentId],
+  );
+  if (ship.status === "Void") throw new PlantError("IMMUTABLE", "Void container cannot be edited.");
+  if (ship.status === "Shipped" && args.role !== "Admin") {
+    throw new PlantError("FORBIDDEN", "Only Admin may edit a shipped container header.", 403);
+  }
+  if (args.customerId != null) {
+    await one<{ id: number }>(q, `select id from customers where id = $1`, [args.customerId]);
+  }
+  await q(
+    `update export_shipments set
+        customer_id = coalesce($2, customer_id),
+        container_number = coalesce($3, container_number),
+        container_type = coalesce($4, container_type),
+        seal_no = coalesce($5, seal_no),
+        booking_ref = coalesce($6, booking_ref),
+        vessel_bl = coalesce($7, vessel_bl),
+        loading_port = coalesce($8, loading_port),
+        discharge_port = coalesce($9, discharge_port),
+        incoterm = coalesce($10, incoterm),
+        notes = coalesce($11, notes),
+        labor_notes = coalesce($12, labor_notes)
+      where id = $1`,
+    [
+      args.shipmentId,
+      args.customerId ?? null,
+      args.containerNo ?? null,
+      args.containerType ?? null,
+      args.sealNo ?? null,
+      args.booking ?? null,
+      args.vesselBl ?? null,
+      args.loadingPort ?? null,
+      args.dischargePort ?? null,
+      args.incoterm ?? null,
+      args.notes ?? null,
+      args.laborNotes ?? null,
+    ],
+  );
+  return { id: args.shipmentId };
+}
+
+async function reverseContainerCosts(
+  q: Q,
+  args: { shipmentId: number; docDate: string; createdBy: string },
+) {
+  const costs = await q<{ id: number; amount: string; payment_method: string }>(
+    `select id, amount, payment_method from export_container_costs where shipment_id = $1 order by id`,
+    [args.shipmentId],
+  );
+  for (const c of costs) {
+    const amt = money(c.amount);
+    const lines: JournalLine[] = [{ account: ACCOUNTS.WIP, debit: 0n, credit: amt }];
+    if (c.payment_method === "CreditOnAccount") {
+      lines.push({ account: ACCOUNTS.AP, debit: amt, credit: 0n });
+    } else {
+      const cb = cashBankLines(c.payment_method as PaymentMethod, amt, "receive");
+      lines.push(...cb.lines);
+      if (cb.wallet) {
+        await postTreasury(q, {
+          docDate: args.docDate,
+          direction: "Inflow",
+          wallet: cb.wallet,
+          amount: amt,
+          sourceType: "ShippingCostReverse",
+          sourceId: c.id,
+          description: "Reverse container cost",
+        });
+      }
+    }
+    await postJournal(q, {
+      sourceType: "ShippingCostReverse",
+      sourceId: c.id,
+      docDate: args.docDate,
+      createdBy: args.createdBy,
+      memo: "Reverse container cost",
+      lines,
+    });
+  }
+}
+
+export async function deleteContainer(
+  q: Q,
+  args: {
+    shipmentId: number;
+    docDate: string;
+    userId: string;
+    role: Role;
+    reverseCosts?: boolean;
+    writeOff?: boolean;
+  },
+) {
+  const ship = await one<{
+    status: string;
+    container_number: string;
+    product_cogs: string;
+    logistics_cogs: string;
+    revenue_egp: string;
+    invoice_date: string | null;
+    voided_at: string | null;
+  }>(
+    q,
+    `select status, container_number, product_cogs, logistics_cogs, revenue_egp, invoice_date, voided_at
+       from export_shipments where id = $1`,
+    [args.shipmentId],
+  );
+  if (ship.status === "Void" || ship.voided_at) {
+    return { id: args.shipmentId, already: true };
+  }
+
+  if (ship.status === "Preparing") {
+    await reverseContainerCosts(q, {
+      shipmentId: args.shipmentId,
+      docDate: args.docDate,
+      createdBy: args.userId,
+    });
+    removeShipmentFiles(args.shipmentId);
+    await q(`delete from export_container_files where shipment_id = $1`, [args.shipmentId]);
+    await q(`delete from export_pack_lines where shipment_id = $1`, [args.shipmentId]);
+    await q(`delete from export_container_costs where shipment_id = $1`, [args.shipmentId]);
+    await q(`delete from export_shipments where id = $1`, [args.shipmentId]);
+    await audit(q, args.userId, "ExportShipment", args.shipmentId, "Delete", ship, { status: "Deleted" });
+    return { id: args.shipmentId, deleted: true };
+  }
+
+  if (args.role !== "Admin") {
+    throw new PlantError("FORBIDDEN", "Delete a shipped container is Admin only.", 403);
+  }
+  const pays = await q<{ id: number; amount: string; wallet: string }>(
+    `select id, amount, wallet from export_payments where shipment_id = $1`,
+    [args.shipmentId],
+  );
+  if (pays.length && !args.writeOff) {
+    throw new PlantError("HAS_PAYMENTS", "Invoice has payments. Admin must confirm write-off to delete.");
+  }
+  if (pays.length && args.writeOff) {
+    for (const p of pays) {
+      const amt = money(p.amount);
+      await postJournal(q, {
+        sourceType: "ExportPaymentReverse",
+        sourceId: p.id,
+        docDate: args.docDate,
+        createdBy: args.userId,
+        memo: "Write-off export payment",
+        lines: [
+          { account: ACCOUNTS.AR, debit: amt, credit: 0n },
+          { account: walletAccount(p.wallet as Wallet), debit: 0n, credit: amt },
+        ],
+      });
+      await postTreasury(q, {
+        docDate: args.docDate,
+        direction: "Outflow",
+        wallet: p.wallet as Wallet,
+        amount: amt,
+        sourceType: "ExportPaymentReverse",
+        sourceId: p.id,
+        description: "Write-off export payment",
+      });
+    }
+    await q(`delete from export_payments where shipment_id = $1`, [args.shipmentId]);
+  }
+
+  await reverseContainer(q, {
+    shipmentId: args.shipmentId,
+    docDate: args.docDate,
+    userId: args.userId,
+    role: args.role,
+    reverseLogistics: Boolean(args.reverseCosts),
+    resetStatus: false,
+  });
+
+  if (args.reverseCosts) {
+    await reverseContainerCosts(q, {
+      shipmentId: args.shipmentId,
+      docDate: args.docDate,
+      createdBy: args.userId,
+    });
+    await q(`delete from export_container_costs where shipment_id = $1`, [args.shipmentId]);
+  }
+
+  removeShipmentFiles(args.shipmentId);
+  await q(`delete from export_container_files where shipment_id = $1`, [args.shipmentId]);
+  await q(
+    `update export_shipments
+        set status = 'Void', voided_at = now(),
+            ship_date = null, invoice_date = null,
+            product_cogs = 0, logistics_cogs = 0, revenue_egp = 0, amount_paid = 0
+      where id = $1`,
+    [args.shipmentId],
+  );
+  await audit(q, args.userId, "ExportShipment", args.shipmentId, "Void", ship, { status: "Void" });
+  return { id: args.shipmentId, voided: true };
+}
+
+export async function addContainerFile(
+  q: Q,
+  args: {
+    shipmentId: number;
+    fileType: string;
+    originalName: string;
+    mime: string;
+    base64: string;
+    uploadedBy: string;
+  },
+) {
+  const ship = await one<{ status: string }>(
+    q,
+    `select status from export_shipments where id = $1`,
+    [args.shipmentId],
+  );
+  if (ship.status === "Void") throw new PlantError("IMMUTABLE", "Void container cannot take files.");
+  if (!(CONTAINER_FILE_TYPES as readonly string[]).includes(args.fileType)) {
+    throw new PlantError("VALIDATION", "Unknown file type.");
+  }
+  const raw = args.base64.includes(",") ? args.base64.slice(args.base64.indexOf(",") + 1) : args.base64;
+  const bytes = Buffer.from(raw, "base64");
+  assertContainerFile({ mime: args.mime, size: bytes.length, name: args.originalName });
+  const row = await one<{ id: number }>(
+    q,
+    `insert into export_container_files
+      (shipment_id, file_type, original_name, stored_name, mime, size_bytes, uploaded_by)
+     values ($1,$2,$3,'pending',$4,$5,$6) returning id`,
+    [
+      args.shipmentId,
+      args.fileType,
+      args.originalName,
+      args.mime,
+      bytes.length,
+      args.uploadedBy,
+    ],
+  );
+  const stored = writeContainerFile(args.shipmentId, row.id, bytes);
+  await q(`update export_container_files set stored_name = $2 where id = $1`, [row.id, stored]);
+  return { id: row.id };
+}
+
+export async function deleteContainerFile(q: Q, args: { fileId: number }) {
+  const row = await one<{ id: number; shipment_id: number; stored_name: string }>(
+    q,
+    `select id, shipment_id, stored_name from export_container_files where id = $1`,
+    [args.fileId],
+  );
+  removeContainerFile(row.shipment_id, row.stored_name);
+  await q(`delete from export_container_files where id = $1`, [args.fileId]);
+  return { ok: true };
 }
 
 /* ─────────────── adjustments ─────────────── */

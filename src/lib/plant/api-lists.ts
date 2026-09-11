@@ -130,7 +130,7 @@ export const listSales = createServerFn({ method: "GET" })
       const q = await getQ();
       const s = await actor(q, context.userId, "sales");
       const sales = await q(
-        `select st.*, c.name as customer, g.name_en as grade, g.name_ar as grade_ar
+        `select st.*, c.name as customer, g.name_en as grade, g.name_ar as grade_ar, g.code as grade_code
          from sales_transactions st
          join customers c on c.id = st.customer_id
          join charcoal_grades g on g.id = st.grade_id
@@ -154,6 +154,7 @@ export const listSales = createServerFn({ method: "GET" })
             + coalesce((select sum(revenue) from sales_transactions s where s.customer_id=c.id),0)
             + coalesce((select sum(revenue_egp) from export_shipments e where e.customer_id=c.id),0)
             - coalesce((select sum(amount_paid) from sales_transactions s where s.customer_id=c.id),0)
+            - coalesce((select sum(amount_paid) from export_shipments e where e.customer_id=c.id),0)
             - coalesce((select sum(amount) from customer_payments p where p.customer_id=c.id),0)
            )::text as balance
          from customers c order by c.name`,
@@ -432,35 +433,109 @@ export const listExport = createServerFn({ method: "GET" })
   .handler(async ({ context }) => {
     try {
       const q = await getQ();
-      const s = await actor(q, context.userId, "export");
+      const s = await actorAny(q, context.userId, ["export", "chambers"]);
       const ships = await q<{
         id: number;
-        doc_date: string;
+        container_number: string;
         customer: string;
+        status: string;
+        net_kg: string;
+        ship_date: string | null;
+        amount_paid: string;
         revenue_egp: string;
-        cogs: string;
-        ship_cost: string;
+        product_cogs: string;
+        logistics_cogs: string;
       }>(
-        `select e.id, e.doc_date, c.name as customer, e.revenue_egp,
-           (select coalesce(sum(cogs_amount),0) from shipment_load_consumed x where x.shipment_id=e.id) as cogs,
-           (select coalesce(sum(amount),0) from shipping_costs sc where sc.shipment_id=e.id) as ship_cost
+        `select e.id, e.container_number, c.name as customer, e.status,
+           coalesce((select sum(line_net_kg) from export_pack_lines p where p.shipment_id=e.id),0)::text as net_kg,
+           e.ship_date, e.amount_paid, e.revenue_egp, e.product_cogs, e.logistics_cogs
          from export_shipments e
          join customers c on c.id = e.customer_id
+         where e.status <> 'Void'
          order by e.doc_date desc, e.id desc`,
       );
       const seeProfit = can(s.role, "seeProfit");
-      const seeCost = can(s.role, "seeCost");
+      const seeMoney = can(s.role, "seeMoney");
       return ships.map((r) => ({
         id: r.id,
-        doc_date: r.doc_date,
+        container_number: r.container_number,
         customer: r.customer,
-        revenue_egp: r.revenue_egp,
-        cogs: seeCost ? r.cogs : null,
-        ship_cost: r.ship_cost,
+        status: r.status,
+        net_kg: r.net_kg,
+        ship_date: r.ship_date ? String(r.ship_date).slice(0, 10) : null,
+        amount_paid: seeMoney ? r.amount_paid : null,
+        revenue_egp: seeMoney ? r.revenue_egp : null,
+        cogs: can(s.role, "seeCost")
+          ? (Number(r.product_cogs) + Number(r.logistics_cogs)).toFixed(2)
+          : null,
         margin: seeProfit
-          ? (Number(r.revenue_egp) - Number(r.cogs) - Number(r.ship_cost)).toFixed(2)
+          ? (Number(r.revenue_egp) - Number(r.product_cogs) - Number(r.logistics_cogs)).toFixed(2)
           : null,
       }));
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const listDust = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    try {
+      const q = await getQ();
+      const s = await actorAny(q, context.userId, ["chambers", "wood", "sales"]);
+      const bag = (
+        await q<{ id: number; name_en: string; name_ar: string; weight_kg: string; unit_price: string }>(
+          `select id, name_en, name_ar, weight_kg, unit_price from bag_types where code = 'small_dust' and is_active limit 1`,
+        )
+      )[0] ?? null;
+      const lots = await q<{
+        id: number;
+        bags_remaining: number;
+        bag_weight_kg: string;
+        cost_per_bag: string;
+        closed_doc_date: string;
+      }>(
+        `select l.id, l.bags_remaining, l.bag_weight_kg, l.cost_per_bag, l.closed_doc_date
+           from charcoal_lots l
+           join charcoal_grades g on g.id = l.grade_id
+          where g.code = 'fines' and l.bags_remaining > 0
+          order by l.closed_doc_date, l.id`,
+      );
+      const sales = await q<{
+        id: number;
+        doc_date: string;
+        customer: string;
+        quantity_bags: number;
+        revenue: string;
+        amount_paid: string;
+      }>(
+        `select st.id, st.doc_date, c.name as customer, st.quantity_bags, st.revenue, st.amount_paid
+           from sales_transactions st
+           join customers c on c.id = st.customer_id
+           join charcoal_grades g on g.id = st.grade_id
+          where g.code = 'fines'
+          order by st.doc_date desc, st.id desc`,
+      );
+      const hide = !can(s.role, "seeCost");
+      const hideMoney = !can(s.role, "seeMoney");
+      const bags = lots.reduce((n, l) => n + Number(l.bags_remaining), 0);
+      const kg = lots.reduce((n, l) => n + Number(l.bags_remaining) * Number(l.bag_weight_kg), 0);
+      return {
+        bag,
+        bags,
+        kg,
+        lots: lots.map((l) => ({
+          ...l,
+          closed_doc_date: String(l.closed_doc_date).slice(0, 10),
+          cost_per_bag: hide ? null : l.cost_per_bag,
+        })),
+        sales: sales.map((r) => ({
+          ...r,
+          doc_date: String(r.doc_date).slice(0, 10),
+          revenue: hideMoney ? null : r.revenue,
+          amount_paid: hideMoney ? null : r.amount_paid,
+        })),
+      };
     } catch (e) {
       fail(e);
     }
@@ -474,13 +549,13 @@ export const getBagStock = createServerFn({ method: "GET" })
       const q = await getQ();
       await actorAny(q, context.userId, ["sales", "chambers", "wood"]);
       const row = (
-        await q<{ n: number }>(
-          `select coalesce(sum(bags_remaining),0)::int as n from charcoal_lots
+        await q<{ n: string }>(
+          `select coalesce(sum(bags_remaining),0)::text as n from charcoal_lots
            where grade_id = $1 and bag_weight_kg = $2::numeric`,
           [data.gradeId, data.bagWeightKg],
         )
       )[0];
-      return { bags: row?.n ?? 0 };
+      return { bags: Number(row?.n ?? 0) };
     } catch (e) {
       fail(e);
     }

@@ -66,6 +66,7 @@ const SUPERVISOR: Permission[] = [
   "attendance",
   "startBatch",
   "closeBatch",
+  "export",
 ];
 
 const MAP: Record<Role, Permission[]> = {
@@ -101,13 +102,14 @@ export function primaryNav(role: Role): { to: string; key: string }[] {
   ];
 }
 
-export function navFor(role: Role): { to: string; key: string }[] {
-  const items: { to: string; key: string; need: Permission | Permission[] }[] = [
+export function navFor(role: Role): { to: string; key: string; child?: boolean }[] {
+  const items: { to: string; key: string; need: Permission | Permission[]; child?: boolean }[] = [
     { to: "/", key: "home", need: role === "SiteSupervisor" ? "chambers" : "dashboard" },
     { to: "/chambers", key: "chambers", need: "chambers" },
     { to: "/attendance", key: "labor", need: "attendance" },
     { to: "/wood", key: "wood", need: "wood" },
     { to: "/inventory", key: "charcoalBags", need: ["chambers", "wood", "sales"] },
+    { to: "/dust", key: "dust", need: ["chambers", "wood", "sales"], child: true },
     { to: "/sales", key: "sales", need: "sales" },
     { to: "/customers", key: "customers", need: "sales" },
     { to: "/export", key: "export", need: "export" },
@@ -122,5 +124,5 @@ export function navFor(role: Role): { to: string; key: string }[] {
       const need = Array.isArray(i.need) ? i.need : [i.need];
       return need.some((p) => can(role, p));
     })
-    .map(({ to, key }) => ({ to, key }));
+    .map(({ to, key, child }) => ({ to, key, child }));
 }

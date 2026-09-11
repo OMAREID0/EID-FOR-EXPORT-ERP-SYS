@@ -89,6 +89,9 @@ const NONCE_TABLE = {
   payroll_payouts: "payroll_payouts",
   sale_payments: "sale_payments",
   sift_documents: "sift_documents",
+  export_shipments: "export_shipments",
+  export_container_costs: "export_container_costs",
+  export_payments: "export_payments",
 } as const;
 
 export async function findNonceId(

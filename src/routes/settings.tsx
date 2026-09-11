@@ -1,7 +1,7 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, Field, Input, PageHead, PageStack, backupFileName, confirmAction, downloadText } from "@/components/ui";
-import { backupJson, getInvariants, resetDemoBooks, restoreJson, saveSettings } from "@/lib/plant/api";
+import { backupJson, getInvariants, resetDemoBooks, restoreJson, saveSettings, zeroAllBooks } from "@/lib/plant/api";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -60,6 +60,7 @@ function Inner() {
                   defaultBagTareKg: String(fd.get("tare")),
                   yieldWarnMin: String(fd.get("ymin")),
                   yieldWarnMax: String(fd.get("ymax")),
+                  siftPercent: String(fd.get("siftPercent") ?? "15.00"),
                 },
               });
               toast.success(tr("success"));
@@ -78,6 +79,10 @@ function Inner() {
           <Field label={tr("taxId")}><Input name="taxId" defaultValue={c?.tax_id} /></Field>
           <Field label={tr("phones")}><Input name="phones" defaultValue={c?.phones} /></Field>
           <Field label={tr("tare")}><Input name="tare" defaultValue={c?.default_bag_tare_kg} /></Field>
+          <Field label={tr("siftRate")}>
+            <Input name="siftPercent" defaultValue={c?.sift_percent ?? c?.sift_per_10 ?? "15.00"} inputMode="decimal" />
+          </Field>
+          <p className="span-all text-sm text-ink-soft">{tr("siftRateHint")}</p>
           <input type="hidden" name="ymin" defaultValue={c?.yield_warn_min ?? "20"} />
           <input type="hidden" name="ymax" defaultValue={c?.yield_warn_max ?? "40"} />
         </form>
@@ -116,9 +121,30 @@ function Inner() {
               }
             }}
           />
+          <Button
+            variant="danger"
+            disabled={busy}
+            onClick={async () => {
+              if (!confirmAction(tr("confirmZeroBooks"))) return;
+              setBusy(true);
+              try {
+                await zeroAllBooks();
+                toast.success(tr("success"));
+                await reload();
+                void getInvariants().then(setChecks).catch(() => undefined);
+              } catch (err) {
+                toast.error(err instanceof Error ? err.message : "Error");
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {tr("zeroBooks")}
+          </Button>
           {demo ? (
             <Button
-              variant="danger"
+              variant="ghost"
+              disabled={busy}
               onClick={async () => {
                 if (!confirmAction(tr("demoReset"))) return;
                 try {

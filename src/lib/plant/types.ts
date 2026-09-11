@@ -55,6 +55,28 @@ export type AdjustReason = (typeof ADJUST_REASONS)[number];
 export const SHIP_KINDS = ["Inland", "Customs", "Ocean", "Certificates"] as const;
 export type ShipKind = (typeof SHIP_KINDS)[number];
 
+export const CONTAINER_STATUSES = ["Preparing", "Shipped", "Void"] as const;
+export type ContainerStatus = (typeof CONTAINER_STATUSES)[number];
+
+export const CONTAINER_FILE_TYPES = [
+  "CommercialInvoice",
+  "PackingList",
+  "ShippingRequest",
+  "BillOfLading",
+  "Other",
+] as const;
+export type ContainerFileType = (typeof CONTAINER_FILE_TYPES)[number];
+
+export const CONTAINER_COST_KINDS = [
+  "Labor",
+  "THC",
+  "Permit",
+  "LocalShipping",
+  "Broker",
+  "Other",
+] as const;
+export type ContainerCostKind = (typeof CONTAINER_COST_KINDS)[number];
+
 export const ACCOUNTS = {
   CashVault: "1100",
   Bank: "1110",

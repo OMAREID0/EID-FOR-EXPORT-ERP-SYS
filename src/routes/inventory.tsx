@@ -1,7 +1,7 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, CardGrid, Field, Input, Modal, Money, PageHead, PageStack, Price, Select, WeightInput, WeightPair, nonce, todayISO } from "@/components/ui";
-import { getBagStock, listInventory, saveBagType, saveCharcoalPurchase, saveSift } from "@/lib/plant/api";
+import { listInventory, saveBagType, saveCharcoalPurchase } from "@/lib/plant/api";
 import { locName } from "@/lib/plant/i18n";
 import { kgInputToKg } from "@/lib/plant/units";
 import { cn } from "@/lib/utils";
@@ -20,7 +20,7 @@ type BagTypeRow = {
   code?: string | null;
 };
 
-type LotFilter = { fines: boolean; kg: string } | null;
+type LotFilter = { kg: string } | null;
 
 function Page() {
   return (
@@ -36,7 +36,6 @@ function Inv() {
   const [editing, setEditing] = useState<BagTypeRow | "new" | null>(null);
   const [buying, setBuying] = useState(false);
   const [more, setMore] = useState(false);
-  const [sifting, setSifting] = useState(false);
   const [filter, setFilter] = useState<LotFilter>(null);
   async function load() {
     setData(await listInventory());
@@ -45,42 +44,28 @@ function Inv() {
     void load().catch((e) => toast.error(String(e.message ?? e)));
   }, []);
 
-  const bagTypes = (data?.bagTypes ?? boot?.bagTypes ?? []) as BagTypeRow[];
-  const lots = data?.charcoal ?? [];
+  const bagTypes = ((data?.bagTypes ?? boot?.bagTypes ?? []) as BagTypeRow[]).filter((b) => b.code !== "small_dust");
+  const lots = (data?.charcoal ?? []).filter((l) => String(l.grade_code) !== "fines");
   const typeStock = useMemo(() => {
     return bagTypes.map((b) => {
       const w = Number(b.weight_kg);
-      const isDust = b.code === "small_dust";
-      const matching = lots.filter((l) => {
-        const fines = String(l.grade_code) === "fines";
-        if (isDust) return fines;
-        return Number(l.bag_weight_kg) === w && !fines;
-      });
+      const matching = lots.filter((l) => Number(l.bag_weight_kg) === w);
       const bags = matching.reduce((s, l) => s + Number(l.bags_remaining ?? 0), 0);
       const kg = matching.reduce((s, l) => s + Number(l.bags_remaining ?? 0) * Number(l.bag_weight_kg), 0);
-      return { type: b, bags, kg, isDust };
+      return { type: b, bags, kg };
     });
   }, [bagTypes, lots]);
   const shownLots = filter == null
     ? lots
-    : lots.filter((l) => {
-        const fines = String(l.grade_code) === "fines";
-        if (filter.fines) return fines;
-        return Number(l.bag_weight_kg) === Number(filter.kg) && !fines;
-      });
-  const canSift = allow("chambers") || allow("wood") || allow("sales");
+    : lots.filter((l) => Number(l.bag_weight_kg) === Number(filter.kg));
+  const siftRate = String((boot?.company as { sift_percent?: string } | null)?.sift_percent ?? "15.00");
 
   return (
     <PageStack>
       <PageHead
         title={tr("charcoalBags")}
-        sub={tr("bagCatalog")}
+        sub={tr("dustAutoHint").replace("{rate}", siftRate)}
       >
-        {canSift ? (
-          <Button variant={allow("sales") ? "ghost" : undefined} onClick={() => setSifting(true)}>
-            {tr("sift")}
-          </Button>
-        ) : null}
         {allow("sales") ? <Button onClick={() => setEditing("new")}>{tr("addBagType")}</Button> : null}
         {allow("sales") || allow("wood") ? (
           <div className="relative">
@@ -104,18 +89,13 @@ function Inv() {
       </PageHead>
 
       <CardGrid min="sm">
-        {typeStock.map(({ type: b, bags, kg, isDust }) => {
-          const selected =
-            filter != null &&
-            filter.fines === isDust &&
-            (isDust || Number(filter.kg) === Number(b.weight_kg));
+        {typeStock.map(({ type: b, bags, kg }) => {
+          const selected = filter != null && Number(filter.kg) === Number(b.weight_kg);
           return (
             <button
               key={b.id}
               type="button"
-              onClick={() =>
-                setFilter(selected ? null : { fines: isDust, kg: String(b.weight_kg) })
-              }
+              onClick={() => setFilter(selected ? null : { kg: String(b.weight_kg) })}
               className="block w-full text-start"
             >
               <Card className={cn("h-full transition-colors hover:border-accent/40", selected && "border-accent")}>
@@ -260,20 +240,6 @@ function Inv() {
           }}
         />
       </Modal>
-      <Modal
-        open={sifting}
-        onOpenChange={(o) => !o && setSifting(false)}
-        title={tr("sift")}
-      >
-        <SiftForm
-          lots={lots}
-          onDone={async () => {
-            setSifting(false);
-            await reload();
-            await load();
-          }}
-        />
-      </Modal>
     </PageStack>
   );
 }
@@ -333,8 +299,8 @@ function trimKgInput(raw: string): string {
 
 function BuyBagsForm({ onDone }: { onDone: () => void }) {
   const { tr, boot, lang } = usePlant();
-  const bagTypes = (boot?.bagTypes ?? []) as BagTypeRow[];
-  const grades = boot?.grades ?? [];
+  const bagTypes = ((boot?.bagTypes ?? []) as BagTypeRow[]).filter((b) => b.code !== "small_dust");
+  const grades = (boot?.grades ?? []).filter((g) => g.code !== "fines");
   const suppliers = boot?.suppliers ?? [];
   const [docDate, setDocDate] = useState(todayISO());
   const [bagTypeId, setBagTypeId] = useState(bagTypes[0] ? String(bagTypes[0].id) : "");
@@ -422,118 +388,3 @@ function BuyBagsForm({ onDone }: { onDone: () => void }) {
     </form>
   );
 }
-
-function typicalFines(bagsIn: number) {
-  if (!Number.isFinite(bagsIn) || bagsIn < 1) return 0;
-  return Math.round(bagsIn * 0.18);
-}
-
-function SiftForm({
-  onDone,
-  lots,
-}: {
-  onDone: () => void;
-  lots: { grade_code?: string; bag_weight_kg: string; bags_remaining: number }[];
-}) {
-  const { tr, boot, lang } = usePlant();
-  const bagTypes = (boot?.bagTypes ?? []) as BagTypeRow[];
-  const grades = (boot?.grades ?? []).filter((g) => g.code !== "fines");
-  const sourceTypes = bagTypes.filter((b) => b.code !== "small_dust");
-  const stocked = lots.filter((l) => Number(l.bags_remaining) > 0 && String(l.grade_code) !== "fines");
-  const firstLot = stocked[0];
-  const defaultType =
-    sourceTypes.find((b) => firstLot && Number(b.weight_kg) === Number(firstLot.bag_weight_kg)) ?? sourceTypes[0];
-  const defaultGrade =
-    grades.find((g) => firstLot && g.code === firstLot.grade_code) ?? grades[0];
-  const [docDate, setDocDate] = useState(todayISO());
-  const [bagTypeId, setBagTypeId] = useState(defaultType ? String(defaultType.id) : "");
-  const [gradeId, setGradeId] = useState(defaultGrade ? String(defaultGrade.id) : "");
-  const [bagsIn, setBagsIn] = useState("10");
-  const preview = typicalFines(Number(bagsIn));
-  const [fines, setFines] = useState(String(preview));
-  const [good, setGood] = useState(String(Math.max(0, Number(bagsIn) - preview)));
-  const [stock, setStock] = useState<number | null>(null);
-  const selectedBag = sourceTypes.find((b) => String(b.id) === bagTypeId);
-  const weight = selectedBag?.weight_kg ?? "20";
-
-  useEffect(() => {
-    const n = Number(bagsIn);
-    const f = typicalFines(n);
-    setFines(String(f));
-    setGood(String(Math.max(0, (Number.isFinite(n) ? n : 0) - f)));
-  }, [bagsIn]);
-
-  useEffect(() => {
-    if (!gradeId) return;
-    void getBagStock({ data: { gradeId: Number(gradeId), bagWeightKg: weight } })
-      .then((r) => setStock(r.bags))
-      .catch(() => setStock(null));
-  }, [gradeId, weight]);
-
-  return (
-    <form
-      className="form-grid"
-      onSubmit={async (e) => {
-        e.preventDefault();
-        const inn = Number(bagsIn);
-        const g = Number(good);
-        const f = Number(fines);
-        if (stock != null && inn > stock) {
-          toast.error(tr("insufficientWood").replace("wood", "bags"));
-          return;
-        }
-        try {
-          await saveSift({
-            data: {
-              docDate,
-              sourceGradeId: Number(gradeId),
-              sourceBagWeightKg: kgInputToKg(String(Number(weight))),
-              bagsIn: inn,
-              bagsGood: g,
-              bagsFines: f,
-              notes: "",
-              clientNonce: nonce(),
-            },
-          });
-          toast.success(tr("success"));
-          onDone();
-        } catch (err) {
-          toast.error(err instanceof Error ? err.message : "Error");
-        }
-      }}
-    >
-      <p className="span-all text-sm text-ink-soft">{tr("siftHint")}</p>
-      <Field label={tr("docDate")}>
-        <Input type="date" value={docDate} onChange={(e) => setDocDate(e.target.value)} />
-      </Field>
-      <Field label={tr("bagType")}>
-        <Select value={bagTypeId} onChange={(e) => setBagTypeId(e.target.value)}>
-          {sourceTypes.map((b) => (
-            <option key={b.id} value={b.id}>{locName(lang, b)}</option>
-          ))}
-        </Select>
-      </Field>
-      <Field label={tr("grade")}>
-        <Select value={gradeId} onChange={(e) => setGradeId(e.target.value)}>
-          {grades.map((g) => (
-            <option key={g.id} value={g.id}>{locName(lang, g)}</option>
-          ))}
-        </Select>
-      </Field>
-      <Field label={tr("bagsIn")}>
-        <Input value={bagsIn} onChange={(e) => setBagsIn(e.target.value)} inputMode="numeric" />
-      </Field>
-      <p className="text-sm text-ink-soft">
-        {tr("bagsAvailable")}: {stock == null ? "…" : stock}
-      </p>
-      <Field label={tr("bagsFines")}>
-        <Input value={fines} onChange={(e) => setFines(e.target.value)} inputMode="numeric" />
-      </Field>
-      <Field label={tr("bagsGood")}>
-        <Input value={good} onChange={(e) => setGood(e.target.value)} inputMode="numeric" />
-      </Field>
-      <div className="form-actions"><Button type="submit">{tr("confirm")}</Button></div>
-    </form>
-  );
-}
-

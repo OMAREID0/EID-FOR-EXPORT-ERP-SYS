@@ -14,3 +14,5 @@ screenshots/*.png
 screenshots/*.json
 !screenshots/.gitkeep
 Data/
+.node_modules.lock
+.project_id

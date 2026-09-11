@@ -151,9 +151,10 @@ export function bagsTimesPrice(bags: number, priceCents: Cents): Cents {
   return BigInt(bags) * priceCents;
 }
 
-/** TotalOutputTons = bags * bag_weight_kg / 1000  (4 d.p.) */
+/** TotalOutputTons = bags * bag_weight_kg / 1000  (4 d.p.). Bags may be fractional (3 d.p.). */
 export function bagsToTons(bags: number, bagKg: Kg3): Tons4 {
-  return (BigInt(bags) * bagKg) / 100n;
+  const bags3 = parseScaled(String(bags), 3);
+  return (bags3 * bagKg) / 100000n;
 }
 
 /** YieldPercent = Round(outputTons / woodTons * 100, 4) */
@@ -162,17 +163,14 @@ export function yieldPercent(outputTons: Tons4, woodTons: Tons4): Pct4 {
   return divAway(outputTons * 1_000_000n, woodTons);
 }
 
-/** cost_per_bag (6 d.p.) = total / bags, midpoint-away at 6 d.p. */
+/** cost_per_bag (6 d.p.) = total / bags, midpoint-away at 6 d.p. Bags may be fractional. */
 export function costPerBag6(totalCents: Cents, bags: number): Rate6 {
-  if (bags < 1) throw new Error("bags must be >= 1");
-  // totalCents has scale 2; we want scale 6 → multiply by 10^4 then divide bags, then round?
-  // 2,300,000 * 10,000 = 23,000,000,000  (now 6 d.p. units of the TOTAL)
-  // divide by 150 with midpoint-away at integer (already 6 d.p.)
-  const scaled = totalCents * pow10(4);
-  return divAway(scaled, BigInt(bags));
+  const bags3 = parseScaled(String(bags), 3);
+  if (bags3 <= 0n) throw new Error("bags must be > 0");
+  return divAway(totalCents * pow10(7), bags3);
 }
 
-function divAway(n: bigint, d: bigint): bigint {
+export function divAway(n: bigint, d: bigint): bigint {
   if (d === 0n) throw new Error("division by zero");
   const sign = n < 0n !== d < 0n ? -1n : 1n;
   const na = n < 0n ? -n : n;
@@ -183,9 +181,10 @@ function divAway(n: bigint, d: bigint): bigint {
   return sign * (q + extra);
 }
 
-/** Round(bags * cost_per_bag, 2) */
+/** Round(bags * cost_per_bag, 2). Bags may be fractional (3 d.p.). */
 export function bagsTimesCostPerBag(bags: number, rate6: Rate6): Cents {
-  return roundAway(BigInt(bags) * rate6, 6, 2);
+  const bags3 = parseScaled(String(bags), 3);
+  return roundAway(bags3 * rate6, 9, 2);
 }
 
 export type CharcoalTake = { lotId: number; bags: number; cogsCents: Cents };
@@ -200,9 +199,12 @@ export function charcoalCogsLines(
   takes: { lotId: number; bags: number; costPerBag6: Rate6 }[],
 ): CharcoalTake[] {
   if (takes.length === 0) return [];
-  let productSum6 = 0n;
-  for (const t of takes) productSum6 += BigInt(t.bags) * t.costPerBag6;
-  const target = roundAway(productSum6, 6, 2);
+  let productSum9 = 0n;
+  const bags3s = takes.map((t) => parseScaled(String(t.bags), 3));
+  for (let i = 0; i < takes.length; i += 1) {
+    productSum9 += bags3s[i]! * takes[i]!.costPerBag6;
+  }
+  const target = roundAway(productSum9, 9, 2);
   const lines: CharcoalTake[] = [];
   let running = 0n;
   for (let i = 0; i < takes.length; i += 1) {
@@ -236,6 +238,147 @@ export function parseIntBags(input: string | number): number {
   return n;
 }
 
+/**
+ * Dust is CUT FROM yard bags (mass conserved). `percent` is 15.00 for 15%.
+ * dustBags3 = round_half_away(bags × percent / 100) at 3 d.p.
+ */
+export function dustBagsCut3(bagsIn: number, percent: string | number): bigint {
+  if (!(bagsIn > 0) || !Number.isFinite(bagsIn)) return 0n;
+  const bags3 = parseScaled(String(bagsIn), 3);
+  const p = parseScaled(String(percent), 2);
+  if (p <= 0n) return 0n;
+  if (p >= 10000n) throw new Error("dust percent must be under 100");
+  return roundAway(bags3 * p, 7, 3);
+}
+
+/** Whole bags: round_half_away(bags × percent / 100) to 0 d.p. */
+export function dustBagsCut(bagsIn: number, percent: string | number): number {
+  const d3 = dustBagsCut3(bagsIn, percent);
+  return Number(roundAway(d3, 3, 0));
+}
+
+/** @deprecated name — same as dustBagsCut (percent, not per-10). */
+export function dustBagsFor(bagsIn: number, percent: string | number): number {
+  return dustBagsCut(bagsIn, percent);
+}
+
+export type DustCut = {
+  yardBags: number;
+  goodBags: number;
+  dustBags: number;
+  yardKg: Kg3;
+  goodKg: Kg3;
+  dustKg: Kg3;
+  yardKgText: string;
+  goodKgText: string;
+  dustKgText: string;
+  percent: string;
+};
+
+/** Sale rule: user types bags taken from yard. Invoice bags = good. Mass: good_kg + dust_kg = yard_kg. */
+export function cutDustFromYard(args: {
+  yardBags: number;
+  bagKg: Kg3;
+  percent: string | number;
+}): DustCut {
+  const yardBags = args.yardBags;
+  if (!(yardBags > 0)) throw new Error("yard bags must be > 0");
+  const p = parseScaled(String(args.percent), 2);
+  const percent = formatScaled(p, 2);
+  const dustBags = dustBagsCut(yardBags, percent);
+  const yardBags3 = parseScaled(String(yardBags), 3);
+  const dustBags3 = parseScaled(String(dustBags), 3);
+  const goodBags3 = yardBags3 - dustBags3;
+  const goodBags = Number(formatScaled(goodBags3, 3));
+  const yardKg3 = (yardBags3 * args.bagKg) / 1000n;
+  const dustKg3 = (dustBags3 * args.bagKg) / 1000n;
+  const goodKg3 = yardKg3 - dustKg3;
+  return {
+    yardBags,
+    goodBags,
+    dustBags,
+    yardKg: yardKg3,
+    goodKg: goodKg3,
+    dustKg: dustKg3,
+    yardKgText: formatKg(yardKg3),
+    goodKgText: formatKg(goodKg3),
+    dustKgText: formatKg(dustKg3),
+    percent,
+  };
+}
+
+/**
+ * Split FIFO consumed value across yard bags pulled.
+ * Dust is a cut of those bags, not extra bags. Remainder piastres on dust.
+ * goodCogs + dustValue = consumed.
+ */
+export function splitCutDust(
+  consumed: Cents,
+  yardBags: number,
+  dustBags: number,
+): { costEach: Rate6; goodCogs: Cents; dustValue: Cents; goodBags: number } {
+  if (!(yardBags > 0)) throw new Error("yard bags must be > 0");
+  const yard3 = parseScaled(String(yardBags), 3);
+  const dust3 = parseScaled(String(dustBags), 3);
+  if (dust3 <= 0n) {
+    return {
+      costEach: costPerBag6(consumed, yardBags),
+      goodCogs: consumed,
+      dustValue: 0n,
+      goodBags: yardBags,
+    };
+  }
+  if (dust3 >= yard3) {
+    return {
+      costEach: costPerBag6(consumed, yardBags),
+      goodCogs: 0n,
+      dustValue: consumed,
+      goodBags: 0,
+    };
+  }
+  const goodBags = Number(formatScaled(yard3 - dust3, 3));
+  const costEach = costPerBag6(consumed, yardBags);
+  const goodCogs = bagsTimesCostPerBag(goodBags, costEach);
+  return { costEach, goodCogs, dustValue: consumed - goodCogs, goodBags };
+}
+
+/** Alias: yardCogs is the GOOD (invoiced/packed) portion. */
+export function splitYardAndDust(
+  consumed: Cents,
+  yardBags: number,
+  dustBags: number,
+): { costEach: Rate6; yardCogs: Cents; dustValue: Cents } {
+  const s = splitCutDust(consumed, yardBags, dustBags);
+  return { costEach: s.costEach, yardCogs: s.goodCogs, dustValue: s.dustValue };
+}
+
+/**
+ * Export rule: pack lines are GOOD kg in the container.
+ * Yard pull = good / (1 − p). Millibags rounded so kg = bags × weight, good+dust=yard.
+ */
+export function yardPullFromGoodKg(
+  goodKg: Kg3,
+  sourceKg: Kg3,
+  percent: string | number,
+): { yardKg: Kg3; dustKg: Kg3; yardBags3: bigint } {
+  if (sourceKg <= 0n) throw new Error("source bag weight must be greater than zero");
+  if (goodKg <= 0n) throw new Error("good kilograms must be greater than zero");
+  const p = parseScaled(String(percent), 2);
+  if (p <= 0n) {
+    return { yardKg: goodKg, dustKg: 0n, yardBags3: (goodKg * 1000n) / sourceKg };
+  }
+  if (p >= 10000n) throw new Error("dust percent must be under 100");
+  const denom = 10000n - p;
+  const yardBags3 = divAway(goodKg * 10000n * 1000n, denom * sourceKg);
+  let yardKg = (yardBags3 * sourceKg) / 1000n;
+  if (yardKg < goodKg) {
+    const bumped = yardBags3 + 1n;
+    yardKg = (bumped * sourceKg) / 1000n;
+    return { yardKg, dustKg: yardKg - goodKg, yardBags3: bumped };
+  }
+  return { yardKg, dustKg: yardKg - goodKg, yardBags3 };
+}
+
 export const DEMO = {
   vaultOpening: parseCents("100000.00"),
   deliveryTons: parseTons("10.0000"),
@@ -256,19 +399,28 @@ export const DEMO = {
   totalBatchCost: parseCents("23000.00"),
   costPerBag: parseRate6("153.333333"),
   saleBags: 100,
+  invoiceBags: 85,
   unitPrice: parseCents("250.00"),
-  revenue: parseCents("25000.00"),
-  saleWeight: parseTons("2.0000"),
+  revenue: parseCents("21250.00"),
+  saleWeight: parseTons("1.7000"),
   amountPaid: parseCents("15000.00"),
-  ar: parseCents("10000.00"),
+  ar: parseCents("6250.00"),
+  /** FIFO consumed value of the 100 yard bags (before auto-sift split). */
   saleCogs: parseCents("15333.33"),
   remainingBags: 50,
   remainingLotValue: parseCents("7666.67"),
   vaultAfterSale: parseCents("104000.00"),
-  gross: parseCents("9666.67"),
-  viewBRevenue: parseCents("25000.00"),
-  viewBCogs: parseCents("15333.33"),
-  viewBNet: parseCents("9666.67"),
+  siftPercent: "15.00",
+  dustBags: 15,
+  costEachSifted: parseRate6("153.333300"),
+  saleCogsSifted: parseCents("13033.33"),
+  dustValue: parseCents("2300.00"),
+  charcoalAfterSaleSift: parseCents("9966.67"),
+  remainingBagsTotal: 65,
+  gross: parseCents("8216.67"),
+  viewBRevenue: parseCents("21250.00"),
+  viewBCogs: parseCents("13033.33"),
+  viewBNet: parseCents("8216.67"),
   cashIn: parseCents("15000.00"),
   cashOut: parseCents("11000.00"),
   cashNet: parseCents("4000.00"),

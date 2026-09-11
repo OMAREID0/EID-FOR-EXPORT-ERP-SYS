@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { Link, useRouterState } from "@tanstack/react-router";
 import {
   Boxes,
+  CloudFog,
   Coins,
   Factory,
   FileSpreadsheet,
@@ -32,6 +33,7 @@ const ICONS: Record<string, typeof Home> = {
   wood: Logs,
   inventory: Boxes,
   charcoalBags: Boxes,
+  dust: CloudFog,
   sales: Coins,
   customers: Users,
   export: Ship,
@@ -98,6 +100,7 @@ function LoadedShell({ children }: { children: ReactNode }) {
                 to={it.to}
                 className={cn(
                   "flex min-h-11 items-center gap-2 rounded-[var(--radius-sm)] px-3 text-sm",
+                  it.child && "ms-4",
                   active ? "bg-rail-raised text-rail-fg" : "text-rail-muted hover:bg-rail-raised hover:text-rail-fg",
                 )}
               >
@@ -176,7 +179,10 @@ function LoadedShell({ children }: { children: ReactNode }) {
                   key={it.to}
                   to={it.to}
                   onClick={() => setMore(false)}
-                  className="flex min-h-11 items-center rounded-[var(--radius-md)] border border-line px-3 text-sm"
+                  className={cn(
+                    "flex min-h-11 items-center rounded-[var(--radius-md)] border border-line px-3 text-sm",
+                    it.child && "ms-3",
+                  )}
                 >
                   {tr(it.key as DictKey)}
                 </Link>

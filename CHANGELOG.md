@@ -1,5 +1,102 @@
 # Changelog
 
+## 2026-09-11 — v10 dust cut from bags, container files, unship/delete
+
+Dust is a **cut of the bags leaving the yard**, not extra bags on top. Mass is conserved: good kg + dust kg = yard kg.
+
+### Dust percent
+- Settings **Dust percent of bags** default **15**. `15` means 15%. Range 0–20 typical; 0 books no dust.
+- Sale: user types **bags taken from the yard**. Invoice quantity = good bags. 1000 × 10 kg at 15% → invoice 850, dust 1,500 kg, yard −10,000 kg.
+- Export pack lines are **good** kg in the container. Yard pull = good / (1 − p), millibags so kg = bags × weight. 4 × 5 kg from 20 kg source at 15% → yard **1.176 bags / 23.520 kg**, dust **3.520 kg**.
+- Cost: FIFO consumes yard bags. Sale/export COGS = cost of good bags; remainder on the dust lot. `goodCogs + dustValue = consumed`.
+- Dust lots keep the **source bag weight**. Dust page shows **kg** first (bag count secondary). Selling dust does not create more dust.
+- March demo sale of 100 × 20 kg at 15%: invoice **85 × 250 = 21,250.00**, paid 15,000.00, remaining **6,250.00**. Sale COGS **13,033.33**, dust **2,300.00**, charcoal book **9,966.67**, bags 50 yard + 15 dust. View B net **8,216.67**.
+- Live persist that already ran the old March demo migrates `sift_per_10` 1.80 → **18%**. Fresh books stay 15.
+
+### Container document
+- Preparing: lines, costs, files. Inventory untouched until Ship.
+- Shipped: Admin may edit header (container no, booking, ports, BL, customer, notes). Pack lines stay frozen.
+- Unship (Admin, no payments): reverse FIFO + unused dust + product journals, status back to Preparing. Port costs stay unless also reversed.
+- Delete: Preparing hard-deletes. Shipped → Void (idempotent). Packed charcoal returns. Dust from that ship is removed if unused. Blocked if the export invoice has payments unless Admin confirms write-off. Optional “also reverse port costs.”
+- Files tray: Commercial invoice, Packing list, Shipping request, Bill of lading, Other. PDF/JPG/PNG/WebP, max 15 MB, no `.exe`. Stored under `Data/container-files/{id}/` (not in JSON backup). Deleted with the container.
+
+### Tests
+- `pack-math.test.ts`: 1000×10 → 850 / 1,500 kg; 100×20 → 85 / 300 kg; 4×5 pull 23.520 kg; 10×5 still legal; rate 0; delete shipped returns stock; Preparing delete is a no-op on inventory; files upload/list/delete/void.
+- T1–T17 green at the new 15% pins. P0 pack-by-kg even-divide throw stays gone.
+
+### Leftover
+- Desktop / Electron bind not started. Do not reseed March after Zero all books.
+
+---
+
+## 2026-09-11 — v9 pack by kilograms (P0)
+
+Export pack fills small SKUs **from yard bags by weight**. 10 × 5 kg = 50 kg = 2.5 × 20 kg bags. That is legal. The even-divide throw is gone.
+
+### Store rule
+- `charcoal_lots.bags_original` / `bags_remaining` are `numeric(18,3)`.
+- kg on hand = bags × bag weight.
+- FIFO consumes millibags derived from net kg: `yardBags3 = (netKg × 1000) / sourceKg`.
+- 10 × 20 kg yard, pack 10 × 5 kg → remaining **7.5 bags / 150 kg**.
+
+### Module
+- `src/lib/plant/pack-math.ts` — `planPack()` is the only net-kg / yard-bags / dust calculator. Preview and `shipContainer` both call it.
+- Error codes: `INSUFFICIENT_BAGS`, `INVALID_QTY`, `INVALID_SOURCE_KG`, `NO_LOADS`. Never `PACK_DIVIDE`.
+- Export UI hint uses `planPack` (no second even-divide memo). Ship is disabled only when yard is short.
+
+### Migration
+- `0009_pack_kg.sql` — fractional bags on lots, shipment loads, consumed lines, and auto-sift yard bags.
+
+### Tests
+- `pack-math.test.ts`: 10×5 → 2.5 does not throw; 4×5 → 1; 400×5 → 100 / dust 18; 400×5+50×20 = 3000 kg; 10×3 → 1.5; empty / qty 0 / source 0; sift 10@1.8=2, 100@1.8=18, rate 0=0.
+- Posting: 10×5 from 10×20 → 7.5 bags / 150 kg; 4×5 from 1×20 → yard 0; 10×5 from 1×20 → `INSUFFICIENT_BAGS`; mixed 2×5+1×10 consume 1 bag; journals balance; dust sale does not sift again.
+- T1–T17 still green. View B net after auto-sift remains **12,005.65** (sale COGS 12,994.35).
+
+### Also this pass
+- Chambers: Line 1 and Line 2 same paper; title **Chamber n** full and centered; one centered Start / Open; no maintenance button.
+- Bags-on-hand queries no longer `::int` (would have truncated 7.5 → 7).
+- `posting-ops.ts` restored (labor / payroll / expenses / legacy shipment) and re-wired through `planPack`.
+
+### Leftover risks
+- Desktop / Electron bind and tray (P7) not started. Persistence path and signup lock already exist.
+- Live persist books that predate `0009` need a restart so the glob applies the alter.
+- Fractional bags show as 7.5; labor recount (`postAdjustment`) is still whole bags.
+- Do not reseed March after Zero all books.
+
+---
+
+## 2026-09-11 — v8 export customer, chamber color, zero books
+
+- Export container form lists every customer and has **New customer** (name, phone, type default Export) so a container can be saved without leaving the page. Confirm stays disabled until a real customer is selected.
+- Chambers Line 2 uses the same paper as Line 1 (moss tint removed). Two groups of four kilns stay.
+- Settings **Zero all books** (Admin) deletes movements and on-hand, keeps catalogs, staff, workers, suppliers, customers, company name. `demo_seeded` stays true so March numbers do not reload. Load-demo remains only when `PLANT_DEMO=1`.
+
+---
+
+## 2026-09-11 — v7 automatic dust-on-sale and export containers
+
+### Automatic sift
+- Manual Sift document is gone. Every local sale or export pack that takes yard bags also books dust.
+- `dust_Q = round_half_away(Q × sift_per_10 / 10)` (default 1.80; Settings, Admin; 0 allowed).
+- `cost_each = consumed_value / (Q + dust_Q)` at 6 d.p. Remainder piastres on the Dust lot so FIFO consumed value = sale/export COGS + dust value.
+- Dust is grade `fines` / Small / dust (10 kg). Selling dust does not generate more dust.
+- New **Dust** page under Charcoal bags: on-hand bags/kg, selling price, dust sales only. Supervisor sees counts, not cost.
+- Charcoal bags footnote: “Dust is booked automatically at {rate} per 10 bags sold or packed.”
+- Demo sale of 100 × 20 kg: dust +18, sale COGS 12,994.35, dust value 2,338.98, charcoal book 10,005.65, bags 50 yard + 18 dust. View B net 12,005.65. Wood + batch still equal the lot before the sale.
+
+### Export containers
+- Container is the document: Preparing | Shipped. Pack lines in 3/5/10/20 kg (or custom) filled from yard bags by weight.
+- Example: 400 × 5 kg + 50 × 20 kg = 3,000 kg → 150 × 20 kg yard + auto-sift dust.
+- Costs (Labor, THC, Permit, Local shipping, Broker, Other) post to WIP; on ship they move to COGS with product FIFO in the ship month.
+- Revenue posts when the export invoice is issued. Payments follow v6 remaining / OVERPAY.
+- Print packing list + commercial invoice (Total due / Amount paid / Balance due). Never “Revenue” on the PDF. Margin Admin-only on screen.
+- Supervisor packs counts and labor notes only.
+
+### Migration
+- `0008_auto_sift_export.sql` — `sift_per_10`, pack sizes, container status/seal/ship date, pack lines, container costs, export payments, auto_sift_events.
+
+---
+
 ## 2026-09-11 — v6 sale installments and charcoal sifting
 
 ### Sale payments

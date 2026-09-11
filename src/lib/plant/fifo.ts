@@ -3,6 +3,7 @@ import {
   type Rate6,
   type Tons4,
   charcoalCogsLines,
+  parseScaled,
   woodLayerCost,
 } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
@@ -62,24 +63,27 @@ export function consumeWoodFifo(lots: WoodLotSnap[], need: Tons4) {
 }
 
 export function consumeCharcoalFifo(lots: CharcoalLotSnap[], needBags: number) {
-  if (needBags < 1) {
-    throw new PlantError("INVALID_QTY", "Bags must be at least 1.");
+  const need3 = parseScaled(String(needBags), 3);
+  if (need3 <= 0n) {
+    throw new PlantError("INVALID_QTY", "Bags must be greater than zero.");
   }
   const remaining = [...lots].sort((a, b) => {
     if (a.closedDocDate !== b.closedDocDate) return a.closedDocDate < b.closedDocDate ? -1 : 1;
     return a.id - b.id;
   });
-  let needLeft = needBags;
+  let needLeft = need3;
   const raw: { lotId: number; bags: number; costPerBag6: Rate6 }[] = [];
   for (const lot of remaining) {
-    if (needLeft === 0) break;
-    if (lot.bagsRemaining <= 0) continue;
-    const take = Math.min(lot.bagsRemaining, needLeft);
-    raw.push({ lotId: lot.id, bags: take, costPerBag6: lot.costPerBag6 });
-    lot.bagsRemaining -= take;
-    needLeft -= take;
+    if (needLeft === 0n) break;
+    const avail3 = parseScaled(String(lot.bagsRemaining), 3);
+    if (avail3 <= 0n) continue;
+    const take3 = avail3 < needLeft ? avail3 : needLeft;
+    const bagsNum = Number(formatBags(take3));
+    raw.push({ lotId: lot.id, bags: bagsNum, costPerBag6: lot.costPerBag6 });
+    lot.bagsRemaining = Number(formatBags(avail3 - take3));
+    needLeft -= take3;
   }
-  if (needLeft > 0) {
+  if (needLeft > 0n) {
     throw new PlantError(
       "INSUFFICIENT_BAGS",
       "Insufficient charcoal bags for that grade and bag weight.",
@@ -88,4 +92,14 @@ export function consumeCharcoalFifo(lots: CharcoalLotSnap[], needBags: number) {
   const lines = charcoalCogsLines(raw);
   const totalCogs = lines.reduce((s, l) => s + l.cogsCents, 0n);
   return { lines, totalCogs };
+}
+
+function formatBags(bags3: bigint): string {
+  const sign = bags3 < 0n ? "-" : "";
+  const abs = bags3 < 0n ? -bags3 : bags3;
+  const whole = abs / 1000n;
+  const frac = abs % 1000n;
+  if (frac === 0n) return `${sign}${whole}`;
+  const f = frac.toString().padStart(3, "0").replace(/0+$/, "");
+  return `${sign}${whole}.${f}`;
 }

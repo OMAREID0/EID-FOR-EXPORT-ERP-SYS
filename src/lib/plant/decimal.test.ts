@@ -13,6 +13,7 @@ import {
   formatKg,
   formatPct4,
   formatRate6,
+  formatScaled,
   formatTons,
   groupThousands,
   parseCents,
@@ -20,6 +21,12 @@ import {
   parseRate6,
   parseTons,
   roundAway,
+  dustBagsFor,
+  dustBagsCut,
+  cutDustFromYard,
+  splitCutDust,
+  splitYardAndDust,
+  yardPullFromGoodKg,
   tonsTimesPrice,
   yieldPercent,
 } from "./decimal.ts";
@@ -86,6 +93,31 @@ describe("demo formulas T13-T16", () => {
     assert.equal(DEMO.viewBRevenue - DEMO.viewBCogs, DEMO.viewBNet);
     assert.equal(DEMO.cashIn - DEMO.cashOut, DEMO.cashNet);
     assert.notEqual(DEMO.cashNet, DEMO.viewBNet);
+  });
+  it("auto-sift cut 15%: 100 yard → 15 dust, remainder on dust", () => {
+    assert.equal(dustBagsCut(10, "15.00"), 2);
+    assert.equal(dustBagsCut(100, "15.00"), 15);
+    assert.equal(dustBagsCut(1000, "15.00"), 150);
+    assert.equal(dustBagsFor(100, "0"), 0);
+    const c10 = cutDustFromYard({ yardBags: 1000, bagKg: parseKg("10"), percent: "15.00" });
+    assert.equal(c10.goodBags, 850);
+    assert.equal(c10.dustBags, 150);
+    assert.equal(c10.dustKgText, "1500.000");
+    assert.equal(c10.goodKgText, "8500.000");
+    const c20 = cutDustFromYard({ yardBags: 100, bagKg: parseKg("20"), percent: "15.00" });
+    assert.equal(c20.goodBags, 85);
+    assert.equal(c20.dustKgText, "300.000");
+    const split = splitCutDust(DEMO.saleCogs, 100, 15);
+    assert.equal(split.costEach, DEMO.costEachSifted);
+    assert.equal(split.goodCogs, DEMO.saleCogsSifted);
+    assert.equal(split.dustValue, DEMO.dustValue);
+    assert.equal(split.goodCogs + split.dustValue, DEMO.saleCogs);
+    const alias = splitYardAndDust(DEMO.saleCogs, 100, 15);
+    assert.equal(alias.yardCogs, split.goodCogs);
+    const pull = yardPullFromGoodKg(parseKg("20"), parseKg("20"), "15.00");
+    assert.equal(formatScaled(pull.yardBags3, 3), "1.176");
+    assert.equal(formatKg(pull.yardKg), "23.520");
+    assert.equal(formatKg(pull.dustKg), "3.520");
   });
 });
 

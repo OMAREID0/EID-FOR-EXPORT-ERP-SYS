@@ -24,7 +24,7 @@ export const bootstrapPlant = createServerFn({ method: "GET" })
           "Accountant",
           "SiteSupervisor",
         ]);
-        const [woodTypes, grades, bags, bagTypes, categories, chambers, company, suppliers, customers, workers] =
+        const [woodTypes, grades, bags, bagTypes, categories, chambers, company, suppliers, customers, workers, packSizes] =
           await Promise.all([
             q<{ id: number; code: string; name_en: string; name_ar: string; is_active: boolean }>(
               `select id, code, name_en, name_ar, is_active from wood_types order by id`,
@@ -52,6 +52,8 @@ export const bootstrapPlant = createServerFn({ method: "GET" })
               default_bag_tare_kg: string;
               yield_warn_min: string;
               yield_warn_max: string;
+              sift_percent: string;
+              sift_per_10: string;
             }>(`select * from company_settings where id = 1`),
             q<{ id: number; name: string; phone: string; is_active: boolean }>(
               `select id, name, phone, is_active from suppliers order by name`,
@@ -61,6 +63,9 @@ export const bootstrapPlant = createServerFn({ method: "GET" })
             ),
             q<{ id: number; name: string; job_title: string; base_daily_rate: string; default_bonus: string; is_active: boolean }>(
               `select id, name, job_title, base_daily_rate, coalesce(default_bonus,0) as default_bonus, is_active from workers order by name`,
+            ),
+            q<{ id: number; kg: string; name_en: string; name_ar: string }>(
+              `select id, kg, name_en, name_ar from export_pack_sizes where is_active order by kg`,
             ),
           ]);
         return {
@@ -75,6 +80,7 @@ export const bootstrapPlant = createServerFn({ method: "GET" })
           suppliers,
           customers,
           workers,
+          packSizes,
           demo: isPlantDemo(),
         };
       });
@@ -194,8 +200,8 @@ export const getHomeSnapshot = createServerFn({ method: "GET" })
          left join wood_lots l on l.wood_type_id = t.id
          group by t.id, t.code, t.name_en, t.name_ar order by t.id`,
       );
-      const bags = await q<{ grade: string; grade_ar: string; kg: string; bags: number }>(
-        `select g.name_en as grade, g.name_ar as grade_ar, l.bag_weight_kg as kg, coalesce(sum(l.bags_remaining),0)::int as bags
+      const bags = await q<{ grade: string; grade_ar: string; kg: string; bags: string }>(
+        `select g.name_en as grade, g.name_ar as grade_ar, l.bag_weight_kg as kg, coalesce(sum(l.bags_remaining),0)::text as bags
          from charcoal_grades g
          left join charcoal_lots l on l.grade_id = g.id
          group by g.id, g.name_en, g.name_ar, l.bag_weight_kg
@@ -204,7 +210,12 @@ export const getHomeSnapshot = createServerFn({ method: "GET" })
       const workers = await q<{ id: number; name: string; job_title: string }>(
         `select id, name, job_title from workers where is_active order by name`,
       );
-      return { chambers, wood, bags, workers };
+      return {
+        chambers,
+        wood,
+        bags: bags.map((b) => ({ ...b, bags: Number(b.bags) })),
+        workers,
+      };
     } catch (e) {
       fail(e);
     }
@@ -241,7 +252,7 @@ export const createCustomer = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
-        await actor(q, context.userId, "sales");
+        await actorAny(q, context.userId, ["sales", "export"]);
         const row = (await q<{ id: number }>(
           `insert into customers (name, customer_type, phone, notes) values ($1,$2,$3,$4) returning id`,
           [data.name.trim(), data.customerType, data.phone ?? "", data.notes ?? ""],

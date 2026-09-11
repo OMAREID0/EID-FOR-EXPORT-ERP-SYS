@@ -91,7 +91,8 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
                         where o.party_type='Customer' and o.party_id=c.id),0) as opening,
               coalesce((select sum(revenue) from sales_transactions s where s.customer_id=c.id),0)
                 + coalesce((select sum(revenue_egp) from export_shipments e where e.customer_id=c.id),0) as revenue,
-              coalesce((select sum(amount_paid) from sales_transactions s where s.customer_id=c.id),0) as paid,
+              coalesce((select sum(amount_paid) from sales_transactions s where s.customer_id=c.id),0)
+                + coalesce((select sum(amount_paid) from export_shipments e where e.customer_id=c.id),0) as paid,
               coalesce((select sum(amount) from customer_payments p where p.customer_id=c.id),0) as receipts
        from customers c`,
     );
@@ -167,7 +168,7 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
     for (const r of rows) {
       if (String(r.posted) !== String(r.summed)) ok = false;
       detail += `sale ${r.sale_id} cogs=${r.summed}; `;
-      if (parseCents(String(r.summed)) !== DEMO.saleCogs) ok = false;
+      if (parseCents(String(r.summed)) !== DEMO.saleCogsSifted) ok = false;
     }
     push("T11", ok && rows.length > 0, detail || "no sales");
   } catch (e) {
@@ -262,7 +263,7 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
       }
     }
     const charcoal = await accountBalance(q, ACCOUNTS.CharcoalInventory);
-    if (charcoal !== DEMO.remainingLotValue) ok = false;
+    if (charcoal !== DEMO.charcoalAfterSaleSift) ok = false;
     detail += `inventory book=${formatCents(charcoal)}`;
     push("T16", ok, detail);
   } catch (e) {
@@ -276,13 +277,27 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
     );
     if (parseTons(String(woodHand[0]?.t)) !== 0n) issues.push("citrus on hand not 0");
 
-    const bags = await q<{ b: number }>(
-      `select coalesce(sum(bags_remaining),0)::int as b from charcoal_lots`,
+    const bags = await q<{ b: string }>(
+      `select coalesce(sum(bags_remaining),0)::text as b from charcoal_lots`,
     );
-    if ((bags[0]?.b ?? -1) !== 50) issues.push(`bags remaining ${bags[0]?.b}`);
+    if (Number(bags[0]?.b ?? -1) !== DEMO.remainingBagsTotal) {
+      issues.push(`bags remaining ${bags[0]?.b}`);
+    }
+    const yard = await q<{ b: string }>(
+      `select coalesce(sum(l.bags_remaining),0)::text as b from charcoal_lots l
+       join charcoal_grades g on g.id = l.grade_id
+       where g.code <> 'fines'`,
+    );
+    if (Number(yard[0]?.b ?? -1) !== DEMO.remainingBags) issues.push(`yard bags ${yard[0]?.b}`);
+    const dust = await q<{ b: string }>(
+      `select coalesce(sum(l.bags_remaining),0)::text as b from charcoal_lots l
+       join charcoal_grades g on g.id = l.grade_id
+       where g.code = 'fines'`,
+    );
+    if (Number(dust[0]?.b ?? -1) !== DEMO.dustBags) issues.push(`dust bags ${dust[0]?.b}`);
 
     const lot = await q<{ cpb: string; bags: number }>(
-      `select cost_per_bag as cpb, bags_remaining as bags from charcoal_lots`,
+      `select cost_per_bag as cpb, bags_remaining as bags from charcoal_lots where batch_id is not null`,
     );
     if (lot[0] && parseRate6(String(lot[0].cpb)) !== DEMO.costPerBag) {
       issues.push(`cost/bag ${lot[0].cpb}`);

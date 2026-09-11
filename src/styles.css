@@ -302,7 +302,8 @@
   .kiln-card {
     display: grid;
     gap: var(--space-4);
-    justify-items: start;
+    justify-items: center;
+    text-align: center;
     min-width: 0;
     padding: var(--space-5);
     border-radius: var(--radius-xl);
@@ -310,14 +311,13 @@
     background: var(--color-surface);
     box-shadow: var(--shadow-card);
   }
-  .kiln-line-moss .kiln-card {
-    background: color-mix(in oklab, var(--color-surface) 90%, var(--color-accent) 10%);
-  }
   .kiln-card-btn {
     justify-self: center;
     min-width: 7rem;
   }
   .chamber-title {
+    width: 100%;
+    text-align: center;
     white-space: nowrap;
     overflow: visible;
     text-overflow: clip;

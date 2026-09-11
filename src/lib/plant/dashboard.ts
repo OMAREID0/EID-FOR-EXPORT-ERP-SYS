@@ -28,7 +28,7 @@ export async function dashboardViews(q: Q, filter: MonthFilter) {
 
   const rev = await q<{ v: string }>(
     `select coalesce((select sum(revenue) from sales_transactions where doc_date between $1 and $2),0)
-          + coalesce((select sum(revenue_egp) from export_shipments where doc_date between $1 and $2),0) as v`,
+          + coalesce((select sum(revenue_egp) from export_shipments where invoice_date between $1 and $2),0) as v`,
     [from, to],
   );
   const revenue = parseCents(rev[0]?.v ?? "0");
@@ -39,7 +39,10 @@ export async function dashboardViews(q: Q, filter: MonthFilter) {
                       where s.doc_date between $1 and $2),0)
           + coalesce((select sum(cogs_amount) from shipment_load_consumed c
                       join export_shipments e on e.id = c.shipment_id
-                      where e.doc_date between $1 and $2),0) as v`,
+                      where e.status = 'Shipped' and coalesce(e.ship_date, e.doc_date) between $1 and $2),0)
+          + coalesce((select sum(cc.amount) from export_container_costs cc
+                      join export_shipments e on e.id = cc.shipment_id
+                      where e.status = 'Shipped' and coalesce(e.ship_date, e.doc_date) between $1 and $2),0) as v`,
     [from, to],
   );
   const cogsAmt = parseCents(cogs[0]?.v ?? "0");
@@ -86,8 +89,8 @@ export async function dashboardViews(q: Q, filter: MonthFilter) {
   const wood = await q<{ tons: string }>(
     `select coalesce(sum(tons_remaining),0)::text as tons from wood_lots`,
   );
-  const bags = await q<{ n: number }>(
-    `select coalesce(sum(bags_remaining),0)::int as n from charcoal_lots`,
+  const bags = await q<{ n: string }>(
+    `select coalesce(sum(bags_remaining),0)::text as n from charcoal_lots`,
   );
 
   return {
@@ -109,7 +112,7 @@ export async function dashboardViews(q: Q, filter: MonthFilter) {
     stats: {
       vault: formatCents(vault),
       woodTons: wood[0]?.tons ?? "0",
-      bags: bags[0]?.n ?? 0,
+      bags: Number(bags[0]?.n ?? 0),
       monthRevenue: formatCents(revenue),
     },
     chart: {
@@ -125,7 +128,7 @@ export async function dashboardViews(q: Q, filter: MonthFilter) {
 async function monthPnl(q: Q, from: string, to: string) {
   const rev = await q<{ v: string }>(
     `select coalesce((select sum(revenue) from sales_transactions where doc_date between $1 and $2),0)
-          + coalesce((select sum(revenue_egp) from export_shipments where doc_date between $1 and $2),0) as v`,
+          + coalesce((select sum(revenue_egp) from export_shipments where invoice_date between $1 and $2),0) as v`,
     [from, to],
   );
   const cogs = await q<{ v: string }>(
@@ -134,7 +137,10 @@ async function monthPnl(q: Q, from: string, to: string) {
                       where s.doc_date between $1 and $2),0)
           + coalesce((select sum(cogs_amount) from shipment_load_consumed c
                       join export_shipments e on e.id = c.shipment_id
-                      where e.doc_date between $1 and $2),0) as v`,
+                      where e.status = 'Shipped' and coalesce(e.ship_date, e.doc_date) between $1 and $2),0)
+          + coalesce((select sum(cc.amount) from export_container_costs cc
+                      join export_shipments e on e.id = cc.shipment_id
+                      where e.status = 'Shipped' and coalesce(e.ship_date, e.doc_date) between $1 and $2),0) as v`,
     [from, to],
   );
   const period = await q<{ labor: string; exp: string }>(

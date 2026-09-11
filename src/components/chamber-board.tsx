@@ -75,14 +75,12 @@ function Board({
       <KilnLine
         title={tr("line1")}
         chambers={line1}
-        moss={false}
         onStart={setStartFor}
         onOpen={setRunFor}
       />
       <KilnLine
         title={tr("line2")}
         chambers={line2}
-        moss
         onStart={setStartFor}
         onOpen={setRunFor}
       />
@@ -148,18 +146,16 @@ function Board({
 function KilnLine({
   title,
   chambers,
-  moss,
   onStart,
   onOpen,
 }: {
   title: string;
   chambers: ChamberRow[];
-  moss?: boolean;
   onStart: (id: number) => void;
   onOpen: (batchId: number) => void;
 }) {
   return (
-    <section className={moss ? "kiln-line kiln-line-moss" : "kiln-line"}>
+    <section className="kiln-line">
       <h2 className="kiln-line-title">{title}</h2>
       <div className="kiln-line-grid">
         {chambers.map((c) => (

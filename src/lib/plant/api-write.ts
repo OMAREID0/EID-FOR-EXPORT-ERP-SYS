@@ -8,6 +8,7 @@ import {
   finishBatch,
   postCustomerPayment,
   postExpense,
+  postExportPayment,
   postExportShipment,
   postLaborLog,
   postOpening,
@@ -15,11 +16,21 @@ import {
   postReconciliation,
   postSale,
   postSalePayment,
-  postSift,
   postSupplierPayment,
   postWoodDelivery,
   postCharcoalPurchase,
+  postContainerCost,
   previewCloseBatch,
+  previewContainerTake,
+  createContainer,
+  invoiceContainer,
+  replacePackLines,
+  reverseContainer,
+  shipContainer,
+  deleteContainer,
+  updateContainerHeader,
+  addContainerFile,
+  deleteContainerFile,
   reopenBatch,
   setBatchOutput,
   setBatchStatus,
@@ -401,39 +412,6 @@ export const saveSalePayment = createServerFn({ method: "POST" })
     }
   });
 
-export const saveSift = createServerFn({ method: "POST" })
-  .middleware([authMiddleware])
-  .validator(
-    z.object({
-      docDate: z.string(),
-      sourceGradeId: z.number(),
-      sourceBagWeightKg: z.string(),
-      bagsIn: z.number(),
-      bagsGood: z.number(),
-      bagsFines: z.number(),
-      notes: z.string().optional(),
-      clientNonce: z.string(),
-    }),
-  )
-  .handler(async ({ context, data }) => {
-    try {
-      return await withTx(async (q) => {
-        const s = await actorAny(q, context.userId, ["chambers", "wood", "sales"]);
-        const r = await postSift(q, {
-          ...data,
-          notes: data.notes ?? "",
-          createdBy: s.userId,
-        });
-        if (!can(s.role, "seeCost")) {
-          return { id: r.id, bagsGood: r.bagsGood, bagsFines: r.bagsFines, consumedValue: null };
-        }
-        return r;
-      });
-    } catch (e) {
-      fail(e);
-    }
-  });
-
 export const saveLabor = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator(
@@ -552,6 +530,337 @@ export const saveShipment = createServerFn({ method: "POST" })
         if (!can(s.role, "seeCost")) return { id: r.id, cogs: null };
         return r;
       });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+const packLineZ = z.object({
+  packSizeKg: z.string(),
+  bags: z.number(),
+  unitPrice: z.string().optional(),
+});
+
+export const saveContainer = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      customerId: z.number(),
+      docDate: z.string(),
+      containerNo: z.string(),
+      containerType: z.string().optional(),
+      sealNo: z.string().optional(),
+      booking: z.string().optional(),
+      vesselBl: z.string().optional(),
+      loadingPort: z.string().optional(),
+      dischargePort: z.string().optional(),
+      incoterm: z.string().optional(),
+      sourceBagWeightKg: z.string(),
+      laborNotes: z.string().optional(),
+      notes: z.string().optional(),
+      lines: z.array(packLineZ).min(1),
+      clientNonce: z.string(),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actorAny(q, context.userId, ["export", "chambers"]);
+        return createContainer(q, {
+          customerId: data.customerId,
+          docDate: data.docDate,
+          containerNo: data.containerNo,
+          containerType: data.containerType ?? "",
+          sealNo: data.sealNo ?? "",
+          booking: data.booking ?? "",
+          vesselBl: data.vesselBl ?? "",
+          loadingPort: data.loadingPort ?? "",
+          dischargePort: data.dischargePort ?? "",
+          incoterm: data.incoterm ?? "FOB",
+          sourceBagWeightKg: data.sourceBagWeightKg,
+          laborNotes: data.laborNotes ?? "",
+          notes: data.notes ?? "",
+          lines: data.lines,
+          createdBy: s.userId,
+          clientNonce: data.clientNonce,
+        });
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const saveContainerLines = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      shipmentId: z.number(),
+      lines: z.array(packLineZ).min(1),
+      laborNotes: z.string().optional(),
+      sealNo: z.string().optional(),
+      booking: z.string().optional(),
+      vesselBl: z.string().optional(),
+      containerNo: z.string().optional(),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        await actorAny(q, context.userId, ["export", "chambers"]);
+        await replacePackLines(q, data.shipmentId, data.lines);
+        await q(
+          `update export_shipments
+              set labor_notes = coalesce($2, labor_notes),
+                  seal_no = coalesce($3, seal_no),
+                  booking_ref = coalesce($4, booking_ref),
+                  vessel_bl = coalesce($5, vessel_bl),
+                  container_number = coalesce($6, container_number)
+            where id = $1 and status <> 'Shipped'`,
+          [
+            data.shipmentId,
+            data.laborNotes ?? null,
+            data.sealNo ?? null,
+            data.booking ?? null,
+            data.vesselBl ?? null,
+            data.containerNo ?? null,
+          ],
+        );
+        return { ok: true };
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const saveContainerCost = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      shipmentId: z.number(),
+      kind: z.enum(["Labor", "THC", "Permit", "LocalShipping", "Broker", "Other"]),
+      docDate: z.string(),
+      amount: z.string(),
+      paymentMethod: z.enum(["CashVault", "Bank", "CreditOnAccount"]),
+      supplierId: z.number().nullable().optional(),
+      notes: z.string().optional(),
+      clientNonce: z.string(),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actor(q, context.userId, "expenses");
+        return postContainerCost(q, {
+          ...data,
+          notes: data.notes ?? "",
+          createdBy: s.userId,
+        });
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const saveShipContainer = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ shipmentId: z.number(), shipDate: z.string() }))
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actor(q, context.userId, "export");
+        if (s.role === "SiteSupervisor") {
+          throw new PlantError("FORBIDDEN", "Supervisor packs counts only.", 403);
+        }
+        const r = await shipContainer(q, { ...data, createdBy: s.userId });
+        if (!can(s.role, "seeCost")) return { ...r, cogs: null, logistics: null };
+        return r;
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const saveContainerInvoice = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      shipmentId: z.number(),
+      invoiceDate: z.string(),
+      pricePerTon: z.string().nullable().optional(),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actor(q, context.userId, "export");
+        if (s.role === "SiteSupervisor") {
+          throw new PlantError("FORBIDDEN", "Supervisor packs counts only.", 403);
+        }
+        return invoiceContainer(q, {
+          shipmentId: data.shipmentId,
+          invoiceDate: data.invoiceDate,
+          pricePerTon: data.pricePerTon,
+          createdBy: s.userId,
+        });
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const saveExportPayment = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      shipmentId: z.number(),
+      docDate: z.string(),
+      amount: z.string(),
+      wallet: z.enum(["Vault", "Bank"]),
+      notes: z.string().optional(),
+      clientNonce: z.string(),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actor(q, context.userId, "export");
+        if (s.role === "SiteSupervisor") {
+          throw new PlantError("FORBIDDEN", "Supervisor packs counts only.", 403);
+        }
+        return postExportPayment(q, {
+          ...data,
+          notes: data.notes ?? "",
+          createdBy: s.userId,
+        });
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const saveReverseContainer = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ shipmentId: z.number(), docDate: z.string() }))
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actor(q, context.userId, "reopen");
+        return reverseContainer(q, { ...data, userId: s.userId, role: s.role });
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const saveContainerHeader = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      shipmentId: z.number(),
+      customerId: z.number().optional(),
+      containerNo: z.string().optional(),
+      containerType: z.string().optional(),
+      sealNo: z.string().optional(),
+      booking: z.string().optional(),
+      vesselBl: z.string().optional(),
+      loadingPort: z.string().optional(),
+      dischargePort: z.string().optional(),
+      incoterm: z.string().optional(),
+      notes: z.string().optional(),
+      laborNotes: z.string().optional(),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actorAny(q, context.userId, ["export", "chambers"]);
+        return updateContainerHeader(q, { ...data, role: s.role });
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const saveDeleteContainer = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      shipmentId: z.number(),
+      docDate: z.string(),
+      reverseCosts: z.boolean().optional(),
+      writeOff: z.boolean().optional(),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actorAny(q, context.userId, ["export", "reopen"]);
+        return deleteContainer(q, {
+          shipmentId: data.shipmentId,
+          docDate: data.docDate,
+          reverseCosts: data.reverseCosts,
+          writeOff: data.writeOff,
+          userId: s.userId,
+          role: s.role,
+        });
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const saveContainerFile = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      shipmentId: z.number(),
+      fileType: z.enum(["CommercialInvoice", "PackingList", "ShippingRequest", "BillOfLading", "Other"]),
+      originalName: z.string(),
+      mime: z.string(),
+      base64: z.string(),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actorAny(q, context.userId, ["export", "chambers"]);
+        return addContainerFile(q, { ...data, uploadedBy: s.userId });
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const saveDeleteContainerFile = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ fileId: z.number() }))
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actorAny(q, context.userId, ["export", "expenses"]);
+        if (s.role === "SiteSupervisor") {
+          throw new PlantError("FORBIDDEN", "Supervisor cannot delete files.", 403);
+        }
+        return deleteContainerFile(q, data);
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const getContainerPreview = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      sourceBagWeightKg: z.string(),
+      lines: z.array(packLineZ),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    try {
+      const q = await getQ();
+      await actorAny(q, context.userId, ["export", "chambers"]);
+      return previewContainerTake(q, data);
     } catch (e) {
       fail(e);
     }

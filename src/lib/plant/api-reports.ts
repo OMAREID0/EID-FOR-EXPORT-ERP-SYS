@@ -6,9 +6,9 @@ import { runInvariantChecks } from "./invariants";
 import { type Json } from "./posting";
 import { can } from "./rbac";
 import { getQ, withTx } from "./tx";
-import { actor, boot, fail } from "./api-shared";
+import { actor, actorAny, boot, fail } from "./api-shared";
 import { isPlantDemo } from "./persist";
-import { seedDemo } from "./seed";
+import { seedDemo, zeroPlantBooks } from "./seed";
 import { PlantError } from "./errors";
 
 
@@ -38,6 +38,8 @@ export const saveSettings = createServerFn({ method: "POST" })
       defaultBagTareKg: z.string(),
       yieldWarnMin: z.string(),
       yieldWarnMax: z.string(),
+      siftPercent: z.string().optional(),
+      siftPer10: z.string().optional(),
     }),
   )
   .handler(async ({ context, data }) => {
@@ -47,7 +49,8 @@ export const saveSettings = createServerFn({ method: "POST" })
         await q(
           `update company_settings set
              legal_name=$1, slogan_en=$2, slogan_ar=$3, address=$4, tax_id=$5, phones=$6,
-             default_bag_tare_kg=$7, yield_warn_min=$8, yield_warn_max=$9
+             default_bag_tare_kg=$7, yield_warn_min=$8, yield_warn_max=$9,
+             sift_percent=$10, sift_per_10=$11
            where id=1`,
           [
             data.legalName,
@@ -59,6 +62,8 @@ export const saveSettings = createServerFn({ method: "POST" })
             data.defaultBagTareKg,
             data.yieldWarnMin,
             data.yieldWarnMax,
+            data.siftPercent ?? data.siftPer10 ?? "15.00",
+            data.siftPer10 ?? "1.50",
           ],
         );
         return { ok: true };
@@ -100,6 +105,11 @@ export const backupJson = createServerFn({ method: "GET" })
         "export_shipments",
         "shipment_loads",
         "shipping_costs",
+        "export_pack_lines",
+        "export_container_costs",
+        "export_container_files",
+        "export_payments",
+        "auto_sift_events",
         "treasury_ledger",
         "journal_entries",
         "journal_lines",
@@ -141,6 +151,10 @@ const RESTORE_TABLES = [
   "export_shipments",
   "shipment_loads",
   "shipping_costs",
+  "export_pack_lines",
+  "export_container_costs",
+  "export_payments",
+  "auto_sift_events",
   "treasury_ledger",
   "journal_entries",
   "journal_lines",
@@ -204,6 +218,21 @@ export const resetDemoBooks = createServerFn({ method: "POST" })
         await q(`update company_settings set demo_seeded = false where id = 1`);
         await seedDemo(q);
         await q(`update company_settings set demo_seeded = true where id = 1`);
+        return { ok: true };
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const zeroAllBooks = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actor(q, context.userId, "settings");
+        if (s.role !== "Admin") throw new PlantError("FORBIDDEN", "Only Admin can zero the books.", 403);
+        await zeroPlantBooks(q);
         return { ok: true };
       });
     } catch (e) {
@@ -507,6 +536,183 @@ export const getAttendanceMonth = createServerFn({ method: "GET" })
           balance: hide ? null : b.balance,
           rate: hide ? null : b.rate,
         })),
+      };
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const getContainer = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator(z.object({ id: z.number() }))
+  .handler(async ({ context, data }) => {
+    try {
+      const q = await getQ();
+      const s = await actorAny(q, context.userId, ["export", "chambers"]);
+      const ship = (
+        await q<{
+          id: number;
+          customer: string;
+          customer_id: number;
+          customer_phone: string;
+          container_number: string;
+          container_type: string;
+          seal_no: string;
+          vessel_bl: string;
+          booking_ref: string;
+          incoterm: string;
+          loading_port: string;
+          discharge_port: string;
+          status: string;
+          doc_date: string;
+          ship_date: string | null;
+          invoice_date: string | null;
+          revenue_egp: string;
+          amount_paid: string;
+          product_cogs: string;
+          logistics_cogs: string;
+          source_bag_weight_kg: string;
+          labor_notes: string;
+          notes: string;
+        }>(
+          `select e.id, c.name as customer, e.customer_id, c.phone as customer_phone,
+                  e.container_number, e.container_type, coalesce(e.seal_no,'') as seal_no,
+                  coalesce(e.vessel_bl,'') as vessel_bl, e.booking_ref, e.incoterm,
+                  e.loading_port, e.discharge_port, coalesce(e.status,'Preparing') as status,
+                  e.doc_date, e.ship_date, e.invoice_date, e.revenue_egp, e.amount_paid,
+                  coalesce(e.product_cogs,0) as product_cogs, coalesce(e.logistics_cogs,0) as logistics_cogs,
+                  coalesce(e.source_bag_weight_kg,20) as source_bag_weight_kg,
+                  coalesce(e.labor_notes,'') as labor_notes, e.notes
+             from export_shipments e join customers c on c.id = e.customer_id
+            where e.id = $1`,
+          [data.id],
+        )
+      )[0] ?? null;
+      const packs = await q<{
+        id: number;
+        pack_size_kg: string;
+        bags: number;
+        line_net_kg: string;
+        unit_price: string;
+      }>(
+        `select id, pack_size_kg, bags, line_net_kg, unit_price from export_pack_lines where shipment_id = $1 order by id`,
+        [data.id],
+      );
+      const costs = await q<{
+        id: number;
+        kind: string;
+        doc_date: string;
+        amount: string;
+        payment_method: string;
+        notes: string;
+      }>(
+        `select id, kind, doc_date, amount, payment_method, notes from export_container_costs where shipment_id = $1 order by id`,
+        [data.id],
+      );
+      const payments = await q<{
+        id: number;
+        doc_date: string;
+        amount: string;
+        wallet: string;
+        notes: string;
+      }>(
+        `select id, doc_date, amount, wallet, notes from export_payments where shipment_id = $1 order by id`,
+        [data.id],
+      );
+      let files: {
+        id: number;
+        file_type: string;
+        original_name: string;
+        mime: string;
+        size_bytes: number;
+        uploaded_at: string;
+        uploaded_by: string;
+      }[] = [];
+      try {
+        files = await q<{
+          id: number;
+          file_type: string;
+          original_name: string;
+          mime: string;
+          size_bytes: number;
+          uploaded_at: string;
+          uploaded_by: string;
+        }>(
+          `select id, file_type, original_name, mime, size_bytes, uploaded_at, uploaded_by
+             from export_container_files where shipment_id = $1 order by uploaded_at desc, id desc`,
+          [data.id],
+        );
+      } catch {
+        files = [];
+      }
+      const company = (
+        await q<{
+          legal_name: string;
+          slogan_en: string;
+          slogan_ar: string;
+          address: string;
+          default_bag_tare_kg: string;
+          sift_percent: string;
+        }>(
+          `select legal_name, slogan_en, slogan_ar, address, default_bag_tare_kg,
+                  coalesce(sift_percent,15)::text as sift_percent from company_settings where id=1`,
+        )
+      )[0] ?? null;
+      const hideMoney = !can(s.role, "seeMoney");
+      const hideCost = !can(s.role, "seeCost");
+      return {
+        ship: ship
+          ? {
+              ...ship,
+              doc_date: String(ship.doc_date).slice(0, 10),
+              ship_date: ship.ship_date ? String(ship.ship_date).slice(0, 10) : null,
+              invoice_date: ship.invoice_date ? String(ship.invoice_date).slice(0, 10) : null,
+              revenue_egp: hideMoney ? null : ship.revenue_egp,
+              amount_paid: hideMoney ? null : ship.amount_paid,
+              product_cogs: hideCost ? null : ship.product_cogs,
+              logistics_cogs: hideCost ? null : ship.logistics_cogs,
+            }
+          : null,
+        packs: packs.map((p) => ({ ...p, unit_price: hideMoney ? null : p.unit_price })),
+        costs: hideMoney ? [] : costs.map((c) => ({ ...c, doc_date: String(c.doc_date).slice(0, 10) })),
+        payments: hideMoney ? [] : payments.map((p) => ({ ...p, doc_date: String(p.doc_date).slice(0, 10) })),
+        files: files.map((f) => ({
+          ...f,
+          uploaded_at: String(f.uploaded_at),
+        })),
+        company,
+      };
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const getContainerFile = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator(z.object({ fileId: z.number() }))
+  .handler(async ({ context, data }) => {
+    try {
+      const q = await getQ();
+      await actorAny(q, context.userId, ["export", "chambers"]);
+      const row = (
+        await q<{
+          id: number;
+          shipment_id: number;
+          original_name: string;
+          stored_name: string;
+          mime: string;
+        }>(
+          `select id, shipment_id, original_name, stored_name, mime from export_container_files where id = $1`,
+          [data.fileId],
+        )
+      )[0];
+      if (!row) throw new PlantError("NOT_FOUND", "File not found.", 404);
+      const { readContainerFile } = await import("./container-files");
+      const buf = readContainerFile(row.shipment_id, row.stored_name);
+      return {
+        name: row.original_name,
+        mime: row.mime,
+        base64: buf.toString("base64"),
       };
     } catch (e) {
       fail(e);

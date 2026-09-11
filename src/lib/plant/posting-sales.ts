@@ -3,26 +3,25 @@ import {
   bagsTimesCostPerBag,
   bagsTimesPrice,
   bagsToTons,
+  charcoalCogsLines,
   costPerBag6,
+  dustBagsFor,
   formatCents,
   formatKg,
   formatRate6,
+  formatScaled,
   formatTons,
   parseCents,
   parseKg,
+  parseScaled,
+  splitCutDust,
 } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
 import { consumeCharcoalFifo } from "./fifo.ts";
 import {
   ACCOUNTS,
-  ATTENDANCE_FACTOR,
-  type Attendance,
-  type Direction,
   type PaymentMethod,
-  type Role,
   type Wallet,
-  EXPORT_EXPENSE_CODES,
-  paymentWallet,
   walletAccount,
 } from "./types.ts";
 import {
@@ -30,7 +29,6 @@ import {
   type Q,
   asInt,
   asStr,
-  audit,
   cashBankLines,
   findNonceId,
   kg,
@@ -40,7 +38,6 @@ import {
   postTreasury,
   rate6,
   requireNonce,
-  tons,
 } from "./posting-core.ts";
 
 
@@ -58,7 +55,31 @@ export async function loadCharcoalLots(q: Q, gradeId: number, bagKg: string) {
   );
   return rows.map((r) => ({
     id: asInt(r.id),
-    bagsRemaining: asInt(r.bags_remaining),
+    bagsRemaining: Number(r.bags_remaining),
+    costPerBag6: rate6(r.cost_per_bag),
+    closedDocDate: asStr(r.closed_doc_date).slice(0, 10),
+  }));
+}
+
+export async function loadYardLots(q: Q, bagKg: string) {
+  const rows = await q<{
+    id: number;
+    bags_remaining: number;
+    cost_per_bag: string;
+    closed_doc_date: string;
+  }>(
+    `select l.id, l.bags_remaining, l.cost_per_bag, l.closed_doc_date
+       from charcoal_lots l
+       join charcoal_grades g on g.id = l.grade_id
+      where l.bag_weight_kg = $1::numeric
+        and l.bags_remaining > 0
+        and g.code <> 'fines'
+      order by l.closed_doc_date, l.id`,
+    [bagKg],
+  );
+  return rows.map((r) => ({
+    id: asInt(r.id),
+    bagsRemaining: Number(r.bags_remaining),
     costPerBag6: rate6(r.cost_per_bag),
     closedDocDate: asStr(r.closed_doc_date).slice(0, 10),
   }));
@@ -75,16 +96,193 @@ export async function applyCharcoalTakes(
       [t.lotId],
     );
     const tns = bagsToTons(t.bags, kg(lot.bag_weight_kg));
+    const bagsText = formatScaled(parseScaled(String(t.bags), 3), 3);
     await q(
       `update charcoal_lots
-          set bags_remaining = bags_remaining - $2,
+          set bags_remaining = bags_remaining - $2::numeric,
               tons_remaining = tons_remaining - $3::numeric
         where id = $1`,
-      [t.lotId, t.bags, formatTons(tns)],
+      [t.lotId, bagsText, formatTons(tns)],
     );
   }
   const neg = await q<{ id: number }>(`select id from charcoal_lots where bags_remaining < 0`);
   if (neg.length) throw new PlantError("NEGATIVE_BAGS", "Bags on hand would go negative.");
+}
+
+export async function applyCharcoalGives(
+  q: Q,
+  gives: { lotId: number; bags: number }[],
+) {
+  for (const t of gives) {
+    const lot = await one<{ bag_weight_kg: string }>(
+      q,
+      `select bag_weight_kg from charcoal_lots where id = $1`,
+      [t.lotId],
+    );
+    const tns = bagsToTons(t.bags, kg(lot.bag_weight_kg));
+    const bagsText = formatScaled(parseScaled(String(t.bags), 3), 3);
+    await q(
+      `update charcoal_lots
+          set bags_remaining = bags_remaining + $2::numeric,
+              tons_remaining = tons_remaining + $3::numeric
+        where id = $1`,
+      [t.lotId, bagsText, formatTons(tns)],
+    );
+  }
+}
+
+export async function loadSiftPercent(q: Q): Promise<string> {
+  const rows = await q<{ sift_percent: string }>(
+    `select coalesce(sift_percent, 15)::text as sift_percent from company_settings where id = 1`,
+  );
+  return rows[0]?.sift_percent ?? "15.00";
+}
+
+/** @deprecated name — returns sift percent (15.00), not per-10. */
+export async function loadSiftPer10(q: Q): Promise<string> {
+  return loadSiftPercent(q);
+}
+
+export async function isFinesGrade(q: Q, gradeId: number): Promise<boolean> {
+  const rows = await q<{ code: string }>(`select code from charcoal_grades where id = $1`, [gradeId]);
+  return rows[0]?.code === "fines";
+}
+
+function scaleCogsToTarget(
+  lines: { lotId: number; bags: number; cogsCents: Cents }[],
+  target: Cents,
+): { lotId: number; bags: number; cogsCents: Cents }[] {
+  if (!lines.length) return [];
+  const total = lines.reduce((s, l) => s + l.cogsCents, 0n);
+  if (total === target) return lines;
+  if (total === 0n) {
+    const out = lines.map((l) => ({ ...l, cogsCents: 0n }));
+    out[out.length - 1]!.cogsCents = target;
+    return out;
+  }
+  const out: { lotId: number; bags: number; cogsCents: Cents }[] = [];
+  let running = 0n;
+  for (let i = 0; i < lines.length; i += 1) {
+    const l = lines[i]!;
+    if (i === lines.length - 1) {
+      out.push({ ...l, cogsCents: target - running });
+    } else {
+      const share = (l.cogsCents * target + total / 2n) / total;
+      running += share;
+      out.push({ ...l, cogsCents: share });
+    }
+  }
+  return out;
+}
+
+export async function bookAutoSift(
+  q: Q,
+  args: {
+    yardBags: number;
+    bagWeightKg: string;
+    consumedValue: Cents;
+    fifoTakes: { lotId: number; bags: number }[];
+    docDate: string;
+    createdBy: string;
+    sourceType: string;
+    sourceId: number;
+    dustBags?: number;
+  },
+): Promise<{
+  saleCogs: Cents;
+  dustBags: number;
+  dustKg: string;
+  goodBags: number;
+  goodKg: string;
+  yardKg: string;
+  dustValue: Cents;
+  costEach: ReturnType<typeof costPerBag6>;
+  cogsLines: { lotId: number; bags: number; cogsCents: Cents }[];
+}> {
+  const rate = await loadSiftPercent(q);
+  const bw = parseKg(args.bagWeightKg);
+  const dustQ =
+    args.dustBags != null ? args.dustBags : dustBagsFor(args.yardBags, rate);
+  const split = splitCutDust(args.consumedValue, args.yardBags, dustQ);
+  const snaps = [];
+  for (const t of args.fifoTakes) {
+    const lot = await one<{ cost_per_bag: string }>(
+      q,
+      `select cost_per_bag from charcoal_lots where id = $1`,
+      [t.lotId],
+    );
+    snaps.push({ lotId: t.lotId, bags: t.bags, costPerBag6: rate6(lot.cost_per_bag) });
+  }
+  const fullLines = charcoalCogsLines(snaps);
+  const cogsLines = scaleCogsToTarget(fullLines, split.goodCogs);
+
+  const dustKg = (parseScaled(String(dustQ), 3) * bw) / 1000n;
+  const yardKg = (parseScaled(String(args.yardBags), 3) * bw) / 1000n;
+  const goodKg = yardKg - dustKg;
+
+  let dustLotId: number | null = null;
+  if (dustQ > 0 && split.dustValue >= 0n) {
+    const finesGrade = (
+      await q<{ id: number }>(`select id from charcoal_grades where code = 'fines' and is_active`)
+    )[0];
+    if (!finesGrade) throw new PlantError("VALIDATION", "Fines grade is missing from the catalog.");
+    const tonsOut = bagsToTons(dustQ, bw);
+    const finesCpb = dustQ > 0 && split.dustValue > 0n ? costPerBag6(split.dustValue, dustQ) : 0n;
+    await q(`insert into bag_weights (kg) values ($1) on conflict (kg) do nothing`, [formatKg(bw)]);
+    const lot = await one<{ id: number }>(
+      q,
+      `insert into charcoal_lots
+        (batch_id, purchase_id, grade_id, bag_weight_kg, bags_original, bags_remaining,
+         tons_original, tons_remaining, cost_per_bag, closed_doc_date)
+       values (null,null,$1,$2,$3,$3,$4,$4,$5,$6) returning id`,
+      [
+        finesGrade.id,
+        formatKg(bw),
+        formatScaled(parseScaled(String(dustQ), 3), 3),
+        formatTons(tonsOut),
+        formatRate6(finesCpb),
+        args.docDate,
+      ],
+    );
+    dustLotId = lot.id;
+  }
+
+  await q(
+    `insert into auto_sift_events
+      (source_type, source_id, doc_date, yard_bags, dust_bags, consumed_value, cogs_amount, dust_value, cost_each, dust_lot_id, created_by,
+       dust_kg, good_bags, yard_kg, good_kg)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+     on conflict (source_type, source_id) do nothing`,
+    [
+      args.sourceType,
+      args.sourceId,
+      args.docDate,
+      args.yardBags,
+      dustQ,
+      formatCents(args.consumedValue),
+      formatCents(split.goodCogs),
+      formatCents(split.dustValue),
+      formatRate6(split.costEach),
+      dustLotId,
+      args.createdBy,
+      formatKg(dustKg),
+      split.goodBags,
+      formatKg(yardKg),
+      formatKg(goodKg),
+    ],
+  );
+
+  return {
+    saleCogs: split.goodCogs,
+    dustBags: dustQ,
+    dustKg: formatKg(dustKg),
+    goodBags: split.goodBags,
+    goodKg: formatKg(goodKg),
+    yardKg: formatKg(yardKg),
+    dustValue: split.dustValue,
+    costEach: split.costEach,
+    cogsLines,
+  };
 }
 
 /* ─────────────── sales ─────────────── */
@@ -130,7 +328,13 @@ export async function postSale(
   const bw = parseKg(args.bagWeightKg);
   const price = parseCents(args.unitPrice);
   const paid = parseCents(args.amountPaid);
-  const revenue = bagsTimesPrice(args.quantityBags, price);
+  const dustSale = await isFinesGrade(q, args.gradeId);
+  const rate = dustSale ? "0" : await loadSiftPercent(q);
+  const dustQ = dustSale ? 0 : dustBagsFor(args.quantityBags, rate);
+  const goodBags = args.quantityBags - dustQ;
+  if (goodBags < 0) throw new PlantError("INVALID_QTY", "Dust cut cannot exceed yard bags.");
+  const invoiceBags = dustSale ? args.quantityBags : goodBags;
+  const revenue = bagsTimesPrice(invoiceBags, price);
   if (paid > revenue) {
     throw new PlantError("OVERPAY", "Amount paid cannot exceed invoice revenue. Post extra as a receipt.");
   }
@@ -147,22 +351,22 @@ export async function postSale(
   if (args.paymentMethod === "Mixed" && paid === 0n) {
     throw new PlantError("INVALID_METHOD", "Mixed requires a cash/bank amount greater than zero.");
   }
-  const weight = bagsToTons(args.quantityBags, bw);
+  const weight = bagsToTons(invoiceBags, bw);
   const lots = await loadCharcoalLots(q, args.gradeId, formatKg(bw));
-  const { lines: cogsLines, totalCogs } = consumeCharcoalFifo(lots, args.quantityBags);
+  const { lines: fifoLines, totalCogs: consumedValue } = consumeCharcoalFifo(lots, args.quantityBags);
 
   const sale = await one<{ id: number }>(
     q,
     `insert into sales_transactions
       (doc_date, customer_id, grade_id, bag_weight_kg, quantity_bags, total_weight_tons,
-       unit_price, revenue, amount_paid, payment_method, notes, client_nonce, created_by)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) returning id`,
+       unit_price, revenue, amount_paid, payment_method, notes, client_nonce, created_by, yard_bags)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) returning id`,
     [
       args.docDate,
       args.customerId,
       args.gradeId,
       formatKg(bw),
-      args.quantityBags,
+      invoiceBags,
       formatTons(weight),
       formatCents(price),
       formatCents(revenue),
@@ -171,8 +375,29 @@ export async function postSale(
       args.notes,
       nonce ?? null,
       args.createdBy,
+      args.quantityBags,
     ],
   );
+  await applyCharcoalTakes(q, fifoLines);
+
+  let cogsLines = fifoLines;
+  let totalCogs = consumedValue;
+  if (!dustSale) {
+    const sifted = await bookAutoSift(q, {
+      yardBags: args.quantityBags,
+      bagWeightKg: formatKg(bw),
+      consumedValue,
+      fifoTakes: fifoLines.map((l) => ({ lotId: l.lotId, bags: l.bags })),
+      docDate: args.docDate,
+      createdBy: args.createdBy,
+      sourceType: "Sale",
+      sourceId: sale.id,
+      dustBags: dustQ,
+    });
+    cogsLines = sifted.cogsLines;
+    totalCogs = sifted.saleCogs;
+  }
+
   for (const l of cogsLines) {
     await q(
       `insert into sale_lines_consumed (sale_id, charcoal_lot_id, bags, cogs_amount)
@@ -180,7 +405,6 @@ export async function postSale(
       [sale.id, l.lotId, l.bags, formatCents(l.cogsCents)],
     );
   }
-  await applyCharcoalTakes(q, cogsLines);
 
   const onAccount = revenue - paid;
   const j: JournalLine[] = [];
@@ -377,153 +601,4 @@ export async function postSalePayment(
   return { id: row.id, remaining: formatCents(remaining - amt) };
 }
 
-export async function postSift(
-  q: Q,
-  args: {
-    docDate: string;
-    sourceGradeId: number;
-    sourceBagWeightKg: string;
-    bagsIn: number;
-    bagsGood: number;
-    bagsFines: number;
-    notes: string;
-    createdBy: string;
-    clientNonce?: string;
-  },
-) {
-  const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
-  if (nonce) {
-    const replay = await findNonceId(q, "sift_documents", nonce);
-    if (replay != null) return { id: replay };
-  }
-  if (!Number.isInteger(args.bagsIn) || args.bagsIn < 1) {
-    throw new PlantError("INVALID_QTY", "Bags in must be at least 1.");
-  }
-  if (!Number.isInteger(args.bagsGood) || args.bagsGood < 0) {
-    throw new PlantError("INVALID_QTY", "Good bags cannot be negative.");
-  }
-  if (!Number.isInteger(args.bagsFines) || args.bagsFines < 0) {
-    throw new PlantError("INVALID_QTY", "Fines bags cannot be negative.");
-  }
-  if (args.bagsGood + args.bagsFines !== args.bagsIn) {
-    throw new PlantError("VALIDATION", "Good bags + fines must equal bags in.");
-  }
-  const sourceKg = parseKg(args.sourceBagWeightKg);
-  const finesGrade = (
-    await q<{ id: number }>(`select id from charcoal_grades where code = 'fines' and is_active`)
-  )[0];
-  if (!finesGrade) throw new PlantError("VALIDATION", "Fines grade is missing from the catalog.");
-  const dust = (
-    await q<{ id: number; weight_kg: string }>(
-      `select id, weight_kg from bag_types where code = 'small_dust' and is_active`,
-    )
-  )[0];
-  if (!dust) throw new PlantError("VALIDATION", "Small / dust bag type is missing from the catalog.");
-  const finesKg = parseKg(dust.weight_kg);
-
-  const lots = await loadCharcoalLots(q, args.sourceGradeId, formatKg(sourceKg));
-  const { lines, totalCogs } = consumeCharcoalFifo(lots, args.bagsIn);
-
-  const doc = await one<{ id: number }>(
-    q,
-    `insert into sift_documents
-      (doc_date, source_grade_id, source_bag_weight_kg, bags_in, bags_good, bags_fines,
-       fines_grade_id, fines_bag_weight_kg, consumed_value, notes, client_nonce, created_by)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id`,
-    [
-      args.docDate,
-      args.sourceGradeId,
-      formatKg(sourceKg),
-      args.bagsIn,
-      args.bagsGood,
-      args.bagsFines,
-      finesGrade.id,
-      formatKg(finesKg),
-      formatCents(totalCogs),
-      args.notes,
-      nonce ?? null,
-      args.createdBy,
-    ],
-  );
-  for (const l of lines) {
-    await q(
-      `insert into sift_lines_consumed (sift_id, charcoal_lot_id, bags, cost_amount)
-       values ($1,$2,$3,$4)`,
-      [doc.id, l.lotId, l.bags, formatCents(l.cogsCents)],
-    );
-  }
-  await applyCharcoalTakes(q, lines);
-
-  const cpb = costPerBag6(totalCogs, args.bagsIn);
-  let goodValue = 0n;
-  let finesValue = 0n;
-  if (args.bagsFines === 0) {
-    goodValue = totalCogs;
-  } else if (args.bagsGood === 0) {
-    finesValue = totalCogs;
-  } else {
-    goodValue = bagsTimesCostPerBag(args.bagsGood, cpb);
-    finesValue = totalCogs - goodValue;
-  }
-
-  if (args.bagsGood > 0) {
-    const tonsOut = bagsToTons(args.bagsGood, sourceKg);
-    const goodCpb = costPerBag6(goodValue, args.bagsGood);
-    await q(
-      `insert into charcoal_lots
-        (batch_id, purchase_id, grade_id, bag_weight_kg, bags_original, bags_remaining,
-         tons_original, tons_remaining, cost_per_bag, closed_doc_date)
-       values (null,null,$1,$2,$3,$3,$4,$4,$5,$6)`,
-      [
-        args.sourceGradeId,
-        formatKg(sourceKg),
-        args.bagsGood,
-        formatTons(tonsOut),
-        formatRate6(goodCpb),
-        args.docDate,
-      ],
-    );
-  }
-  if (args.bagsFines > 0) {
-    const tonsOut = bagsToTons(args.bagsFines, finesKg);
-    const finesCpb = costPerBag6(finesValue, args.bagsFines);
-    await q(`insert into bag_weights (kg) values ($1) on conflict (kg) do nothing`, [formatKg(finesKg)]);
-    await q(
-      `insert into charcoal_lots
-        (batch_id, purchase_id, grade_id, bag_weight_kg, bags_original, bags_remaining,
-         tons_original, tons_remaining, cost_per_bag, closed_doc_date)
-       values (null,null,$1,$2,$3,$3,$4,$4,$5,$6)`,
-      [
-        finesGrade.id,
-        formatKg(finesKg),
-        args.bagsFines,
-        formatTons(tonsOut),
-        formatRate6(finesCpb),
-        args.docDate,
-      ],
-    );
-  }
-
-  if (totalCogs > 0n) {
-    await postJournal(q, {
-      sourceType: "Sift",
-      sourceId: doc.id,
-      docDate: args.docDate,
-      createdBy: args.createdBy,
-      memo: `Sift ${args.bagsIn} bags`,
-      lines: [
-        { account: ACCOUNTS.CharcoalInventory, debit: totalCogs, credit: 0n, memo: "Sift out lots" },
-        { account: ACCOUNTS.CharcoalInventory, debit: 0n, credit: totalCogs, memo: "Sift consumed" },
-      ],
-    });
-  }
-
-  return {
-    id: doc.id,
-    consumedValue: formatCents(totalCogs),
-    bagsGood: args.bagsGood,
-    bagsFines: args.bagsFines,
-  };
-}
-
-
+void bagsTimesCostPerBag;

@@ -1,4 +1,5 @@
 import { DEMO, formatCents, parseCents } from "./decimal.ts";
+import { removeAllContainerFiles } from "./container-files.ts";
 import {
   type Q,
   addBatchDirectCost,
@@ -33,6 +34,10 @@ export async function seedDemo(q: Q) {
   await q(
     `insert into customers (name, customer_type, phone, notes)
      values ('Cairo Grill', 'Local', '', 'Demo local customer')`,
+  );
+  await q(
+    `insert into customers (name, customer_type, phone, notes)
+     values ('Alexandria Export', 'Export', '', 'Demo export customer')`,
   );
   const customer = (await q<{ id: number }>(`select id from customers where name = 'Cairo Grill'`))[0]!;
   await q(
@@ -148,3 +153,68 @@ export async function seedDemo(q: Q) {
 
   void formatCents;
 }
+
+/** Transaction rows only. Catalogs, staff, workers, suppliers, customers stay. */
+const ZERO_TABLES = [
+  "journal_lines",
+  "sale_lines_consumed",
+  "sale_payments",
+  "sift_lines_consumed",
+  "shipment_load_consumed",
+  "batch_wood_layers",
+  "batch_direct_costs",
+  "batch_reopens",
+  "shipping_costs",
+  "export_pack_lines",
+  "export_container_costs",
+  "export_container_files",
+  "export_payments",
+  "auto_sift_events",
+  "inventory_adjustments",
+  "sift_documents",
+  "sales_transactions",
+  "customer_payments",
+  "charcoal_lots",
+  "charcoal_purchases",
+  "shipment_loads",
+  "export_shipments",
+  "daily_labor_logs",
+  "payroll_payouts",
+  "expenses_ledger",
+  "wood_lots",
+  "wood_deliveries",
+  "supplier_payments",
+  "production_batches",
+  "treasury_ledger",
+  "journal_entries",
+  "opening_balances",
+  "daily_reconciliation",
+  "audit_log",
+] as const;
+
+export async function zeroPlantBooks(q: Q): Promise<void> {
+  let replica = false;
+  try {
+    await q(`set session_replication_role = replica`);
+    replica = true;
+  } catch {
+    replica = false;
+  }
+  try {
+    for (const t of ZERO_TABLES) {
+      await q(`delete from ${t}`);
+    }
+  } finally {
+    if (replica) {
+      try {
+        await q(`set session_replication_role = origin`);
+      } catch {
+        /* PGLite */
+      }
+    }
+  }
+  await q(`update chambers set status = 'Available'`);
+  await q(`update company_settings set demo_seeded = true where id = 1`);
+  removeAllContainerFiles();
+}
+

@@ -13,6 +13,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AttendanceRouteImport } from './routes/attendance'
 import { Route as ChambersRouteImport } from './routes/chambers'
 import { Route as CustomersRouteImport } from './routes/customers'
+import { Route as DustRouteImport } from './routes/dust'
 import { Route as ExpensesRouteImport } from './routes/expenses'
 import { Route as ExportRouteImport } from './routes/export'
 import { Route as InventoryRouteImport } from './routes/inventory'
@@ -46,6 +47,11 @@ const ChambersRoute = ChambersRouteImport.update({
 const CustomersRoute = CustomersRouteImport.update({
   id: '/customers',
   path: '/customers',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DustRoute = DustRouteImport.update({
+  id: '/dust',
+  path: '/dust',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ExpensesRoute = ExpensesRouteImport.update({
@@ -124,6 +130,7 @@ export interface FileRoutesByFullPath {
   '/attendance': typeof AttendanceRoute
   '/chambers': typeof ChambersRoute
   '/customers': typeof CustomersRoute
+  '/dust': typeof DustRoute
   '/expenses': typeof ExpensesRoute
   '/export': typeof ExportRoute
   '/inventory': typeof InventoryRoute
@@ -144,6 +151,7 @@ export interface FileRoutesByTo {
   '/attendance': typeof AttendanceRoute
   '/chambers': typeof ChambersRoute
   '/customers': typeof CustomersRoute
+  '/dust': typeof DustRoute
   '/expenses': typeof ExpensesRoute
   '/export': typeof ExportRoute
   '/inventory': typeof InventoryRoute
@@ -165,6 +173,7 @@ export interface FileRoutesById {
   '/attendance': typeof AttendanceRoute
   '/chambers': typeof ChambersRoute
   '/customers': typeof CustomersRoute
+  '/dust': typeof DustRoute
   '/expenses': typeof ExpensesRoute
   '/export': typeof ExportRoute
   '/inventory': typeof InventoryRoute
@@ -187,6 +196,7 @@ export interface FileRouteTypes {
     | '/attendance'
     | '/chambers'
     | '/customers'
+    | '/dust'
     | '/expenses'
     | '/export'
     | '/inventory'
@@ -207,6 +217,7 @@ export interface FileRouteTypes {
     | '/attendance'
     | '/chambers'
     | '/customers'
+    | '/dust'
     | '/expenses'
     | '/export'
     | '/inventory'
@@ -227,6 +238,7 @@ export interface FileRouteTypes {
     | '/attendance'
     | '/chambers'
     | '/customers'
+    | '/dust'
     | '/expenses'
     | '/export'
     | '/inventory'
@@ -248,6 +260,7 @@ export interface RootRouteChildren {
   AttendanceRoute: typeof AttendanceRoute
   ChambersRoute: typeof ChambersRoute
   CustomersRoute: typeof CustomersRoute
+  DustRoute: typeof DustRoute
   ExpensesRoute: typeof ExpensesRoute
   ExportRoute: typeof ExportRoute
   InventoryRoute: typeof InventoryRoute
@@ -292,6 +305,13 @@ declare module '@tanstack/react-router' {
       path: '/customers'
       fullPath: '/customers'
       preLoaderRoute: typeof CustomersRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/dust': {
+      id: '/dust'
+      path: '/dust'
+      fullPath: '/dust'
+      preLoaderRoute: typeof DustRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/expenses': {
@@ -400,6 +420,7 @@ const rootRouteChildren: RootRouteChildren = {
   AttendanceRoute: AttendanceRoute,
   ChambersRoute: ChambersRoute,
   CustomersRoute: CustomersRoute,
+  DustRoute: DustRoute,
   ExpensesRoute: ExpensesRoute,
   ExportRoute: ExportRoute,
   InventoryRoute: InventoryRoute,
