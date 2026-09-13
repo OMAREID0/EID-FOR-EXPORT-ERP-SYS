@@ -1,5 +1,13 @@
 # Changelog
 
+Product handbook: [README.md](README.md). Posting math and worked examples: [DOCS.md](DOCS.md).
+
+## 2026-09-13 — docs pass
+
+Full plant-PC README plus `DOCS.md` (journals, dust cut, container lifecycle, March pin, T1–T17). No posting-math change.
+
+---
+
 ## 2026-09-11 — v10 dust cut from bags, container files, unship/delete
 
 Dust is a **cut of the bags leaving the yard**, not extra bags on top. Mass is conserved: good kg + dust kg = yard kg.
