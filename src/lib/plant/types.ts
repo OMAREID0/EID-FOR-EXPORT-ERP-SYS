@@ -77,6 +77,9 @@ export const CONTAINER_COST_KINDS = [
 ] as const;
 export type ContainerCostKind = (typeof CONTAINER_COST_KINDS)[number];
 
+export const AGE_INPUT_UNITS = ["NOW", "DAYS", "WEEKS", "MONTHS"] as const;
+export type AgeInputUnit = (typeof AGE_INPUT_UNITS)[number];
+
 export const ACCOUNTS = {
   CashVault: "1100",
   Bank: "1110",

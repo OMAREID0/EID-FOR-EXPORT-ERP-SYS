@@ -1,7 +1,7 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, Field, Input, PageHead, PageStack, backupFileName, confirmAction, downloadText } from "@/components/ui";
-import { backupJson, getInvariants, resetDemoBooks, restoreJson, saveSettings, zeroAllBooks } from "@/lib/plant/api";
+import { backupJson, backupToFolder, getDesktopInfo, getInvariants, resetDemoBooks, restoreJson, saveSettings, zeroAllBooks } from "@/lib/plant/api";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -22,11 +22,14 @@ function Inner() {
   const demo = Boolean((boot as { demo?: boolean } | null)?.demo);
   const [checks, setChecks] = useState<{ id: string; ok: boolean; detail: string }[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [desk, setDesk] = useState<Awaited<ReturnType<typeof getDesktopInfo>> | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const hasShell = typeof window !== "undefined" && Boolean((window as { plantDesktop?: unknown }).plantDesktop);
 
   useEffect(() => {
     void getInvariants().then(setChecks).catch(() => undefined);
+    void getDesktopInfo().then(setDesk).catch(() => undefined);
   }, []);
 
   return (
@@ -161,6 +164,42 @@ function Inner() {
           ) : null}
         </div>
         <p className="mt-3 text-sm text-ink-soft">{tr("backupHint")}</p>
+      </Card>
+      <Card>
+        <h2 className="font-medium">{tr("aboutApp")}</h2>
+        <p className="mt-2 text-sm text-ink-soft">
+          {tr("desktopVersion")}: {desk?.version ?? "—"}
+          {desk?.desktop ? " · desktop" : ""}
+        </p>
+        <p className="mt-1 break-all text-sm">{tr("dataFolder")}: {desk?.root ?? "—"}</p>
+        <div className="page-actions mt-3" style={{ justifyContent: "start" }}>
+          {hasShell ? (
+            <Button
+              variant="ghost"
+              type="button"
+              onClick={() => {
+                const api = (window as { plantDesktop?: { openDataFolder: () => void } }).plantDesktop;
+                api?.openDataFolder();
+              }}
+            >
+              {tr("openDataFolder")}
+            </Button>
+          ) : null}
+          <Button
+            variant="ghost"
+            type="button"
+            onClick={async () => {
+              try {
+                const r = await backupToFolder();
+                toast.success(r.file);
+              } catch (err) {
+                toast.error(err instanceof Error ? err.message : "Error");
+              }
+            }}
+          >
+            {tr("backupNow")}
+          </Button>
+        </div>
       </Card>
       <Card>
         <h2 className="font-medium">{tr("invariant")}</h2>

@@ -7,10 +7,11 @@ import { type Json } from "./posting";
 import { can } from "./rbac";
 import { getQ, withTx } from "./tx";
 import { actor, actorAny, boot, fail } from "./api-shared";
-import { isPlantDemo } from "./persist";
+import { isPlantDemo, isPlantDesktop, plantBackupsDir, plantDataDir, plantRootDir } from "./persist";
 import { seedDemo, zeroPlantBooks } from "./seed";
 import { PlantError } from "./errors";
-
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 export const getInvariants = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
@@ -73,57 +74,104 @@ export const saveSettings = createServerFn({ method: "POST" })
     }
   });
 
+export const getDesktopInfo = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    try {
+      const q = await getQ();
+      await actorAny(q, context.userId, ["settings", "wood", "chambers", "sales"]);
+      const { APP_FOLDER, PRODUCT_NAME } = await import("../../../desktop/data-dir.mjs");
+      return {
+        product: PRODUCT_NAME,
+        appFolder: APP_FOLDER,
+        version: process.env.npm_package_version ?? "10.1.0",
+        desktop: isPlantDesktop(),
+        demo: isPlantDemo(),
+        root: plantRootDir(),
+        plant: plantDataDir() ?? "(in-memory demo)",
+        backups: plantBackupsDir(),
+        host: process.env.HOST ?? "",
+      };
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const backupToFolder = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    try {
+      const q = await getQ();
+      await actor(q, context.userId, "settings");
+      const dump = await backupJsonPayload(q);
+      const dir = plantBackupsDir();
+      mkdirSync(dir, { recursive: true });
+      const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
+      const file = join(dir, `erp-${stamp}.json`);
+      writeFileSync(file, JSON.stringify(dump, null, 2), "utf8");
+      return { file };
+    } catch (e) {
+      fail(e);
+    }
+  });
+
 export const backupJson = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
     try {
       const q = await getQ();
       await actor(q, context.userId, "settings");
-      const tables = [
-        "company_settings",
-        "suppliers",
-        "customers",
-        "workers",
-        "wood_deliveries",
-        "wood_lots",
-        "supplier_payments",
-        "production_batches",
-        "batch_wood_layers",
-        "batch_direct_costs",
-        "charcoal_lots",
-        "charcoal_purchases",
-        "bag_types",
-        "sift_documents",
-        "sift_lines_consumed",
-        "sales_transactions",
-        "sale_payments",
-        "sale_lines_consumed",
-        "customer_payments",
-        "daily_labor_logs",
-        "payroll_payouts",
-        "expenses_ledger",
-        "export_shipments",
-        "shipment_loads",
-        "shipping_costs",
-        "export_pack_lines",
-        "export_container_costs",
-        "export_container_files",
-        "export_payments",
-        "auto_sift_events",
-        "treasury_ledger",
-        "journal_entries",
-        "journal_lines",
-        "opening_balances",
-      ];
-      const dump: { [key: string]: Json } = { at: new Date().toISOString() };
-      for (const t of tables) {
-        dump[t] = await q(`select * from ${t}`);
-      }
+      const dump = await backupJsonPayload(q);
       return dump;
     } catch (e) {
       fail(e);
     }
   });
+
+const BACKUP_TABLES = [
+  "company_settings",
+  "suppliers",
+  "customers",
+  "workers",
+  "wood_deliveries",
+  "wood_lots",
+  "supplier_payments",
+  "production_batches",
+  "batch_wood_layers",
+  "batch_direct_costs",
+  "charcoal_lots",
+  "charcoal_purchases",
+  "bag_types",
+  "sift_documents",
+  "sift_lines_consumed",
+  "sales_transactions",
+  "sale_payments",
+  "sale_lines_consumed",
+  "customer_payments",
+  "daily_labor_logs",
+  "payroll_payouts",
+  "expenses_ledger",
+  "export_shipments",
+  "shipment_loads",
+  "shipping_costs",
+  "export_pack_lines",
+  "export_container_costs",
+  "export_container_files",
+  "export_payments",
+  "auto_sift_events",
+  "treasury_ledger",
+  "journal_entries",
+  "journal_lines",
+  "opening_balances",
+] as const;
+
+async function backupJsonPayload(q: Awaited<ReturnType<typeof getQ>>) {
+  const dump: { [key: string]: Json } = { at: new Date().toISOString() };
+  for (const t of BACKUP_TABLES) {
+    dump[t] = await q(`select * from ${t}`);
+  }
+  return dump;
+}
 
 const RESTORE_TABLES = [
   "opening_balances",

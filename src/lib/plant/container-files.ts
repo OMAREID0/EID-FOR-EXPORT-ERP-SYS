@@ -1,6 +1,6 @@
 import { mkdirSync, unlinkSync, writeFileSync, readFileSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { plantDataDir } from "./persist.ts";
+import { join } from "node:path";
+import { plantFilesDir } from "./persist.ts";
 import { PlantError } from "./errors.ts";
 
 export const CONTAINER_FILE_TYPES = [
@@ -23,9 +23,7 @@ const ALLOWED_MIME = new Set([
 ]);
 
 export function containerFilesRoot(): string {
-  const plant = plantDataDir();
-  if (plant) return join(dirname(plant), "container-files");
-  return join(process.cwd(), "Data", "container-files");
+  return plantFilesDir();
 }
 
 export function assertContainerFile(args: { mime: string; size: number; name: string }) {

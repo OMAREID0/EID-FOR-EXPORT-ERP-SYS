@@ -65,12 +65,30 @@ function WoodTypeInner() {
         </Card>
       </CardGrid>
 
+      {(data?.buckets ?? []).some((b) => Number(b.remaining_tons) > 0) ? (
+        <Card>
+          <h2 className="mb-3 font-medium">{tr("agingBuckets")}</h2>
+          <div className="flex flex-wrap gap-3">
+            {(data?.buckets ?? []).map((b) => (
+              <div key={b.id} className="min-w-28">
+                <p className="text-xs font-medium tracking-wide text-ink-faint uppercase">{b.id} {tr("ageDays")}</p>
+                <p className="mt-1 text-sm">
+                  <WeightPair tons={b.remaining_tons} kgLabel={tr("kg")} tonLabel={tr("ton")} />
+                </p>
+              </div>
+            ))}
+          </div>
+        </Card>
+      ) : null}
+
       <Card className="overflow-x-auto">
         <h2 className="mb-3 font-medium">{tr("woodInventory")}</h2>
         <table className="w-full text-sm">
           <thead className="text-start text-ink-faint">
             <tr>
               <th>Lot</th>
+              <th>{tr("cutDate")}</th>
+              <th>{tr("currentAge")}</th>
               <th>{tr("docDate")}</th>
               <th>{tr("incoming")}</th>
               <th>{tr("remaining")}</th>
@@ -80,7 +98,9 @@ function WoodTypeInner() {
           <tbody>
             {(data?.lots ?? []).map((l) => (
               <tr key={l.id} className="border-t border-line">
-                <td>{l.id}</td>
+                <td>{l.id}{l.age_assumed ? ` · ${tr("ageAssumed")}` : ""}</td>
+                <td>{String(l.cut_date).slice(0, 10)}</td>
+                <td>{l.age_label ?? "—"}</td>
                 <td>{String(l.doc_date).slice(0, 10)}</td>
                 <td><WeightPair tons={l.tons_original} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
                 <td><WeightPair tons={l.tons_remaining} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>

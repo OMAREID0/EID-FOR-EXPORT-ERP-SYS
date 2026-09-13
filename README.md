@@ -173,7 +173,9 @@ A chamber cannot have two non-closed batches. A closed batch cannot take more di
 - Deliveries: supplier, wood type, kilograms, unit price, pay method.
 - Credit on account requires a chosen supplier.
 - Supplier payable = opening + deliveries − payments.
-- FIFO consumes oldest wood lot first when a kiln starts.
+- FIFO consumes oldest cut wood first when a kiln starts (then earlier receipt, then lot id). Age is captured on the delivery: Now / days / weeks / months. Existing lots without an age are treated as cut on the receipt date.
+
+Factory PC: double-click **PlantLedger.exe**. See [DESKTOP_README.md](DESKTOP_README.md).
 
 ---
 

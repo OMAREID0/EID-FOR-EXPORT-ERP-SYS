@@ -5,8 +5,9 @@ import { actor, actorAny, fail } from "./api-shared";
 import { getQ } from "./tx";
 import { can } from "./rbac";
 import { walletBalance, walletOpeningBook } from "./posting";
-import { formatCents } from "./decimal";
+import { formatCents, formatTons, parseTons } from "./decimal";
 import { ACCOUNTS } from "./types";
+import { AGE_BUCKETS, ageBucket, ageDaysNow, formatCalendarAge } from "./wood-age";
 
 export const listWood = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
@@ -29,7 +30,7 @@ export const listWood = createServerFn({ method: "GET" })
       const lots = await q(
         `select l.*, t.code as wood_code, t.name_en as wood_type, t.name_ar as wood_type_ar from wood_lots l
          join wood_types t on t.id = l.wood_type_id
-         order by l.doc_date, l.id`,
+         order by l.cut_date, l.received_at, l.id`,
       );
       const balances = await q<{ id: number; name: string; balance: string }>(
         `select s.id, s.name,
@@ -87,9 +88,18 @@ export const listWoodType = createServerFn({ method: "GET" })
         tons_remaining: string;
         unit_cost: string;
         doc_date: string;
+        cut_date: string;
+        age_input_unit: string;
+        age_input_value: number;
+        age_days_at_receipt: number;
+        age_assumed: boolean;
       }>(
-        `select id, tons_original, tons_remaining, unit_cost, doc_date from wood_lots
-         where wood_type_id = $1 order by doc_date, id`,
+        `select id, tons_original, tons_remaining, unit_cost, doc_date,
+                cut_date::text as cut_date, age_input_unit, age_input_value,
+                age_days_at_receipt, age_assumed
+           from wood_lots
+          where wood_type_id = $1
+          order by cut_date, received_at, id`,
         [type.id],
       );
       const deliveries = await q<{
@@ -111,12 +121,34 @@ export const listWoodType = createServerFn({ method: "GET" })
         [type.id],
       ))[0]!;
       const hide = !can(s.role, "seeCost");
+      const today = new Date().toISOString().slice(0, 10);
+      const lotsOut = lots.map((l) => {
+        const cut = String(l.cut_date).slice(0, 10);
+        const days = ageDaysNow(cut, today);
+        return {
+          ...l,
+          unit_cost: hide ? null : l.unit_cost,
+          cut_date: cut,
+          age_days_now: days,
+          age_label: formatCalendarAge(cut, today),
+          age_bucket: ageBucket(days),
+        };
+      });
+      const buckets = AGE_BUCKETS.map((b) => ({
+        id: b.id,
+        remaining_tons: formatTons(
+          lotsOut
+            .filter((l) => l.age_bucket === b.id)
+            .reduce((s, l) => s + parseTons(String(l.tons_remaining)), 0n),
+        ),
+      }));
       return {
         type,
-        lots: lots.map((l) => ({ ...l, unit_cost: hide ? null : l.unit_cost })),
+        lots: lotsOut,
         deliveries,
         incoming_tons: totals.incoming_tons,
         remaining_tons: totals.remaining_tons,
+        buckets,
       };
     } catch (e) {
       fail(e);

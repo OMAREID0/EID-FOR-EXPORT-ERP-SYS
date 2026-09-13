@@ -13,6 +13,7 @@ import {
 } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
 import { consumeWoodFifo } from "./fifo.ts";
+import { ageDaysNow, formatCalendarAge } from "./wood-age.ts";
 import {
   ACCOUNTS,
   BATCH_FLOW,
@@ -37,16 +38,22 @@ import {
 
 /* ─────────────── production ─────────────── */
 
-async function loadWoodLots(q: Q, woodTypeId: number) {
+async function loadWoodLots(q: Q, woodTypeId: number, lock = false) {
   const rows = await q<{
     id: number;
     tons_remaining: string;
     unit_cost: string;
     doc_date: string;
+    cut_date: string;
+    received_at: string;
   }>(
-    `select id, tons_remaining, unit_cost, doc_date from wood_lots
-     where wood_type_id = $1 and tons_remaining > 0
-     order by doc_date, id`,
+    `select id, tons_remaining, unit_cost, doc_date,
+            coalesce(cut_date, doc_date)::text as cut_date,
+            coalesce(received_at, doc_date::timestamptz)::text as received_at
+       from wood_lots
+      where wood_type_id = $1 and tons_remaining > 0
+      order by cut_date, received_at, id
+      ${lock ? "for update" : ""}`,
     [woodTypeId],
   );
   return rows.map((r) => ({
@@ -54,7 +61,43 @@ async function loadWoodLots(q: Q, woodTypeId: number) {
     tonsRemaining: tons(r.tons_remaining),
     unitCostCents: money(r.unit_cost),
     docDate: asStr(r.doc_date).slice(0, 10),
+    cutDate: asStr(r.cut_date).slice(0, 10),
+    receivedAt: asStr(r.received_at),
   }));
+}
+
+export async function previewWoodConsume(
+  q: Q,
+  args: { woodTypeId: number; woodConsumedTons: string; asOfDate?: string },
+) {
+  const need = parseTons(args.woodConsumedTons);
+  const lots = await loadWoodLots(q, args.woodTypeId, false);
+  const snaps = lots.map((l) => ({ ...l }));
+  const today = (args.asOfDate ?? new Date().toISOString().slice(0, 10)).slice(0, 10);
+  try {
+    const { takes, fifoWoodCost } = consumeWoodFifo(snaps, need);
+    return {
+      ok: true as const,
+      fifoWoodCost: formatCents(fifoWoodCost),
+      takes: takes.map((t) => {
+        const lot = lots.find((l) => l.id === t.lotId);
+        const cut = t.cutDate;
+        return {
+          lotId: t.lotId,
+          takeTons: formatTons(t.takeTons),
+          cutDate: cut,
+          ageDaysNow: ageDaysNow(cut, today),
+          ageLabel: formatCalendarAge(cut, today),
+          remainingAfter: lot ? formatTons(lot.tonsRemaining - t.takeTons) : "0",
+        };
+      }),
+    };
+  } catch (e) {
+    if (e instanceof PlantError && e.code === "INSUFFICIENT_WOOD") {
+      return { ok: false as const, error: e.message, fifoWoodCost: null, takes: [] };
+    }
+    throw e;
+  }
 }
 
 export async function startBatch(
@@ -76,7 +119,7 @@ export async function startBatch(
     throw new PlantError("CHAMBER_BUSY", "Chamber is not available.");
   }
   const need = parseTons(args.woodConsumedTons);
-  const lots = await loadWoodLots(q, args.woodTypeId);
+  const lots = await loadWoodLots(q, args.woodTypeId, true);
   const { takes, fifoWoodCost } = consumeWoodFifo(lots, need);
 
   const batch = await one<{ id: number }>(

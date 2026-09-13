@@ -24,6 +24,7 @@ async function makeDb() {
   const v8 = readFileSync(join(root, "migrations/0008_auto_sift_export.sql"), "utf8");
   const v9 = readFileSync(join(root, "migrations/0009_pack_kg.sql"), "utf8");
   const v10 = readFileSync(join(root, "migrations/0010_dust_cut_files.sql"), "utf8");
+  const v11 = readFileSync(join(root, "migrations/0011_wood_cut_age.sql"), "utf8");
   await pg.exec(schema);
   await pg.exec(lookups);
   await pg.exec(erp);
@@ -33,6 +34,7 @@ async function makeDb() {
   await pg.exec(v8);
   await pg.exec(v9);
   await pg.exec(v10);
+  await pg.exec(v11);
   const q: Q = async <T = Record<string, unknown>>(text: string, params: unknown[] = []) => {
     const r = await pg.query(text, params);
     return r.rows as T[];

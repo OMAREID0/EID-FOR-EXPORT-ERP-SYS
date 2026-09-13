@@ -17,6 +17,7 @@ import {
 } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
 import { consumeCharcoalFifo, consumeWoodFifo } from "./fifo.ts";
+import { normalizeCutAge, type AgeInputUnit } from "./wood-age.ts";
 import {
   ACCOUNTS,
   ATTENDANCE_FACTOR,
@@ -355,6 +356,14 @@ export async function postOpening(
 
 /* ─────────────── wood ─────────────── */
 
+export type WoodAgePatch = {
+  weightTons: string;
+  ageUnit?: AgeInputUnit | string;
+  ageValue?: number | null;
+  notes?: string;
+  adminOverride?: boolean;
+};
+
 export async function postWoodDelivery(
   q: Q,
   args: {
@@ -366,6 +375,10 @@ export async function postWoodDelivery(
     notes: string;
     createdBy: string;
     clientNonce?: string;
+    ageUnit?: AgeInputUnit | string;
+    ageValue?: number | null;
+    adminOverride?: boolean;
+    patches?: WoodAgePatch[];
   },
 ) {
   const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
@@ -380,10 +393,44 @@ export async function postWoodDelivery(
       return { id: prev.id, totalAmount: String(prev.total_amount) };
     }
   }
-  const w = parseTons(args.weightTons);
   const p = parseCents(args.pricePerTon);
-  if (w <= 0n) throw new PlantError("INVALID_QTY", "Weight must be greater than zero.");
-  const totalR = tonsTimesPrice(w, p);
+  const rawPatches = args.patches?.length
+    ? args.patches
+    : [{
+        weightTons: args.weightTons,
+        ageUnit: args.ageUnit,
+        ageValue: args.ageValue,
+        notes: args.notes,
+        adminOverride: args.adminOverride,
+      }];
+  const assumed = !args.patches?.length && args.ageUnit == null;
+  const parts: { tons: bigint; age: ReturnType<typeof normalizeCutAge>; notes: string; assumed: boolean }[] = [];
+  let totalW = 0n;
+  for (const patch of rawPatches) {
+    const w = parseTons(patch.weightTons);
+    if (w <= 0n) throw new PlantError("INVALID_QTY", "Weight must be greater than zero.");
+    const age = normalizeCutAge({
+      receiptDate: args.docDate,
+      unit: patch.ageUnit ?? args.ageUnit ?? "NOW",
+      value: patch.ageValue ?? args.ageValue ?? 0,
+      adminOverride: patch.adminOverride ?? args.adminOverride,
+    });
+    parts.push({
+      tons: w,
+      age,
+      notes: (patch.notes ?? "").trim(),
+      assumed: assumed && patch.ageUnit == null,
+    });
+    totalW += w;
+  }
+  if (args.patches?.length) {
+    const header = args.weightTons ? parseTons(args.weightTons) : totalW;
+    if (header !== totalW) {
+      throw new PlantError("INVALID_QTY", "Patch weights must add up to the delivery weight.");
+    }
+  }
+  if (totalW <= 0n) throw new PlantError("INVALID_QTY", "Weight must be greater than zero.");
+  const totalR = tonsTimesPrice(totalW, p);
   const row = await one<{ id: number }>(
     q,
     `insert into wood_deliveries
@@ -393,7 +440,7 @@ export async function postWoodDelivery(
       args.docDate,
       args.supplierId,
       args.woodTypeId,
-      formatTons(w),
+      formatTons(totalW),
       formatCents(p),
       formatCents(totalR),
       args.notes,
@@ -401,11 +448,28 @@ export async function postWoodDelivery(
       args.createdBy,
     ],
   );
-  await q(
-    `insert into wood_lots (delivery_id, wood_type_id, unit_cost, tons_original, tons_remaining, doc_date)
-     values ($1,$2,$3,$4,$5,$6)`,
-    [row.id, args.woodTypeId, formatCents(p), formatTons(w), formatTons(w), args.docDate],
-  );
+  for (const part of parts) {
+    await q(
+      `insert into wood_lots
+        (delivery_id, wood_type_id, unit_cost, tons_original, tons_remaining, doc_date,
+         age_input_unit, age_input_value, cut_date, age_days_at_receipt, age_assumed, notes)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+      [
+        row.id,
+        args.woodTypeId,
+        formatCents(p),
+        formatTons(part.tons),
+        formatTons(part.tons),
+        args.docDate,
+        part.age.unit,
+        part.age.value,
+        part.age.cutDate,
+        part.age.ageDaysAtReceipt,
+        part.assumed,
+        part.notes,
+      ],
+    );
+  }
   await postJournal(q, {
     sourceType: "WoodDelivery",
     sourceId: row.id,

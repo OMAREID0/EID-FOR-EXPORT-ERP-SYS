@@ -2,6 +2,25 @@
 
 Product handbook: [README.md](README.md). Posting math and worked examples: [DOCS.md](DOCS.md).
 
+## 2026-09-14 — desktop package (PlantLedger.exe)
+
+Windows factory PC: double-click **PlantLedger.exe**. Books stay in `%AppData%\PlantLedger` (or `.\data` when `portable.lock` sits next to the exe). Replacing the exe does not wipe lots or cut dates. Local API is 127.0.0.1 only; a second instance focuses the first window.
+
+See [DESKTOP_README.md](DESKTOP_README.md). Posting math unchanged.
+
+---
+
+## 2026-09-13 — wood cut-date FIFO
+
+Wood lots store how old the **patch** was at receipt (Now / days / weeks / months). Kiln issue takes **oldest cut first**, not the earliest supplier invoice.
+
+- `cut_date` is computed and frozen on the lot. Current age = today − cut date.
+- One delivery can split into several patches (e.g. 8 t now + 12 t aged 6 months).
+- Existing lots: cut date = receipt date, flagged assumed.
+- Costing unchanged (FIFO layer cost on the same lots).
+
+---
+
 ## 2026-09-13 — docs pass
 
 Full plant-PC README plus `DOCS.md` (journals, dust cut, container lifecycle, March pin, T1–T17). No posting-math change.

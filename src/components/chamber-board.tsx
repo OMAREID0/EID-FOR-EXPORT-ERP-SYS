@@ -20,6 +20,7 @@ import {
 import {
   getClosePreview,
   getHomeSnapshot,
+  getWoodTakePreview,
   saveDirectCost,
   saveFinishBatch,
   saveStartBatch,
@@ -282,9 +283,35 @@ function StartModal({
   const [weight, setWeight] = useState("10000");
   const [date, setDate] = useState(todayISO());
   const [busy, setBusy] = useState(false);
+  const [preview, setPreview] = useState<Awaited<ReturnType<typeof getWoodTakePreview>> | null>(null);
   useEffect(() => {
     if (types[0]) setWoodTypeId(types[0].id);
   }, [types, chamberId]);
+  useEffect(() => {
+    if (chamberId == null) return;
+    let cancelled = false;
+    const tons = (() => {
+      try {
+        return kgInputToTons(weight);
+      } catch {
+        return "";
+      }
+    })();
+    if (!tons || !woodTypeId) {
+      setPreview(null);
+      return;
+    }
+    void getWoodTakePreview({ data: { woodTypeId, woodConsumedTons: tons, asOfDate: date } })
+      .then((p) => {
+        if (!cancelled) setPreview(p);
+      })
+      .catch(() => {
+        if (!cancelled) setPreview(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [chamberId, woodTypeId, weight, date]);
   return (
     <Modal open={chamberId != null} onOpenChange={(o) => !o && onClose()} title={tr("startBatch")}>
       <form
@@ -322,6 +349,21 @@ function StartModal({
         <Field label={tr("docDate")}>
           <DateInput value={date} onChange={(e) => setDate(e.target.value)} />
         </Field>
+        {preview?.takes?.length ? (
+          <div className="span-all text-sm text-ink-soft">
+            <p className="font-medium text-ink">{tr("issuePreview")}</p>
+            <ul className="mt-1 space-y-1">
+              {preview.takes.map((t) => (
+                <li key={t.lotId}>
+                  Lot {t.lotId} · {tr("cutDate")} {t.cutDate} · {t.ageLabel} ·{" "}
+                  <WeightPair tons={t.takeTons} kgLabel={tr("kg")} tonLabel={tr("ton")} />
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : preview && preview.ok === false ? (
+          <p className="span-all text-sm text-danger">{preview.error}</p>
+        ) : null}
         <div className="form-actions">
           <Button type="button" variant="ghost" onClick={onClose}>{tr("cancel")}</Button>
           <Button type="submit" disabled={busy}>{tr("confirm")}</Button>

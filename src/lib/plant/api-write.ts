@@ -22,6 +22,7 @@ import {
   postContainerCost,
   previewCloseBatch,
   previewContainerTake,
+  previewWoodConsume,
   createContainer,
   invoiceContainer,
   replacePackLines,
@@ -45,6 +46,13 @@ import { actor, actorAny, fail } from "./api-shared";
 import { assertBagName, assertBagWeightKg } from "./validate";
 
 
+const woodPatchZ = z.object({
+  weightTons: z.string(),
+  ageUnit: z.enum(["NOW", "DAYS", "WEEKS", "MONTHS"]),
+  ageValue: z.number().int(),
+  notes: z.string().optional(),
+});
+
 export const saveWoodDelivery = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator(
@@ -56,6 +64,9 @@ export const saveWoodDelivery = createServerFn({ method: "POST" })
       pricePerTon: z.string(),
       notes: z.string().optional(),
       clientNonce: z.string(),
+      ageUnit: z.enum(["NOW", "DAYS", "WEEKS", "MONTHS"]).optional(),
+      ageValue: z.number().int().optional(),
+      patches: z.array(woodPatchZ).optional(),
     }),
   )
   .handler(async ({ context, data }) => {
@@ -218,6 +229,25 @@ export const saveDirectCost = createServerFn({ method: "POST" })
         const s = await actor(q, context.userId, "expenses");
         return addBatchDirectCost(q, { ...data, createdBy: s.userId });
       });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const getWoodTakePreview = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator(z.object({
+    woodTypeId: z.number(),
+    woodConsumedTons: z.string(),
+    asOfDate: z.string().optional(),
+  }))
+  .handler(async ({ context, data }) => {
+    try {
+      const q = await getQ();
+      const s = await actorAny(q, context.userId, ["startBatch", "wood"]);
+      const p = await previewWoodConsume(q, data);
+      if (!can(s.role, "seeCost")) return { ...p, fifoWoodCost: null };
+      return p;
     } catch (e) {
       fail(e);
     }

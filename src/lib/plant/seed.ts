@@ -80,6 +80,8 @@ export async function seedDemo(q: Q) {
     notes: "Demo lemon delivery",
     createdBy: SEED_USER,
     clientNonce: "demo-wood-1",
+    ageUnit: "NOW",
+    ageValue: 0,
   });
 
   await postSupplierPayment(q, {

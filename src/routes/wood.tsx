@@ -4,7 +4,8 @@ import { Button, Card, CardGrid, DateInput, Field, Input, Modal, Money, PageHead
 import { createSupplier, createWoodType, listWood, saveSupplierPayment, saveWoodDelivery } from "@/lib/plant/api";
 import { locName } from "@/lib/plant/i18n";
 import { kgInputToTons, kgPriceToPerTon } from "@/lib/plant/units";
-import { displayMoney } from "@/lib/plant/decimal";
+import { displayMoney, formatTons, parseTons } from "@/lib/plant/decimal";
+import { formatCalendarAge, normalizeCutAge, type AgeInputUnit } from "@/lib/plant/wood-age";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -177,6 +178,8 @@ function WoodInner() {
   );
 }
 
+type AgePatch = { kg: string; unit: AgeInputUnit; value: string };
+
 export function DeliveryForm({
   onDone,
   lockTypeId,
@@ -186,10 +189,16 @@ export function DeliveryForm({
 }) {
   const { tr, boot, lang } = usePlant();
   const [docDate, setDocDate] = useState(todayISO());
-  const [weight, setWeight] = useState("10000");
   const [price, setPrice] = useState("2.00");
+  const [patches, setPatches] = useState<AgePatch[]>([{ kg: "10000", unit: "NOW", value: "0" }]);
   const types = boot?.woodTypes ?? [];
   const defaultType = lockTypeId ?? types[0]?.id;
+  const today = todayISO();
+
+  function setPatch(i: number, next: Partial<AgePatch>) {
+    setPatches((rows) => rows.map((r, n) => (n === i ? { ...r, ...next } : r)));
+  }
+
   return (
     <form
       className="form-grid"
@@ -198,15 +207,22 @@ export function DeliveryForm({
         e.preventDefault();
         const fd = new FormData(e.currentTarget);
         try {
+          const payload = patches.map((p) => ({
+            weightTons: kgInputToTons(p.kg),
+            ageUnit: p.unit,
+            ageValue: p.unit === "NOW" ? 0 : Number(p.value || "0"),
+          }));
+          const weightTons = formatTons(payload.reduce((s, p) => s + parseTons(p.weightTons), 0n));
           await saveWoodDelivery({
             data: {
               docDate,
               supplierId: Number(fd.get("supplierId")),
               woodTypeId: Number(fd.get("woodTypeId")),
-              weightTons: kgInputToTons(weight),
+              weightTons,
               pricePerTon: kgPriceToPerTon(price),
               notes: String(fd.get("notes") ?? ""),
               clientNonce: nonce(),
+              patches: payload,
             },
           });
           toast.success(tr("success"));
@@ -226,18 +242,81 @@ export function DeliveryForm({
         </Select>
         {lockTypeId != null ? <input type="hidden" name="woodTypeId" value={lockTypeId} /> : null}
       </Field>
-      <WeightInput
-        label={tr("weightKg")}
-        value={weight}
-        onChange={setWeight}
-      />
       <Field label={tr("pricePerKg")}>
         <Input value={price} onChange={(e) => setPrice(e.target.value)} inputMode="decimal" />
       </Field>
+      {patches.map((p, i) => {
+        let preview = "";
+        try {
+          const n = normalizeCutAge({
+            receiptDate: docDate,
+            unit: p.unit,
+            value: p.unit === "NOW" ? 0 : Number(p.value || "0"),
+          });
+          const at = n.ageDaysAtReceipt;
+          preview = `${tr("cutDate")}: ${n.cutDate} · ${tr("ageAtReceipt")}: ${at} ${tr("ageDays")}${
+            n.coercedToNow ? ` (${tr("coercedNow")})` : ""
+          }`;
+          if (docDate !== today) {
+            preview += ` · ${tr("currentAge")}: ${formatCalendarAge(n.cutDate, today)}`;
+          }
+        } catch (err) {
+          preview = err instanceof Error ? err.message : "";
+        }
+        return (
+          <div key={i} className="span-all rounded-[var(--radius-md)] border border-line p-3">
+            <p className="mb-2 text-xs font-medium tracking-wide text-ink-faint uppercase">
+              {tr("woodPatch")} {patches.length > 1 ? i + 1 : ""}
+            </p>
+            <div className="form-grid">
+              <WeightInput label={tr("weightKg")} value={p.kg} onChange={(kg) => setPatch(i, { kg })} />
+              <Field label={tr("woodAge")}>
+                <Select
+                  value={p.unit}
+                  onChange={(e) => setPatch(i, { unit: e.target.value as AgeInputUnit, value: e.target.value === "NOW" ? "0" : p.value })}
+                >
+                  <option value="NOW">{tr("ageNow")}</option>
+                  <option value="DAYS">{tr("ageDays")}</option>
+                  <option value="WEEKS">{tr("ageWeeks")}</option>
+                  <option value="MONTHS">{tr("ageMonths")}</option>
+                </Select>
+              </Field>
+              {p.unit !== "NOW" ? (
+                <Field label={p.unit === "DAYS" ? tr("ageDays") : p.unit === "WEEKS" ? tr("ageWeeks") : tr("ageMonths")}>
+                  <Input
+                    inputMode="numeric"
+                    value={p.value}
+                    onChange={(e) => setPatch(i, { value: e.target.value })}
+                  />
+                </Field>
+              ) : null}
+            </div>
+            {preview ? <p className="mt-2 text-sm text-ink-soft">{preview}</p> : null}
+            {patches.length > 1 ? (
+              <button
+                type="button"
+                className="mt-2 text-sm text-ink-faint underline-offset-2 hover:underline"
+                onClick={() => setPatches((rows) => rows.filter((_, n) => n !== i))}
+              >
+                {tr("removePatch")}
+              </button>
+            ) : null}
+          </div>
+        );
+      })}
+      <div className="span-all">
+        <Button
+          type="button"
+          variant="ghost"
+          onClick={() => setPatches((rows) => [...rows, { kg: "0", unit: "NOW", value: "0" }])}
+        >
+          {tr("addPatch")}
+        </Button>
+      </div>
       <p className="span-all text-sm text-ink-soft">
         {tr("computedTotal")}: {(() => {
           try {
-            const tons = Number(kgInputToTons(weight));
+            const tons = patches.reduce((s, p) => s + Number(kgInputToTons(p.kg || "0")), 0);
             const perTon = Number(kgPriceToPerTon(price));
             return displayMoney((tons * perTon).toFixed(2));
           } catch {

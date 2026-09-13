@@ -1,24 +1,53 @@
 import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { isDesktopMode, plantPaths } from "../../../desktop/data-dir.mjs";
 
 /** PLANT_DEMO=1 → in-memory PGLite and reseed on empty books. */
 export function isPlantDemo(): boolean {
   return (process.env.PLANT_DEMO ?? "").trim() === "1";
 }
 
+export function isPlantDesktop(): boolean {
+  return isDesktopMode();
+}
+
+export function plantRootDir(): string {
+  return plantPaths().root;
+}
+
 /**
  * File store for the plant books. Undefined means in-memory (demo).
- * Default: {cwd}/Data/plant  (Windows plant PC: next to the app).
+ * Dev/preview: {cwd}/Data/plant
+ * Desktop: %AppData%/PlantLedger/plant  (or ./data/plant when portable.lock sits next to the exe)
+ * Override: PLANT_DATA_DIR (the plant/ folder itself) or PLANT_ROOT.
  */
 export function plantDataDir(): string | undefined {
   if (isPlantDemo()) return undefined;
   const custom = process.env.PLANT_DATA_DIR?.trim();
   if (custom) return custom;
-  return join(process.cwd(), "Data", "plant");
+  return plantPaths().plant;
+}
+
+export function plantFilesDir(): string {
+  const custom = process.env.PLANT_FILES_DIR?.trim();
+  if (custom) return custom;
+  const plant = process.env.PLANT_DATA_DIR?.trim();
+  if (plant) return join(dirname(plant), "container-files");
+  return plantPaths().files;
+}
+
+export function plantBackupsDir(): string {
+  return plantPaths().backups;
 }
 
 export function ensurePlantDataDir(): string | undefined {
   const dir = plantDataDir();
   if (dir) mkdirSync(dir, { recursive: true });
+  const files = plantFilesDir();
+  mkdirSync(files, { recursive: true });
+  if (isPlantDesktop()) {
+    mkdirSync(plantBackupsDir(), { recursive: true });
+    mkdirSync(plantPaths().logs, { recursive: true });
+  }
   return dir;
 }

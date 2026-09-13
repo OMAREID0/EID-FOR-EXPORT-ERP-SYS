@@ -3,6 +3,7 @@ import {
   type Rate6,
   type Tons4,
   charcoalCogsLines,
+  formatTons,
   parseScaled,
   woodLayerCost,
 } from "./decimal.ts";
@@ -13,6 +14,9 @@ export type WoodLotSnap = {
   tonsRemaining: Tons4;
   unitCostCents: Cents;
   docDate: string;
+  /** Stored cut date. Falls back to docDate only for in-memory snaps. */
+  cutDate?: string;
+  receivedAt?: string;
 };
 
 export type CharcoalLotSnap = {
@@ -22,20 +26,37 @@ export type CharcoalLotSnap = {
   closedDocDate: string;
 };
 
+export function woodAgeKey(lot: WoodLotSnap): string {
+  const cut = (lot.cutDate ?? lot.docDate).slice(0, 10);
+  const recv = (lot.receivedAt ?? lot.docDate).slice(0, 19);
+  return `${cut}\t${recv}\t${String(lot.id).padStart(12, "0")}`;
+}
+
+/** Oldest cut first, then earlier receipt, then lot id. */
+export function sortWoodLotsOldestCut<T extends WoodLotSnap>(lots: T[]): T[] {
+  return [...lots].sort((a, b) => {
+    const ka = woodAgeKey(a);
+    const kb = woodAgeKey(b);
+    if (ka === kb) return 0;
+    return ka < kb ? -1 : 1;
+  });
+}
+
 export function consumeWoodFifo(lots: WoodLotSnap[], need: Tons4) {
   if (need <= 0n) {
     throw new PlantError("INVALID_QTY", "Wood consumed tons must be greater than zero.");
   }
-  const remaining = [...lots].sort((a, b) => {
-    if (a.docDate !== b.docDate) return a.docDate < b.docDate ? -1 : 1;
-    return a.id - b.id;
-  });
+  const remaining = sortWoodLotsOldestCut(lots);
+  const oldestCut = remaining.find((l) => l.tonsRemaining > 0)?.cutDate
+    ?? remaining.find((l) => l.tonsRemaining > 0)?.docDate
+    ?? null;
   let needLeft = need;
   const takes: {
     lotId: number;
     takeTons: Tons4;
     unitCostCents: Cents;
     layerCostCents: Cents;
+    cutDate: string;
   }[] = [];
   let cost = 0n;
   for (const lot of remaining) {
@@ -48,6 +69,7 @@ export function consumeWoodFifo(lots: WoodLotSnap[], need: Tons4) {
       takeTons: take,
       unitCostCents: lot.unitCostCents,
       layerCostCents: layerCost,
+      cutDate: (lot.cutDate ?? lot.docDate).slice(0, 10),
     });
     cost += layerCost;
     lot.tonsRemaining -= take;
@@ -56,7 +78,9 @@ export function consumeWoodFifo(lots: WoodLotSnap[], need: Tons4) {
   if (needLeft > 0n) {
     throw new PlantError(
       "INSUFFICIENT_WOOD",
-      "Insufficient wood of that type.",
+      oldestCut
+        ? `Insufficient wood of that type. Short ${formatTons(needLeft)} t. Oldest cut on hand: ${oldestCut}.`
+        : "Insufficient wood of that type.",
     );
   }
   return { takes, fifoWoodCost: cost };

@@ -1,0 +1,32 @@
+appId: com.plantledger.app
+productName: Plant Ledger
+copyright: Plant Ledger
+directories:
+  output: dist/desktop
+  buildResources: desktop
+files:
+  - desktop/**/*
+  - package.json
+  - "!**/node_modules/**"
+extraMetadata:
+  main: desktop/main.mjs
+extraResources:
+  - from: .output
+    to: nitro
+npmRebuild: false
+nodeGypRebuild: false
+electronLanguages:
+  - en-US
+win:
+  icon: desktop/icon.ico
+  target:
+    - target: portable
+      arch: [x64]
+portable:
+  artifactName: PlantLedger.exe
+linux:
+  target:
+    - target: dir
+      arch: [x64]
+asar: true
+forceCodeSigning: false
