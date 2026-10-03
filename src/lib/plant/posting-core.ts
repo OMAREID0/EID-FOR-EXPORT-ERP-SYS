@@ -5,7 +5,6 @@ import {
   costPerBag6,
   formatCents,
   formatKg,
-  formatPct4,
   formatRate6,
   formatTons,
   parseCents,
@@ -13,24 +12,16 @@ import {
   parseRate6,
   parseTons,
   tonsTimesPrice,
-  yieldPercent,
 } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
-import { consumeCharcoalFifo, consumeWoodFifo } from "./fifo.ts";
 import { normalizeCutAge, type AgeInputUnit } from "./wood-age.ts";
 import {
   ACCOUNTS,
-  ATTENDANCE_FACTOR,
-  BATCH_FLOW,
-  type Attendance,
-  type BatchStatus,
-  type ChamberStatus,
   type Direction,
   type LedgerSide,
   type PaymentMethod,
   type Role,
   type Wallet,
-  EXPORT_EXPENSE_CODES,
   paymentWallet,
   walletAccount,
 } from "./types.ts";
@@ -279,12 +270,14 @@ export async function ensureStaff(
     [userId],
   );
   if (existing[0]) return;
-  const count = await one<{ n: number }>(q, `select count(*)::int as n from plant_staff`);
-  const role: Role = count.n === 0 ? "Admin" : "SiteSupervisor";
+  const { SOLE_ADMIN_EMAIL } = await import("../auth/sole-admin.ts");
+  if ((email ?? "").trim().toLowerCase() !== SOLE_ADMIN_EMAIL) {
+    throw new PlantError("FORBIDDEN", "This plant has one admin. New accounts are closed.", 403);
+  }
   await q(
     `insert into plant_staff (user_id, display_name, email, role, language, is_active)
-     values ($1,$2,$3,$4,'en', true)`,
-    [userId, displayName || email || "User", email, role],
+     values ($1,$2,$3,'Admin','en', true)`,
+    [userId, displayName || email || "Admin", email],
   );
 }
 

@@ -490,7 +490,7 @@ function ContainerSheet({
   printKind: "pack" | "invoice" | null;
   setPrintKind: (k: "pack" | "invoice" | null) => void;
 }) {
-  const { tr, allow, boot, lang, role } = usePlant();
+  const { tr, allow, boot, role } = usePlant();
   const ship = doc.ship!;
   const preparing = ship.status === "Preparing";
   const headerEdit = preparing || (ship.status === "Shipped" && role === "Admin");
@@ -690,10 +690,14 @@ function ContainerSheet({
       {allow("seeProfit") && ship.status === "Shipped" ? (
         <Card>
           <p className="text-sm text-ink-soft">
-            {lang === "ar" ? "الهامش" : "Margin"}: <Money
+            Margin: <Money
               value={
                 ship.revenue_egp != null && ship.product_cogs != null && ship.logistics_cogs != null
-                  ? (Number(ship.revenue_egp) - Number(ship.product_cogs) - Number(ship.logistics_cogs)).toFixed(2)
+                  ? formatCents(
+                      parseCents(ship.revenue_egp) -
+                        parseCents(ship.product_cogs) -
+                        parseCents(ship.logistics_cogs),
+                    )
                   : null
               }
             />
@@ -1162,12 +1166,12 @@ function PrintDocs({
   kind: "pack" | "invoice";
   onClose: () => void;
 }) {
-  const { tr, lang } = usePlant();
+  const { tr } = usePlant();
   const company = doc.company;
   const ship = doc.ship;
   if (!company || !ship) return null;
   const tare = Number(company.default_bag_tare_kg ?? 0.3);
-  const slogan = lang === "ar" ? company.slogan_ar : company.slogan_en;
+  const slogan = company.slogan_en;
   const paid = parseCents(ship.amount_paid ?? "0");
   const due = parseCents(ship.revenue_egp ?? "0");
   const balance = due - paid;

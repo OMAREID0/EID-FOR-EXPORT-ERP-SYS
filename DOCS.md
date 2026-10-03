@@ -1,4 +1,4 @@
-# Plant Ledger — posting, math, and operations
+# eid erp — posting, math, and operations
 
 Companion to [README.md](README.md). This file is the plant-PC accounting handbook: what posts, how dust is cut, how a container lives, and the March pin.
 

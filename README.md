@@ -1,19 +1,17 @@
-# Plant Ledger — دفتر المصنع
+# eid erp — دفتر المصنع
 
-Single-site charcoal plant books: wood in, kilns, bags out, labor, cash, customers, and export documents.
+**eid erp** is the private plant ledger for **EID FOR EXPORT**. The full description of the system is [DESCRIPTION.md](DESCRIPTION.md). Posting math is [DOCS.md](DOCS.md). Version history is [CHANGELOG.md](CHANGELOG.md).
 
 | | |
 |---|---|
 | Currency | Egyptian pounds (EGP), integer piastres |
 | Costing | **FIFO only** |
-| Languages | English and Arabic (RTL), first-class |
-| Users | Email + password. No Google / X |
+| Language on screen | English. The Arabic dictionary stays in the source and is not shown. |
+| Users | One admin. Username and password. New accounts are closed. |
 | Store | PGLite folder `{AppDir}\Data\plant` (not a single `.db` file) |
-| Schema | `migrations/0002` … `0010` |
+| Schema | `migrations/0002` … `0011` |
 
 The app is a browser ledger with the same posting rules as the plant. First boot on an **empty** company record loads a pinned **March 2026** demo so every total can be checked to the piastre. After that, books **persist** across restarts.
-
-See [CHANGELOG.md](CHANGELOG.md) for v3–v10. See [DOCS.md](DOCS.md) for posting math, journals, and worked examples.
 
 ---
 
@@ -52,7 +50,7 @@ set PLANT_DEMO=1
 npm run start:plant:dev
 ```
 
-The demo login `admin@plant.local` is shown on the sign-in card **only** when `PLANT_DEMO=1`.
+When `PLANT_DEMO=1`, the sign-in card names the admin username. The password is not shown. That mode is an in-memory database, not the plant PC books.
 
 ### Backup / restore
 
@@ -64,19 +62,17 @@ The demo login `admin@plant.local` is shown on the sign-in card **only** when `P
 
 ## Sign in
 
-Email and password only.
-
-1. If the plant has **no users yet**, choose **Need the first admin account? Create it**. That first account is **Admin**.
-2. After any user exists, public sign-up is closed (403). Create further logins on **Staff**.
-3. Sign in with email and password.
+One admin. The form asks for a username and a password. Public sign-up, extra staff logins, and Google / X sign-in are closed. Staff does not create accounts.
 
 Kiln **workers** (attendance / wages) are not login users. Create them on **Labor**.
 
-The last Admin cannot be demoted.
+The last Admin cannot be demoted. With one account, that rule is already satisfied. The username and the closed-account rules are described in [DESCRIPTION.md](DESCRIPTION.md). The password is not written there.
 
 ---
 
 ## Roles
+
+The books still know three roles. Only the admin account can sign in, so Accountant and Site supervisor are not separate logins. The table is what each role would see if a session carried that role.
 
 | Role | Sees and can do | Hidden |
 |---|---|---|
@@ -98,7 +94,7 @@ Mobile tabs:
 
 | Area | What it covers |
 |---|---|
-| **Home** | Company name + slogan, vault / wood / bags / month revenue, cash View A, inventory-adjusted View B, grouped chart. Sentence on Home: cash net is not accounting net |
+| **Home** | Company name and slogan, year and month. Vault, wood on hand, bags on hand, kilns on the fire. Twelve month columns for the selected year beside Revenue, Spend, and Net. The months table is full width under that. See [DESCRIPTION.md](DESCRIPTION.md). |
 | **Chambers** | Line 1 / Line 2, eight kilns, same paper. Title **Chamber n** full and centered. Start / Open under the name |
 | **Labor** | Excel-like month sheet (Egypt weekend Fri+Sat), Today pin, add workers, pay wages |
 | **Woods** | Species hub, deliveries, supplier **payable**, create wood types |
@@ -110,7 +106,7 @@ Mobile tabs:
 | **Expenses** | Period factory costs. Credit on account **requires** a supplier |
 | **Treasury** | Vault and bank, opening book for the selected wallet, date range |
 | **Reports** | Month + year picker, CSV (not Excel), print layout |
-| **Staff** | Login users, display name, add user, roles |
+| **Staff** | The admin account, read-only. New accounts cannot be added. |
 | **Settings** | Company, **Dust percent of bags**, backup / restore, **Zero all books** (Admin), T1–T17 |
 
 There is **no Ledgers screen**. Posted journals still exist in the database and in backup.
@@ -367,10 +363,10 @@ npm run typecheck
 - Pack math lives in `src/lib/plant/pack-math.ts`. Preview and `shipContainer` both call `planPack()`.
 - FIFO consumption and posting math are frozen except sale/export COGS, which peel dust cost out of the consumed yard value.
 - New SQL files need a process restart so the glob applies them.
-- Desktop / Electron packaging is **not** started.
+- Desktop packaging is described in [DESKTOP_README.md](DESKTOP_README.md). The window title is eid erp. The data folder name stays `PlantLedger`.
 
 ---
 
 ## License / repo
 
-Private plant books. GitHub: [The-Zenitsu/plant-ledger](https://github.com/The-Zenitsu/plant-ledger).
+Private plant books. GitHub: [The-Zenitsu/EID-FOR-EXPORT-ERP-SYS](https://github.com/The-Zenitsu/EID-FOR-EXPORT-ERP-SYS).

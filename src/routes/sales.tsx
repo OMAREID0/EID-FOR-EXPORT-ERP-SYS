@@ -329,7 +329,7 @@ function InvoicePrint({
   const sale = doc.sale;
   const company = doc.company;
   if (!sale || !company) return null;
-  const slogan = lang === "ar" ? company.slogan_ar : company.slogan_en;
+  const slogan = company.slogan_en;
   const bags = Number(sale.quantity_bags);
   const lineTotal = bagsTimesPrice(bags, parseCents(sale.unit_price));
   const paid = parseCents(sale.amount_paid);
@@ -402,16 +402,16 @@ function SaleSheet({
 }) {
   const { tr } = usePlant();
   const sale = doc.sale;
-  if (!sale) return null;
-  const bags = Number(sale.quantity_bags);
-  const total = bagsTimesPrice(bags, parseCents(sale.unit_price));
-  const paid = parseCents(sale.amount_paid);
+  const bags = sale ? Number(sale.quantity_bags) : 0;
+  const total = sale ? bagsTimesPrice(bags, parseCents(sale.unit_price)) : 0n;
+  const paid = sale ? parseCents(sale.amount_paid) : 0n;
   const remaining = total - paid;
   const [amount, setAmount] = useState(() => (remaining > 0n ? formatCents(remaining) : ""));
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     setAmount(remaining > 0n ? formatCents(remaining) : "");
-  }, [sale.id, sale.amount_paid]);
+  }, [sale?.id, sale?.amount_paid, remaining]);
+  if (!sale) return null;
   const status = paid <= 0n ? "unpaid" : remaining <= 0n ? "paid" : "partial";
   return (
     <Modal open onOpenChange={(o) => !o && onClose()} title={`${tr("saleLedger")} #${sale.id}`} wide>

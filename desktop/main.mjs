@@ -1,5 +1,5 @@
 /**
- * Plant Ledger desktop shell.
+ * eid erp desktop shell.
  * Window + local API on 127.0.0.1 only. Data stays in AppData or .\data.
  */
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
@@ -211,7 +211,7 @@ if (!gotLock) {
     if (!takeFileLock()) {
       dialog.showErrorBox(
         PRODUCT_NAME,
-        "Plant Ledger is already open, or another copy is using this data folder.\nClose the other window first.",
+        "eid erp is already open, or another copy is using this data folder.\nClose the other window first.",
       );
       app.quit();
       return;

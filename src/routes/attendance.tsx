@@ -33,7 +33,7 @@ function daysInMonth(year: number, month: number) {
 }
 
 function LaborSheet() {
-  const { tr, lang, allow, reload } = usePlant();
+  const { tr, allow, reload } = usePlant();
   const now = new Date();
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
@@ -81,12 +81,10 @@ function LaborSheet() {
     todayCol.current?.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
   }, [year, month, dayIso, todayIso]);
 
-  const weekday = lang === "ar"
-    ? ["ح", "ن", "ث", "ر", "خ", "ج", "س"]
-    : ["S", "M", "T", "W", "T", "F", "S"];
+  const weekday = ["S", "M", "T", "W", "T", "F", "S"];
 
   const dayLogs = (data?.logs ?? []).filter((l) => l.doc_date === dayIso);
-  const monthLabel = new Date(Date.UTC(year, month - 1, 1)).toLocaleDateString(lang === "ar" ? "ar" : "en", {
+  const monthLabel = new Date(Date.UTC(year, month - 1, 1)).toLocaleDateString("en", {
     month: "long",
     year: "numeric",
     timeZone: "UTC",
@@ -96,10 +94,10 @@ function LaborSheet() {
     <PageStack>
       <PageHead title={tr("labor")} sub={monthLabel}>
           <Button type="button" variant="ghost" className="min-h-11 w-11 px-0" onClick={() => shift(-1)}>
-            <ChevronLeft className="size-4 rtl:rotate-180" />
+            <ChevronLeft className="size-4" />
           </Button>
           <Button type="button" variant="ghost" className="min-h-11 w-11 px-0" onClick={() => shift(1)}>
-            <ChevronRight className="size-4 rtl:rotate-180" />
+            <ChevronRight className="size-4" />
           </Button>
           <Button type="button" variant="ghost" onClick={jumpToday}>{tr("today")}</Button>
           {allow("users") || allow("laborPayout") ? (

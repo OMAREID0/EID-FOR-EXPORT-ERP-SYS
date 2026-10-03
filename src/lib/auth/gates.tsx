@@ -105,14 +105,16 @@ export function UserButton() {
         <img
           src={user.profileImageUrl}
           alt=""
+          width={32}
+          height={32}
           className="h-8 w-8 rounded-full object-cover"
         />
       ) : (
-        <span className="grid h-8 w-8 place-items-center rounded-full bg-black/10 text-sm font-medium dark:bg-white/20">
+        <span className="grid h-8 w-8 place-items-center rounded-full bg-ash text-sm font-medium text-bone">
           {label.charAt(0).toUpperCase()}
         </span>
       )}
-      <span className="text-sm font-medium">{label}</span>
+      <span className="text-sm text-bone">{label}</span>
       {authEnabled && !gateSession && (
         <button
           type="button"
@@ -122,7 +124,7 @@ export function UserButton() {
             // Success navigates away; on failure re-enable so it can be retried.
             void signOut().catch(() => setSigningOut(false));
           }}
-          className="cursor-pointer text-sm underline-offset-4 opacity-70 hover:underline disabled:cursor-wait disabled:no-underline"
+          className="inline-flex min-h-11 items-center px-3 text-sm text-clay hover:text-bone disabled:opacity-40"
         >
           {signingOut ? "Signing out…" : "Sign out"}
         </button>

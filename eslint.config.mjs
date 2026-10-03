@@ -42,6 +42,13 @@ export default tseslint.config(
       "@typescript-eslint/no-explicit-any": "off",
     },
   },
+  // Electron preload is CommonJS on purpose.
+  {
+    files: ["desktop/**/*.cjs"],
+    rules: {
+      "@typescript-eslint/no-require-imports": "off",
+    },
+  },
   // Disable rules that conflict with Prettier formatting.
   prettier,
 );

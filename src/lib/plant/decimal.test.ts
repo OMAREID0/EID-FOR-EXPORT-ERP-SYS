@@ -2,9 +2,14 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   DEMO,
+  bagPriceFromPerKg,
+  bagsFromKg,
   bagsTimesCostPerBag,
   bagsTimesPrice,
   bagsToTons,
+  allocateByWeight,
+  parseBags3,
+  perKgFromBagPrice,
   charcoalCogsLines,
   costPerBag6,
   displayMoney,
@@ -118,6 +123,36 @@ describe("demo formulas T13-T16", () => {
     assert.equal(formatScaled(pull.yardBags3, 3), "1.176");
     assert.equal(formatKg(pull.yardKg), "23.520");
     assert.equal(formatKg(pull.dustKg), "3.520");
+    const pull0 = yardPullFromGoodKg(parseKg("1.001"), parseKg("20"), "0");
+    assert.ok(pull0.yardKg >= parseKg("1.001"));
+    assert.equal(pull0.dustKg, 0n);
+    assert.equal(formatCents(bagsTimesPrice(1.5, parseCents("10.00"))), "15.00");
+  });
+  it("multi-lot COGS never goes negative when each line rounds up", () => {
+    const takes = Array.from({ length: 10 }, (_, i) => ({
+      lotId: i + 1,
+      bags: 1,
+      costPerBag6: parseRate6("0.005000"),
+    }));
+    const lines = charcoalCogsLines(takes);
+    const sum = lines.reduce((s, l) => s + l.cogsCents, 0n);
+    assert.equal(sum, 5n);
+    for (const l of lines) assert.ok(l.cogsCents >= 0n);
+    const shares = allocateByWeight(Array.from({ length: 10 }, () => 1n), 5n);
+    assert.equal(shares.reduce((s, n) => s + n, 0n), 5n);
+    assert.ok(shares.every((n) => n >= 0n));
+  });
+
+  it("dust price per kg and bag count stay on integer piastres", () => {
+    const ten = parseKg("10.000");
+    assert.equal(formatCents(bagPriceFromPerKg(parseCents("8.33"), ten)), "83.30");
+    assert.equal(formatCents(perKgFromBagPrice(parseCents("80.00"), ten)), "8.00");
+    assert.equal(formatScaled(bagsFromKg(parseKg("100.000"), ten), 3), "10.000");
+    assert.equal(formatScaled(bagsFromKg(parseKg("15.000"), parseKg("20.000")), 3), "0.750");
+    assert.equal(formatCents(bagsTimesPrice(1.176, parseCents("250.00"))), "294.00");
+    // The literal is intentionally not an exact binary float: parseBags3 must still land on 1.176.
+    // eslint-disable-next-line no-loss-of-precision
+    assert.equal(parseBags3(1.1759999999999998), 1176n);
   });
 });
 

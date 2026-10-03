@@ -121,7 +121,7 @@ export const saveBagType = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
-        const s = await actorAny(q, context.userId, ["sales", "settings"]);
+        await actorAny(q, context.userId, ["sales", "settings"]);
         assertBagWeightKg(data.weightKg);
         parseCents(data.unitPrice);
         const nameEn = data.nameEn.trim();
@@ -824,7 +824,7 @@ export const saveDeleteContainer = createServerFn({ method: "POST" })
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
-        const s = await actorAny(q, context.userId, ["export", "reopen"]);
+        const s = await actor(q, context.userId, "reopen");
         return deleteContainer(q, {
           shipmentId: data.shipmentId,
           docDate: data.docDate,

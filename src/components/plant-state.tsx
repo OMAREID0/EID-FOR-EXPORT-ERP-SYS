@@ -1,4 +1,4 @@
-import { bootstrapPlant, setLanguage } from "@/lib/plant/api";
+import { bootstrapPlant } from "@/lib/plant/api";
 import type { Lang } from "@/lib/plant/i18n";
 import { t, type DictKey } from "@/lib/plant/i18n";
 import { can, navFor, type Permission } from "@/lib/plant/rbac";
@@ -43,25 +43,18 @@ export function PlantState({ children }: { children: ReactNode }) {
     void reload();
   }, [reload]);
 
-  const lang: Lang = boot?.staff.language === "ar" ? "ar" : "en";
-  const role: Role = (boot?.staff.role as Role) ?? "SiteSupervisor";
+  const lang: Lang = "en";
+  const role: Role = (boot?.staff.role as Role) ?? "Admin";
 
-  const setLang = useCallback(
-    (l: Lang) => {
-      setBoot((prev) =>
-        prev ? { ...prev, staff: { ...prev.staff, language: l } } : prev,
-      );
-      void setLanguage({ data: { language: l } });
-      document.documentElement.lang = l === "ar" ? "ar" : "en";
-      document.documentElement.dir = l === "ar" ? "rtl" : "ltr";
-    },
-    [],
-  );
+  const setLang = useCallback((_l: Lang) => {
+    document.documentElement.lang = "en";
+    document.documentElement.dir = "ltr";
+  }, []);
 
   useEffect(() => {
-    document.documentElement.lang = lang === "ar" ? "ar" : "en";
-    document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
-  }, [lang]);
+    document.documentElement.lang = "en";
+    document.documentElement.dir = "ltr";
+  }, []);
 
   const value = useMemo<Ctx>(
     () => ({

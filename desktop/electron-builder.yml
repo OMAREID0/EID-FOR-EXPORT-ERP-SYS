@@ -1,6 +1,6 @@
 appId: com.plantledger.app
-productName: Plant Ledger
-copyright: Plant Ledger
+productName: eid erp
+copyright: eid erp
 directories:
   output: dist/desktop
   buildResources: desktop

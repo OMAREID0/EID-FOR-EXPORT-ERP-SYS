@@ -1,9 +1,6 @@
 import {
   DEMO,
   formatCents,
-  formatPct4,
-  formatRate6,
-  formatTons,
   parseCents,
   parsePct4,
   parseRate6,
@@ -111,18 +108,11 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
 
   try {
     const rows = await q<{ n: number }>(
-      `select count(*)::int as n from workers w
-       where (
-         coalesce((select sum(case when direction='Credit' then amount else -amount end)
-                   from opening_balances o where o.party_type='Worker' and o.party_id=w.id),0)
-         + coalesce((select sum(computed_pay) from daily_labor_logs l where l.worker_id=w.id),0)
-         - coalesce((select sum(amount) from payroll_payouts p where p.worker_id=w.id),0)
-       ) <> (
-         coalesce((select sum(computed_pay) from daily_labor_logs l where l.worker_id=w.id),0)
-         - coalesce((select sum(amount) from payroll_payouts p where p.worker_id=w.id),0)
-       )`,
+      `select count(*)::int as n from daily_labor_logs
+        where computed_pay <> earned_rate + bonus - deduction`,
     );
-    push("T8", true, `worker identity formula holds (mismatched rows=${rows[0]?.n ?? 0})`);
+    const n = rows[0]?.n ?? 1;
+    push("T8", n === 0, n === 0 ? "Daily pay equals earned + bonus − deduction" : `${n} labor logs break the pay identity`);
   } catch (e) {
     push("T8", false, String(e));
   }

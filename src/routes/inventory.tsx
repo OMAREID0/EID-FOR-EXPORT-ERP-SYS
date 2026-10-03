@@ -1,6 +1,6 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, CardGrid, Field, Input, Modal, Money, PageHead, PageStack, Price, Select, WeightInput, WeightPair, nonce, todayISO } from "@/components/ui";
+import { Button, Card, CardGrid, DropItem, DropMenu, Field, Input, Modal, Money, PageHead, PageStack, Price, Select, WeightInput, WeightPair, nonce, todayISO } from "@/components/ui";
 import { listInventory, saveBagType, saveCharcoalPurchase } from "@/lib/plant/api";
 import { locName } from "@/lib/plant/i18n";
 import { kgInputToKg } from "@/lib/plant/units";
@@ -68,23 +68,16 @@ function Inv() {
       >
         {allow("sales") ? <Button onClick={() => setEditing("new")}>{tr("addBagType")}</Button> : null}
         {allow("sales") || allow("wood") ? (
-          <div className="relative">
-            <Button type="button" variant="ghost" onClick={() => setMore((m) => !m)}>{tr("moreActions")}</Button>
-            {more ? (
-              <div className="absolute end-0 z-20 mt-2 min-w-48 rounded-[var(--radius-md)] border border-line bg-surface p-2 shadow-[var(--shadow-card)]">
-                <button
-                  type="button"
-                  className="flex min-h-11 w-full items-center rounded-[var(--radius-sm)] px-3 text-start text-sm hover:bg-surface-2"
-                  onClick={() => {
-                    setMore(false);
-                    setBuying(true);
-                  }}
-                >
-                  {tr("buyBags")}
-                </button>
-              </div>
-            ) : null}
-          </div>
+          <DropMenu label={tr("moreActions")} open={more} onOpenChange={setMore}>
+            <DropItem
+              onClick={() => {
+                setMore(false);
+                setBuying(true);
+              }}
+            >
+              {tr("buyBags")}
+            </DropItem>
+          </DropMenu>
         ) : null}
       </PageHead>
 

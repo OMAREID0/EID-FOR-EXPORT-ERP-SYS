@@ -1,7 +1,17 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { Badge, Button, Card, CardGrid, DateInput, EmptyState, Field, Input, Modal, Money, PageHead, PageStack, Price, Select, WeightPair, nonce, todayISO } from "@/components/ui";
-import { bagsTimesPrice, displayMoney, formatCents, parseCents } from "@/lib/plant/decimal";
+import {
+  bagPriceFromPerKg,
+  bagsFromKg,
+  bagsTimesPrice,
+  displayMoney,
+  formatCents,
+  formatScaled,
+  parseCents,
+  parseKg,
+  perKgFromBagPrice,
+} from "@/lib/plant/decimal";
 import { getBagStock, getSaleInvoice, listDust, saveBagType, saveSale, saveSalePayment } from "@/lib/plant/api";
 import { locName } from "@/lib/plant/i18n";
 import { createFileRoute } from "@tanstack/react-router";
@@ -220,6 +230,30 @@ function DustPriceForm({
   );
 }
 
+function defaultPricePerKg(defaultPrice: string, bagWeightKg: string): string {
+  try {
+    const kg = parseKg(bagWeightKg);
+    const bag = parseCents(defaultPrice || "0");
+    if (kg <= 0n || bag <= 0n) return "8.00";
+    return formatCents(perKgFromBagPrice(bag, kg));
+  } catch {
+    return "8.00";
+  }
+}
+
+function quoteDustSale(qtyKg: string, perKg: string, bagWeightKg: string): { quantityBags: number; bagPrice: string } {
+  try {
+    const bagKg = parseKg(bagWeightKg);
+    if (bagKg <= 0n) return { quantityBags: 0, bagPrice: "0.00" };
+    return {
+      quantityBags: Number(formatScaled(bagsFromKg(parseKg(qtyKg || "0"), bagKg), 3)),
+      bagPrice: formatCents(bagPriceFromPerKg(parseCents(perKg || "0"), bagKg)),
+    };
+  } catch {
+    return { quantityBags: 0, bagPrice: "0.00" };
+  }
+}
+
 function DustSaleForm({
   kgOnHand,
   bagsOnHand,
@@ -235,17 +269,16 @@ function DustSaleForm({
 }) {
   const { tr, boot } = usePlant();
   const fines = (boot?.grades ?? []).find((g) => g.code === "fines");
-  const lotKg = Number(bagWeightKg) || 10;
-  const defaultPerKg =
-    Number(defaultPrice) > 0 && lotKg > 0 ? (Number(defaultPrice) / lotKg).toFixed(2) : "8.00";
+  const defaultPerKg = defaultPricePerKg(defaultPrice, bagWeightKg);
   const [qtyKg, setQtyKg] = useState("100");
   const [unitPriceKg, setUnitPriceKg] = useState(defaultPerKg);
   const [amountPaid, setAmountPaid] = useState("0.00");
   const [method, setMethod] = useState<"CashVault" | "Bank" | "CreditOnAccount">("CreditOnAccount");
   const [stock, setStock] = useState<number | null>(bagsOnHand);
   const [busy, setBusy] = useState(false);
-  const quantityBags = lotKg > 0 ? Number(qtyKg) / lotKg : 0;
-  const bagPrice = (Number(unitPriceKg) * lotKg).toFixed(2);
+  const quoted = quoteDustSale(qtyKg, unitPriceKg, bagWeightKg);
+  const quantityBags = quoted.quantityBags;
+  const bagPrice = quoted.bagPrice;
 
   useEffect(() => {
     if (!fines) return;
@@ -342,16 +375,16 @@ function DustSheet({
 }) {
   const { tr } = usePlant();
   const sale = doc.sale;
-  if (!sale) return null;
-  const bags = Number(sale.quantity_bags);
-  const total = bagsTimesPrice(bags, parseCents(sale.unit_price));
-  const paid = parseCents(sale.amount_paid);
+  const bags = sale ? Number(sale.quantity_bags) : 0;
+  const total = sale ? bagsTimesPrice(bags, parseCents(sale.unit_price)) : 0n;
+  const paid = sale ? parseCents(sale.amount_paid) : 0n;
   const remaining = total - paid;
   const [amount, setAmount] = useState(() => (remaining > 0n ? formatCents(remaining) : ""));
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     setAmount(remaining > 0n ? formatCents(remaining) : "");
-  }, [sale.id, sale.amount_paid]);
+  }, [sale?.id, sale?.amount_paid, remaining]);
+  if (!sale) return null;
   const status = paid <= 0n ? "unpaid" : remaining <= 0n ? "paid" : "partial";
   return (
     <Modal open onOpenChange={(o) => !o && onClose()} title={`${tr("saleLedger")} #${sale.id}`} wide>
@@ -456,7 +489,7 @@ function DustInvoice({
   const sale = doc.sale;
   const company = doc.company;
   if (!sale || !company) return null;
-  const slogan = lang === "ar" ? company.slogan_ar : company.slogan_en;
+  const slogan = company.slogan_en;
   const bags = Number(sale.quantity_bags);
   const lineTotal = bagsTimesPrice(bags, parseCents(sale.unit_price));
   const paid = parseCents(sale.amount_paid);

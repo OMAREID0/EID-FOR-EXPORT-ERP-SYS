@@ -1,7 +1,7 @@
 import { AuthScreen, AuthSplash } from "@/components/auth-screen";
 import { UserButton } from "@/lib/auth/gates";
 import { useCurrentUserState } from "@/lib/auth/use-current-user";
-import { t, type DictKey } from "@/lib/plant/i18n";
+import { type DictKey } from "@/lib/plant/i18n";
 import { primaryNav } from "@/lib/plant/rbac";
 import { cn } from "@/lib/utils";
 import { Link, useRouterState } from "@tanstack/react-router";
@@ -21,7 +21,7 @@ import {
   Users,
   Wallet,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { PlantState, useNav, usePlant } from "./plant-state";
 import { Button } from "./ui";
 
@@ -57,14 +57,54 @@ function ShellInner({ children }: { children: ReactNode }) {
 }
 
 function LoadedShell({ children }: { children: ReactNode }) {
-  const { tr, lang, setLang, boot, loading, error, role } = usePlant();
+  const { tr, boot, loading, error, role } = usePlant();
   const items = useNav();
   const path = useRouterState({ select: (s) => s.location.pathname });
   const [more, setMore] = useState(false);
+  const navRef = useRef<HTMLElement>(null);
+  const [mark, setMark] = useState({ top: 0, height: 0, left: 0, on: false });
+  const dest = items.map((it) => it.to).join("|");
+  const showShell = !(loading && !boot) && !error;
+
+  useLayoutEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    const place = () => {
+      const active = nav.querySelector<HTMLElement>("[data-active='true']");
+      if (!active) {
+        setMark((prev) => (prev.on ? { ...prev, on: false } : prev));
+        return;
+      }
+      const next = {
+        top: active.offsetTop,
+        height: active.offsetHeight,
+        left: active.offsetLeft,
+        on: true,
+      };
+      setMark((prev) =>
+        prev.top === next.top && prev.height === next.height && prev.left === next.left && prev.on
+          ? prev
+          : next,
+      );
+    };
+    place();
+    const ro = new ResizeObserver(place);
+    ro.observe(nav);
+    return () => ro.disconnect();
+  }, [path, dest, showShell]);
+
+  useEffect(() => {
+    if (!more) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMore(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [more]);
 
   if (loading && !boot) {
     return (
-      <div className="grid min-h-dvh place-items-center bg-bg px-4 text-center">
+      <div className="grid min-h-dvh place-items-center bg-bg px-6 text-center">
         <div>
           <p className="font-display text-3xl tracking-tight text-ink">{tr("app")}</p>
           <p className="mt-1 text-sm text-ink-soft">{tr("demoPinned")}</p>
@@ -90,7 +130,12 @@ function LoadedShell({ children }: { children: ReactNode }) {
           <p className="font-display text-2xl leading-none tracking-tight">{tr("app")}</p>
           <p className="mt-1 text-xs text-rail-muted">{tr("tagline")}</p>
         </div>
-        <nav className="plant-nav">
+        <nav className="plant-nav" ref={navRef}>
+          <span
+            className="nk-nav-mark"
+            style={{ top: mark.top, height: mark.height, left: mark.left, opacity: mark.on ? 1 : 0 }}
+            aria-hidden="true"
+          />
           {items.map((it) => {
             const Icon = ICONS[it.key] ?? Home;
             const active = it.to === "/" ? path === "/" : path.startsWith(it.to);
@@ -98,10 +143,11 @@ function LoadedShell({ children }: { children: ReactNode }) {
               <Link
                 key={it.to}
                 to={it.to}
+                data-active={active ? "true" : undefined}
                 className={cn(
-                  "flex min-h-11 items-center gap-2 rounded-[var(--radius-sm)] px-3 text-sm",
+                  "flex min-h-11 items-center gap-2 px-4 text-sm",
                   it.child && "ms-4",
-                  active ? "bg-rail-raised text-rail-fg" : "text-rail-muted hover:bg-rail-raised hover:text-rail-fg",
+                  active ? "text-bone" : "text-clay hover:text-bone",
                 )}
               >
                 <Icon className="size-4" />
@@ -126,13 +172,6 @@ function LoadedShell({ children }: { children: ReactNode }) {
               {tr("demoChip")}
             </span>
           ) : null}
-          <button
-            type="button"
-            className="min-h-11 rounded-full border border-line px-3 text-sm"
-            onClick={() => setLang(lang === "en" ? "ar" : "en")}
-          >
-            {lang === "en" ? "العربية" : "English"}
-          </button>
           <UserButton />
         </div>
       </header>
@@ -170,28 +209,28 @@ function LoadedShell({ children }: { children: ReactNode }) {
       </nav>
 
       {more ? (
-        <div className="fixed inset-0 z-40 lg:hidden">
-          <button className="absolute inset-0 bg-ink/40" type="button" onClick={() => setMore(false)} />
-          <div className="absolute inset-x-0 bottom-0 rounded-t-[var(--radius-xl)] bg-surface p-5 pb-8">
-            <div className="more-grid">
-              {items.map((it) => (
+        <div className="nk-more" role="dialog" aria-modal="true" aria-label={tr("more")}>
+          <div className="nk-more-bar">
+            <p className="font-display text-lg">{tr("app")}</p>
+            <Button variant="ghost" onClick={() => setMore(false)}>
+              {tr("cancel")}
+            </Button>
+          </div>
+          <nav className="nk-more-nav">
+            {items.map((it) => {
+              const active = it.to === "/" ? path === "/" : path.startsWith(it.to);
+              return (
                 <Link
                   key={it.to}
                   to={it.to}
                   onClick={() => setMore(false)}
-                  className={cn(
-                    "flex min-h-11 items-center rounded-[var(--radius-md)] border border-line px-3 text-sm",
-                    it.child && "ms-3",
-                  )}
+                  className={cn("nk-more-link", active && "is-active", it.child && "is-child")}
                 >
                   {tr(it.key as DictKey)}
                 </Link>
-              ))}
-            </div>
-            <Button className="mt-3 w-full" variant="ghost" onClick={() => setMore(false)}>
-              {tr("cancel")}
-            </Button>
-          </div>
+              );
+            })}
+          </nav>
         </div>
       ) : null}
     </div>
@@ -201,5 +240,3 @@ function LoadedShell({ children }: { children: ReactNode }) {
 export function AppShell({ children }: { children: ReactNode }) {
   return <ShellInner>{children}</ShellInner>;
 }
-
-void t;

@@ -42,6 +42,8 @@ describe("normalizeCutAge", () => {
     const n = normalizeCutAge({ receiptDate: "2026-03-31", unit: "MONTHS", value: 1 });
     assert.equal(n.cutDate, "2026-02-28");
     assert.equal(addMonthsIso("2024-03-31", -1), "2024-02-29");
+    assert.equal(addMonthsIso("2026-01-31", -1), "2025-12-31");
+    assert.equal(addMonthsIso("0000-03-31", -3), "-0001-12-31");
   });
   it("coerce zero weeks to NOW", () => {
     const n = normalizeCutAge({ receiptDate: "2026-09-13", unit: "WEEKS", value: 0 });

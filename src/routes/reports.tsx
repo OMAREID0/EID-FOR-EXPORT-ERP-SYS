@@ -97,7 +97,6 @@ function Inner() {
             ) : null}
           </dl>
         ) : null}
-        <p className="text-sm text-ink-soft">{tr("notProfitHint")}</p>
         <div className="page-actions print:hidden">
           <Button onClick={() => void monthCsv()}>{tr("reportMonth")} — {tr("csv")}</Button>
           <Button variant="ghost" onClick={() => void party("supplier")}>{tr("supplierLedger")}</Button>

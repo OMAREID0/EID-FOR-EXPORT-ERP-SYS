@@ -34,7 +34,9 @@ export function parseIsoDate(iso: string): { y: number; m: number; d: number } {
 }
 
 export function formatIsoDate(y: number, m: number, d: number): string {
-  return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  const sign = y < 0 ? "-" : "";
+  const yy = String(Math.abs(y)).padStart(4, "0");
+  return `${sign}${yy}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 
 export function isLeap(y: number): boolean {
@@ -63,8 +65,9 @@ export function addDaysIso(iso: string, delta: number): string {
 export function addMonthsIso(iso: string, deltaMonths: number): string {
   const { y, m, d } = parseIsoDate(iso);
   const idx = y * 12 + (m - 1) + deltaMonths;
+  // JS `%` keeps the sign of the dividend, so a negative idx must not use it.
   const ny = Math.floor(idx / 12);
-  const nm = (idx % 12) + 1;
+  const nm = idx - ny * 12 + 1;
   const nd = Math.min(d, daysInMonth(ny, nm));
   return formatIsoDate(ny, nm, nd);
 }
@@ -92,7 +95,7 @@ export function ageBucket(days: number): string {
 export function formatCalendarAge(cutDate: string, today: string): string {
   const days = ageDaysNow(cutDate, today);
   if (days === 0) return "0 days";
-  let { y, m, d } = parseIsoDate(today);
+  const { y, m, d } = parseIsoDate(today);
   const c = parseIsoDate(cutDate);
   let dd = d - c.d;
   let mm = m - c.m;

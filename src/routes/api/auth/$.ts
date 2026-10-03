@@ -1,28 +1,44 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { auth } from "@/lib/auth/server";
-import { getSql } from "@/lib/db";
+import { closedAuthDecision, loginToEmail } from "@/lib/auth/sole-admin";
+import { ensureSoleAdmin } from "@/lib/auth/sole-admin.server";
 
 export const Route = createFileRoute("/api/auth/$")({
   server: {
     handlers: {
       GET: ({ request }) => auth.handler(request),
       POST: async ({ request }) => {
-        const path = new URL(request.url).pathname.toLowerCase();
-        if (path.includes("sign-up")) {
-          try {
-            const sql = await getSql();
-            const rows = await sql.query<{ n: number }>(`select count(*)::int as n from "user"`);
-            if ((rows[0]?.n ?? 0) > 0) {
-              return new Response(JSON.stringify({ message: "Sign-up is closed. Create users from Staff." }), {
-                status: 403,
-                headers: { "content-type": "application/json" },
-              });
-            }
-          } catch {
-            // If the books are not ready, let Better Auth handle the request.
+        const url = new URL(request.url);
+        const type = request.headers.get("content-type") ?? "";
+        const parsed = type.includes("application/json")
+          ? await request.clone().json().catch(() => null)
+          : null;
+        const body =
+          parsed && typeof parsed === "object" && !Array.isArray(parsed)
+            ? (parsed as { email?: unknown; username?: unknown })
+            : null;
+        const closed = closedAuthDecision(url.pathname, body);
+        if (closed) {
+          return new Response(JSON.stringify({ message: closed.message }), {
+            status: closed.status,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        let next = request;
+        if (url.pathname.toLowerCase().includes("sign-in")) {
+          await ensureSoleAdmin();
+          const mapped = loginToEmail(String(body?.email ?? body?.username ?? ""));
+          if (mapped && body && String(body.email ?? "").toLowerCase() !== mapped) {
+            const headers = new Headers(request.headers);
+            headers.delete("content-length");
+            next = new Request(request.url, {
+              method: "POST",
+              headers,
+              body: JSON.stringify({ ...body, email: mapped }),
+            });
           }
         }
-        return auth.handler(request);
+        return auth.handler(next);
       },
     },
   },

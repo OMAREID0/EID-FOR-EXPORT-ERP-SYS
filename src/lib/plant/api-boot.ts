@@ -8,7 +8,6 @@ import { parseCents } from "./decimal";
 import { PlantError } from "./errors";
 import { actor, actorAny, boot, fail } from "./api-shared";
 import { isPlantDemo } from "./persist";
-import { getSql } from "@/lib/db";
 
 export const bootstrapPlant = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
@@ -101,16 +100,11 @@ export const setLanguage = createServerFn({ method: "POST" })
 export const setStaffRole = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator(z.object({ userId: z.string(), role: z.enum(["Admin", "Accountant", "SiteSupervisor"]) }))
-  .handler(async ({ context, data }) => {
+  .handler(async ({ context }) => {
     try {
       return await withTx(async (q) => {
         await actor(q, context.userId, "users");
-        if (data.role !== "Admin") {
-          const { assertCanChangeRole } = await import("./validate");
-          await assertCanChangeRole(q, data.userId, data.role);
-        }
-        await q(`update plant_staff set role = $2 where user_id = $1`, [data.userId, data.role]);
-        return { ok: true };
+        throw new PlantError("FORBIDDEN", "This plant has one admin. Roles cannot be changed.", 403);
       });
     } catch (e) {
       fail(e);
@@ -134,13 +128,13 @@ export const listStaff = createServerFn({ method: "GET" })
 
 export const getDashboard = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
-  .validator(z.object({ year: z.number(), month: z.number() }))
+  .validator(z.object({ year: z.number(), month: z.number().nullable(), seriesYear: z.number().optional() }))
   .handler(async ({ context, data }) => {
     try {
       await boot();
       const q = await getQ();
       const staff = await actor(q, context.userId, "dashboard");
-      const views = await dashboardViews(q, data);
+      const views = await dashboardViews(q, { year: data.year, month: data.month }, data.seriesYear);
       if (staff.role !== "Admin") {
         return {
           ...views,
@@ -154,6 +148,13 @@ export const getDashboard = createServerFn({ method: "GET" })
           },
           chart: { ...views.chart, net: null },
           trend: views.trend.map((r) => ({ ...r, net: null })),
+          performance: views.performance
+            ? {
+                year: views.performance.year,
+                months: views.performance.months.map((row) => ({ ...row, net: null })),
+                allTime: { ...views.performance.allTime, net: null },
+              }
+            : undefined,
         };
       }
       return views;
@@ -334,13 +335,7 @@ export const createWoodType = createServerFn({ method: "POST" })
   });
 
 export const getPublicConfig = createServerFn({ method: "GET" }).handler(async () => {
-  try {
-    const sql = await getSql();
-    const rows = await sql.query<{ n: number }>(`select count(*)::int as n from "user"`);
-    return { demo: isPlantDemo(), signupOpen: (rows[0]?.n ?? 0) === 0 };
-  } catch {
-    return { demo: isPlantDemo(), signupOpen: true };
-  }
+  return { demo: isPlantDemo(), signupOpen: false };
 });
 
 export const createStaffUser = createServerFn({ method: "POST" })
@@ -353,36 +348,12 @@ export const createStaffUser = createServerFn({ method: "POST" })
       role: z.enum(["Admin", "Accountant", "SiteSupervisor"]),
     }),
   )
-  .handler(async ({ context, data }) => {
+  .handler(async ({ context }) => {
     try {
-      return await withTx(async (q) => {
+      await withTx(async (q) => {
         await actor(q, context.userId, "users");
-        const { hashPassword } = await import("better-auth/crypto");
-        const id = crypto.randomUUID();
-        const email = data.email.trim().toLowerCase();
-        if (!email.includes("@")) throw new PlantError("VALIDATION", "A valid email is required.", 400);
-        const name = data.displayName.trim() || email;
-        const exists = await q<{ id: string }>(`select id from "user" where email = $1`, [email]);
-        if (exists[0]) throw new PlantError("VALIDATION", "That email is already registered.", 400);
-        const hash = await hashPassword(data.password);
-        await q(
-          `insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt")
-           values ($1,$2,$3,true, now(), now())`,
-          [id, name, email],
-        );
-        await q(
-          `insert into "account" (id, "accountId", "providerId", "userId", password, "createdAt", "updatedAt")
-           values ($1,$2,'credential',$3,$4, now(), now())`,
-          [crypto.randomUUID(), email, id, hash],
-        );
-        await q(
-          `insert into plant_staff (user_id, display_name, email, role, language, is_active)
-           values ($1,$2,$3,$4,'en', true)
-           on conflict (user_id) do update set display_name = excluded.display_name, email = excluded.email, role = excluded.role`,
-          [id, name, email, data.role],
-        );
-        return { id };
       });
+      throw new PlantError("FORBIDDEN", "This plant has one admin. New accounts are closed.", 403);
     } catch (e) {
       fail(e);
     }

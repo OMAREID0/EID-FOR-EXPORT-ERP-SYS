@@ -4,13 +4,11 @@ import {
   bagsToTons,
   formatCents,
   formatKg,
-  formatRate6,
   formatScaled,
   formatTons,
   parseCents,
   parseKg,
   parseScaled,
-  parseTons,
   tonsTimesPrice,
 } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
@@ -27,20 +25,16 @@ import {
   ACCOUNTS,
   ATTENDANCE_FACTOR,
   type Attendance,
-  type Direction,
   type PaymentMethod,
   type Role,
   type Wallet,
   EXPORT_EXPENSE_CODES,
   CONTAINER_COST_KINDS,
-  paymentWallet,
   walletAccount,
 } from "./types.ts";
 import {
   type JournalLine,
   type Q,
-  asInt,
-  asStr,
   audit,
   cashBankLines,
   findNonceId,
@@ -51,7 +45,6 @@ import {
   postTreasury,
   rate6,
   requireNonce,
-  tons,
 } from "./posting-core.ts";
 import {
   applyCharcoalTakes,
@@ -1270,6 +1263,9 @@ export async function deleteContainer(
        from export_shipments where id = $1`,
     [args.shipmentId],
   );
+  if (args.role !== "Admin") {
+    throw new PlantError("FORBIDDEN", "Delete container is Admin only.", 403);
+  }
   if (ship.status === "Void" || ship.voided_at) {
     return { id: args.shipmentId, already: true };
   }
@@ -1425,28 +1421,34 @@ export async function postAdjustment(
   },
 ) {
   const lot = await one<{
-    bags_remaining: number;
+    bags_remaining: string;
     cost_per_bag: string;
     bag_weight_kg: string;
-  }>(q, `select bags_remaining, cost_per_bag, bag_weight_kg from charcoal_lots where id = $1`, [
-    args.lotId,
-  ]);
-  if (args.bagsDelta === 0) throw new PlantError("INVALID_QTY", "Bags delta cannot be zero.");
-  if (args.bagsDelta > 0 && args.role !== "Admin") {
+  }>(
+    q,
+    `select bags_remaining::text as bags_remaining, cost_per_bag, bag_weight_kg from charcoal_lots where id = $1`,
+    [args.lotId],
+  );
+  const delta3 = parseScaled(String(args.bagsDelta), 3);
+  if (delta3 === 0n) throw new PlantError("INVALID_QTY", "Bags delta cannot be zero.");
+  if (delta3 > 0n && args.role !== "Admin") {
     throw new PlantError("FORBIDDEN", "Recount increase is Admin only.", 403);
   }
-  if (args.bagsDelta < 0 && asInt(lot.bags_remaining) + args.bagsDelta < 0) {
+  const remaining3 = parseScaled(String(lot.bags_remaining), 3);
+  if (remaining3 + delta3 < 0n) {
     throw new PlantError("INSUFFICIENT_BAGS", "Not enough bags on the lot.");
   }
-  const abs = Math.abs(args.bagsDelta);
-  const cogs = (await import("./decimal.ts")).bagsTimesCostPerBag(abs, rate6(lot.cost_per_bag));
-  const tns = bagsToTons(abs, kg(lot.bag_weight_kg));
+  const abs3 = delta3 < 0n ? -delta3 : delta3;
+  const absBags = Number(formatScaled(abs3, 3));
+  const cogs = (await import("./decimal.ts")).bagsTimesCostPerBag(absBags, rate6(lot.cost_per_bag));
+  const tns = bagsToTons(absBags, kg(lot.bag_weight_kg));
+  const deltaText = formatScaled(delta3, 3);
   await q(
     `update charcoal_lots
-        set bags_remaining = bags_remaining + $2,
+        set bags_remaining = bags_remaining + $2::numeric,
             tons_remaining = tons_remaining + $3::numeric
       where id = $1`,
-    [args.lotId, args.bagsDelta, args.bagsDelta < 0 ? `-${formatTons(tns)}` : formatTons(tns)],
+    [args.lotId, deltaText, delta3 < 0n ? `-${formatTons(tns)}` : formatTons(tns)],
   );
   const row = await one<{ id: number }>(
     q,

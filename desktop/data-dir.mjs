@@ -1,5 +1,5 @@
 /**
- * Plant Ledger data-dir resolution (desktop + persist.ts).
+ * eid erp data-dir resolution (desktop + persist.ts).
  * Live books never live inside the .exe.
  */
 import { existsSync } from "node:fs";
@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 
 export const APP_FOLDER = "PlantLedger";
 export const APP_ID = "com.plantledger.app";
-export const PRODUCT_NAME = "Plant Ledger";
+export const PRODUCT_NAME = "eid erp";
 export const DESKTOP_PORT = 17321;
 
 /** @param {NodeJS.ProcessEnv} [env] */

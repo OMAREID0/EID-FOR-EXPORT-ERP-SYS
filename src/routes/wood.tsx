@@ -1,10 +1,10 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, CardGrid, DateInput, Field, Input, Modal, Money, PageHead, PageStack, Select, WeightInput, WeightPair, nonce, onEnterNext, todayISO } from "@/components/ui";
+import { Button, Card, CardGrid, DateInput, DropItem, DropMenu, Field, Input, Modal, Money, PageHead, PageStack, Select, WeightInput, WeightPair, nonce, onEnterNext, todayISO } from "@/components/ui";
 import { createSupplier, createWoodType, listWood, saveSupplierPayment, saveWoodDelivery } from "@/lib/plant/api";
 import { locName } from "@/lib/plant/i18n";
 import { kgInputToTons, kgPriceToPerTon } from "@/lib/plant/units";
-import { displayMoney, formatTons, parseTons } from "@/lib/plant/decimal";
+import { displayMoney, formatCents, formatTons, parseCents, parseTons, tonsTimesPrice } from "@/lib/plant/decimal";
 import { formatCalendarAge, normalizeCutAge, type AgeInputUnit } from "@/lib/plant/wood-age";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -36,16 +36,15 @@ function WoodInner() {
     <PageStack>
       <PageHead title={tr("wood")}>
         <Button onClick={() => { setLockTypeId(undefined); setOpen("d"); }}>{tr("delivery")}</Button>
-        <div className="relative">
-          <Button variant="ghost" type="button" onClick={() => setOpen(open === "more" ? null : "more")}>{tr("moreActions")}</Button>
-          {open === "more" ? (
-            <div className="absolute end-0 z-20 mt-2 min-w-48 rounded-[var(--radius-md)] border border-line bg-surface p-2 shadow-[var(--shadow-card)]">
-              <button type="button" className="flex min-h-11 w-full items-center rounded-[var(--radius-sm)] px-3 text-start text-sm hover:bg-surface-2" onClick={() => setOpen("p")}>{tr("supplierPay")}</button>
-              <button type="button" className="flex min-h-11 w-full items-center rounded-[var(--radius-sm)] px-3 text-start text-sm hover:bg-surface-2" onClick={() => setOpen("s")}>{tr("add")} {tr("supplier")}</button>
-              <button type="button" className="flex min-h-11 w-full items-center rounded-[var(--radius-sm)] px-3 text-start text-sm hover:bg-surface-2" onClick={() => setOpen("t")}>{tr("addWoodType")}</button>
-            </div>
-          ) : null}
-        </div>
+        <DropMenu
+          label={tr("moreActions")}
+          open={open === "more"}
+          onOpenChange={(next) => setOpen(next ? "more" : null)}
+        >
+          <DropItem onClick={() => setOpen("p")}>{tr("supplierPay")}</DropItem>
+          <DropItem onClick={() => setOpen("s")}>{tr("add")} {tr("supplier")}</DropItem>
+          <DropItem onClick={() => setOpen("t")}>{tr("addWoodType")}</DropItem>
+        </DropMenu>
       </PageHead>
 
       <CardGrid min="sm">
@@ -316,9 +315,8 @@ export function DeliveryForm({
       <p className="span-all text-sm text-ink-soft">
         {tr("computedTotal")}: {(() => {
           try {
-            const tons = patches.reduce((s, p) => s + Number(kgInputToTons(p.kg || "0")), 0);
-            const perTon = Number(kgPriceToPerTon(price));
-            return displayMoney((tons * perTon).toFixed(2));
+            const tons = patches.reduce((s, p) => s + parseTons(kgInputToTons(p.kg || "0")), 0n);
+            return displayMoney(formatCents(tonsTimesPrice(tons, parseCents(kgPriceToPerTon(price || "0")))));
           } catch {
             return "—";
           }

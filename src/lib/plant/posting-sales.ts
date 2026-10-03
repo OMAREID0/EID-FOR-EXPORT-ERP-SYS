@@ -1,6 +1,6 @@
 import {
   type Cents,
-  bagsTimesCostPerBag,
+  allocateByWeight,
   bagsTimesPrice,
   bagsToTons,
   charcoalCogsLines,
@@ -153,26 +153,10 @@ function scaleCogsToTarget(
   target: Cents,
 ): { lotId: number; bags: number; cogsCents: Cents }[] {
   if (!lines.length) return [];
-  const total = lines.reduce((s, l) => s + l.cogsCents, 0n);
-  if (total === target) return lines;
-  if (total === 0n) {
-    const out = lines.map((l) => ({ ...l, cogsCents: 0n }));
-    out[out.length - 1]!.cogsCents = target;
-    return out;
-  }
-  const out: { lotId: number; bags: number; cogsCents: Cents }[] = [];
-  let running = 0n;
-  for (let i = 0; i < lines.length; i += 1) {
-    const l = lines[i]!;
-    if (i === lines.length - 1) {
-      out.push({ ...l, cogsCents: target - running });
-    } else {
-      const share = (l.cogsCents * target + total / 2n) / total;
-      running += share;
-      out.push({ ...l, cogsCents: share });
-    }
-  }
-  return out;
+  if (target < 0n) throw new PlantError("INVALID_AMOUNT", "COGS target cannot be negative.");
+  const weights = lines.map((l) => (l.cogsCents < 0n ? 0n : l.cogsCents));
+  const shares = allocateByWeight(weights, target);
+  return lines.map((l, i) => ({ ...l, cogsCents: shares[i]! }));
 }
 
 export async function bookAutoSift(
@@ -600,5 +584,3 @@ export async function postSalePayment(
   });
   return { id: row.id, remaining: formatCents(remaining - amt) };
 }
-
-void bagsTimesCostPerBag;

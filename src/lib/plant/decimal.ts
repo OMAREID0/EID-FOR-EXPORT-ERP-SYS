@@ -146,15 +146,97 @@ export function tonsTimesPrice(tons: Tons4, priceCents: Cents): Cents {
   return roundAway(tons * priceCents, 4 + 2, 2);
 }
 
-/** bags * unit_price, rounded to 2 d.p. */
+/**
+ * bags × unit price, rounded to 2 d.p. Bags may be fractional (3 d.p.).
+ * Whole bags stay exact: 100 × 250.00 = 25000.00.
+ */
+/**
+ * Bag counts are stored at 3 d.p. A JS number is quantized with toFixed(3)
+ * before scaling so binary float noise cannot move a piastre.
+ */
+export function parseBags3(bags: number | string): bigint {
+  if (typeof bags === "number") {
+    if (!Number.isFinite(bags)) throw new Error("invalid bags");
+    return parseScaled(bags.toFixed(3), 3);
+  }
+  return parseScaled(bags, 3);
+}
+
 export function bagsTimesPrice(bags: number, priceCents: Cents): Cents {
-  return BigInt(bags) * priceCents;
+  return roundAway(parseBags3(bags) * priceCents, 5, 2);
+}
+
+/** Bag selling price from an entered price per kg. */
+export function bagPriceFromPerKg(perKg: Cents, bagKg: Kg3): Cents {
+  if (bagKg < 0n) throw new Error("bag kg must be non-negative");
+  return roundAway(perKg * bagKg, 5, 2);
+}
+
+/** Default price-per-kg field from a stored bag price. */
+export function perKgFromBagPrice(bagPrice: Cents, bagKg: Kg3): Cents {
+  if (bagKg <= 0n) throw new Error("bag kg is zero");
+  return divAway(bagPrice * 1000n, bagKg);
+}
+
+/** Bags (3 d.p.) implied by a kilogram quantity and a bag weight. */
+export function bagsFromKg(qtyKg: Kg3, bagKg: Kg3): bigint {
+  if (qtyKg < 0n) throw new Error("kg must be non-negative");
+  if (bagKg <= 0n) throw new Error("bag kg is zero");
+  return divAway(qtyKg * 1000n, bagKg);
+}
+
+/**
+ * Split `target` across non-negative weights so the shares sum to `target`
+ * and none is negative. Largest remainders get the leftover piastres.
+ * A zero weight never receives a piastre while a positive weight exists.
+ */
+export function allocateByWeight(weights: bigint[], target: bigint): bigint[] {
+  const n = weights.length;
+  if (n === 0) return [];
+  if (target < 0n) throw new Error("allocation target must be non-negative");
+  for (const w of weights) {
+    if (w < 0n) throw new Error("allocation weight must be non-negative");
+  }
+  const total = weights.reduce((s, w) => s + w, 0n);
+  if (total === 0n) {
+    const out = weights.map(() => 0n);
+    out[n - 1] = target;
+    return out;
+  }
+  const out: bigint[] = [];
+  const rems: { i: number; rem: bigint }[] = [];
+  let running = 0n;
+  for (let i = 0; i < n; i += 1) {
+    const num = weights[i]! * target;
+    const q = num / total;
+    out.push(q);
+    running += q;
+    rems.push({ i, rem: num % total });
+  }
+  let left = target - running;
+  rems.sort((a, b) => (a.rem === b.rem ? a.i - b.i : a.rem > b.rem ? -1 : 1));
+  for (const item of rems) {
+    if (left <= 0n) break;
+    if (weights[item.i] === 0n) continue;
+    out[item.i]! += 1n;
+    left -= 1n;
+  }
+  if (left > 0n) {
+    let idx = n - 1;
+    for (let i = n - 1; i >= 0; i -= 1) {
+      if (weights[i]! > 0n) {
+        idx = i;
+        break;
+      }
+    }
+    out[idx]! += left;
+  }
+  return out;
 }
 
 /** TotalOutputTons = bags * bag_weight_kg / 1000  (4 d.p.). Bags may be fractional (3 d.p.). */
 export function bagsToTons(bags: number, bagKg: Kg3): Tons4 {
-  const bags3 = parseScaled(String(bags), 3);
-  return (bags3 * bagKg) / 100000n;
+  return (parseBags3(bags) * bagKg) / 100000n;
 }
 
 /** YieldPercent = Round(outputTons / woodTons * 100, 4) */
@@ -165,7 +247,7 @@ export function yieldPercent(outputTons: Tons4, woodTons: Tons4): Pct4 {
 
 /** cost_per_bag (6 d.p.) = total / bags, midpoint-away at 6 d.p. Bags may be fractional. */
 export function costPerBag6(totalCents: Cents, bags: number): Rate6 {
-  const bags3 = parseScaled(String(bags), 3);
+  const bags3 = parseBags3(bags);
   if (bags3 <= 0n) throw new Error("bags must be > 0");
   return divAway(totalCents * pow10(7), bags3);
 }
@@ -183,8 +265,7 @@ export function divAway(n: bigint, d: bigint): bigint {
 
 /** Round(bags * cost_per_bag, 2). Bags may be fractional (3 d.p.). */
 export function bagsTimesCostPerBag(bags: number, rate6: Rate6): Cents {
-  const bags3 = parseScaled(String(bags), 3);
-  return roundAway(bags3 * rate6, 9, 2);
+  return roundAway(parseBags3(bags) * rate6, 9, 2);
 }
 
 export type CharcoalTake = { lotId: number; bags: number; cogsCents: Cents };
@@ -199,26 +280,12 @@ export function charcoalCogsLines(
   takes: { lotId: number; bags: number; costPerBag6: Rate6 }[],
 ): CharcoalTake[] {
   if (takes.length === 0) return [];
+  const weights = takes.map((t) => parseBags3(t.bags) * t.costPerBag6);
   let productSum9 = 0n;
-  const bags3s = takes.map((t) => parseScaled(String(t.bags), 3));
-  for (let i = 0; i < takes.length; i += 1) {
-    productSum9 += bags3s[i]! * takes[i]!.costPerBag6;
-  }
+  for (const w of weights) productSum9 += w;
   const target = roundAway(productSum9, 9, 2);
-  const lines: CharcoalTake[] = [];
-  let running = 0n;
-  for (let i = 0; i < takes.length; i += 1) {
-    const t = takes[i]!;
-    let cogs: Cents;
-    if (i === takes.length - 1) {
-      cogs = target - running;
-    } else {
-      cogs = bagsTimesCostPerBag(t.bags, t.costPerBag6);
-      running += cogs;
-    }
-    lines.push({ lotId: t.lotId, bags: t.bags, cogsCents: cogs });
-  }
-  return lines;
+  const shares = allocateByWeight(weights, target);
+  return takes.map((t, i) => ({ lotId: t.lotId, bags: t.bags, cogsCents: shares[i]! }));
 }
 
 export type WoodTake = {
@@ -244,7 +311,7 @@ export function parseIntBags(input: string | number): number {
  */
 export function dustBagsCut3(bagsIn: number, percent: string | number): bigint {
   if (!(bagsIn > 0) || !Number.isFinite(bagsIn)) return 0n;
-  const bags3 = parseScaled(String(bagsIn), 3);
+  const bags3 = parseBags3(bagsIn);
   const p = parseScaled(String(percent), 2);
   if (p <= 0n) return 0n;
   if (p >= 10000n) throw new Error("dust percent must be under 100");
@@ -286,8 +353,8 @@ export function cutDustFromYard(args: {
   const p = parseScaled(String(args.percent), 2);
   const percent = formatScaled(p, 2);
   const dustBags = dustBagsCut(yardBags, percent);
-  const yardBags3 = parseScaled(String(yardBags), 3);
-  const dustBags3 = parseScaled(String(dustBags), 3);
+  const yardBags3 = parseBags3(yardBags);
+  const dustBags3 = parseBags3(dustBags);
   const goodBags3 = yardBags3 - dustBags3;
   const goodBags = Number(formatScaled(goodBags3, 3));
   const yardKg3 = (yardBags3 * args.bagKg) / 1000n;
@@ -318,8 +385,8 @@ export function splitCutDust(
   dustBags: number,
 ): { costEach: Rate6; goodCogs: Cents; dustValue: Cents; goodBags: number } {
   if (!(yardBags > 0)) throw new Error("yard bags must be > 0");
-  const yard3 = parseScaled(String(yardBags), 3);
-  const dust3 = parseScaled(String(dustBags), 3);
+  const yard3 = parseBags3(yardBags);
+  const dust3 = parseBags3(dustBags);
   if (dust3 <= 0n) {
     return {
       costEach: costPerBag6(consumed, yardBags),
@@ -365,7 +432,15 @@ export function yardPullFromGoodKg(
   if (goodKg <= 0n) throw new Error("good kilograms must be greater than zero");
   const p = parseScaled(String(percent), 2);
   if (p <= 0n) {
-    return { yardKg: goodKg, dustKg: 0n, yardBags3: (goodKg * 1000n) / sourceKg };
+    // No dust cut. Ceil the millibags so the yard pull covers the good kilograms.
+    // Truncating division can leave yard kg short of the packed kg.
+    let yardBags3 = divAway(goodKg * 1000n, sourceKg);
+    let yardKg = (yardBags3 * sourceKg) / 1000n;
+    if (yardKg < goodKg) {
+      yardBags3 += 1n;
+      yardKg = (yardBags3 * sourceKg) / 1000n;
+    }
+    return { yardKg, dustKg: 0n, yardBags3 };
   }
   if (p >= 10000n) throw new Error("dust percent must be under 100");
   const denom = 10000n - p;

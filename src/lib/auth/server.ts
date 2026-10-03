@@ -29,7 +29,7 @@
  * components read the user via `@/lib/auth/use-current-user`; server functions get
  * a verified id via `@/lib/auth/middleware`.
  */
-import { betterAuth } from "better-auth";
+import { APIError, betterAuth } from "better-auth";
 import { bearer, genericOAuth } from "better-auth/plugins";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
 import { getCookie } from "@tanstack/react-start/server";
@@ -37,6 +37,8 @@ import { randomBytes } from "node:crypto";
 import { Pool } from "pg";
 import { ensureDbReady, getPglite } from "../db";
 import { emailAndPasswordEnabled } from "./email-password";
+import { ensureSoleAdmin } from "./sole-admin.server";
+import { SOLE_ADMIN_EMAIL } from "./sole-admin";
 import { GATE_PROVIDER_ID, gateIdentitySessions } from "./gate-session.server";
 import { GROK_PROVIDERS } from "./providers";
 import { pgliteDialect } from "./pglite-dialect";
@@ -49,6 +51,7 @@ import {
 
 // Kick (and share) PGLite bootstrap as soon as the auth server module loads.
 void ensureDbReady();
+void ensureSoleAdmin();
 
 /**
  * Preview secret must outlive module reloads: PGLite (and its session rows) is
@@ -211,7 +214,26 @@ export const auth = betterAuth({
   session: { cookieCache: { enabled: true, maxAge: 300 } },
 
   // Local email/password — toggled only via `./email-password` (not a plugin).
-  ...(emailAndPasswordEnabled ? { emailAndPassword: { enabled: true } } : {}),
+  ...(emailAndPasswordEnabled
+    ? { emailAndPassword: { enabled: true, disableSignUp: true, minPasswordLength: 6 } }
+    : {}),
+
+  // Refuse any identity that is not the single plant admin, including OAuth.
+  databaseHooks: {
+    user: {
+      create: {
+        before: async (user) => {
+          if (String(user.email ?? "").trim().toLowerCase() !== SOLE_ADMIN_EMAIL) {
+            throw APIError.from("FORBIDDEN", {
+              message: "This plant has one admin. New accounts are closed.",
+              code: "SIGN_UP_CLOSED",
+            });
+          }
+          return { data: user };
+        },
+      },
+    },
+  },
 
   // `__Host-` prefixed cookies: the browser REFUSES any same-named cookie that
   // carries a `Domain` attribute, so a sibling `*.grok.me` app cannot "toss" a

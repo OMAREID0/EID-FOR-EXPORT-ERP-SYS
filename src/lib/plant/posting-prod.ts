@@ -8,6 +8,7 @@ import {
   formatTons,
   parseCents,
   parseKg,
+  parseScaled,
   parseTons,
   yieldPercent,
 } from "./decimal.ts";
@@ -603,7 +604,7 @@ export async function reopenBatch(
   }>(q, `select id, bags_original, bags_remaining from charcoal_lots where batch_id = $1`, [
     args.batchId,
   ]);
-  if (asInt(lot.bags_remaining) !== asInt(lot.bags_original)) {
+  if (parseScaled(String(lot.bags_remaining), 3) !== parseScaled(String(lot.bags_original), 3)) {
     throw new PlantError(
       "BAGS_SOLD",
       "Reopen rejected: bags from this lot have already been sold or adjusted.",

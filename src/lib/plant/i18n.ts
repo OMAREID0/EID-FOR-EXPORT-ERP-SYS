@@ -2,12 +2,15 @@ export type Lang = "en" | "ar";
 
 export const DICT = {
   en: {
-    app: "Plant Ledger",
+    app: "eid erp",
     tagline: "Kiln, wood, charcoal, cash",
     signIn: "Sign in",
     signInEmail: "Sign in with email",
     createAdmin: "Create plant admin",
     email: "Email",
+    username: "Username",
+    unknownAccount: "Only the plant admin can sign in.",
+    soleAdminNote: "One admin. New accounts are closed.",
     password: "Password",
     continueGoogle: "Continue with Google",
     continueX: "Continue with X",
@@ -194,8 +197,8 @@ export const DICT = {
     hidePassword: "Hide password",
     firstAdminHint: "Need the first admin account? Create it",
     haveAccount: "Have an account? Sign in",
-    signupClosed: "Ask an admin to create your login on Staff.",
-    demoLoginHint: "Demo login: admin@plant.local",
+    signupClosed: "One admin. New accounts are closed.",
+    demoLoginHint: "Username: 0m-ar",
     monthRevenue: "Month revenue",
     periodCosts: "Period costs",
     demoMarch: "Demo March 2026",
@@ -360,6 +363,9 @@ export const DICT = {
     signInEmail: "دخول بالبريد",
     createAdmin: "إنشاء مدير المصنع",
     email: "البريد",
+    username: "اسم المستخدم",
+    unknownAccount: "الدخول للمدير فقط.",
+    soleAdminNote: "مدير واحد. إنشاء الحسابات مغلق.",
     password: "كلمة المرور",
     continueGoogle: "متابعة عبر Google",
     continueX: "متابعة عبر X",
@@ -546,8 +552,8 @@ export const DICT = {
     hidePassword: "إخفاء كلمة المرور",
     firstAdminHint: "تحتاج حساب المدير الأول؟ أنشئه",
     haveAccount: "لديك حساب؟ دخول",
-    signupClosed: "اطلب من المدير إنشاء دخولك من المستخدمين.",
-    demoLoginHint: "تجريبي: admin@plant.local",
+    signupClosed: "مدير واحد. إنشاء الحسابات مغلق.",
+    demoLoginHint: "اسم المستخدم: 0m-ar",
     monthRevenue: "إيراد الشهر",
     periodCosts: "تكاليف الفترة",
     demoMarch: "عرض مارس 2026",
@@ -718,8 +724,8 @@ export function locName(
   row: { name_en?: string | null; name_ar?: string | null; name?: string | null } | null | undefined,
 ): string {
   if (!row) return "";
-  if (lang === "ar") return row.name_ar || row.name_en || row.name || "";
-  return row.name_en || row.name_ar || row.name || "";
+  void lang;
+  return row.name_en || row.name || "";
 }
 
 export function chamberLabel(lang: Lang, id: number): string {

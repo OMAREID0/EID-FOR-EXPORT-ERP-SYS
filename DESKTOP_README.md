@@ -1,4 +1,4 @@
-# Plant Ledger on a factory PC
+# eid erp on a factory PC
 
 ## How to run
 
@@ -44,7 +44,7 @@ Copy the whole data folder while the app is **closed** if you want a full file-l
 
 ## Move to another PC
 
-1. Close Plant Ledger.
+1. Close eid erp.
 2. Copy `PlantLedger.exe`.
 3. Copy the data folder (`%AppData%\PlantLedger` or `.\data`).
 4. On the new PC, put the exe where you want it. For a USB-style copy, keep `portable.lock` next to the exe so it keeps using `.\data`.
