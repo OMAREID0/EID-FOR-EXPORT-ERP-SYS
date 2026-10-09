@@ -4,8 +4,11 @@ import { z } from "zod";
 import { actor, actorAny, fail } from "./api-shared";
 import { getQ } from "./tx";
 import { can } from "./rbac";
-import { walletBalance, walletOpeningBook } from "./posting";
-import { formatCents, formatTons, parseTons } from "./decimal";
+import { customerBalances, customerMoves, supplierBalances } from "./party-balance";
+import { accountBalance, walletBalance, walletOpeningBook } from "./posting";
+import { costPerBag6, formatCents, formatRate6, formatScaled, formatTons, parseBags3, parseTons } from "./decimal";
+import { localTodayISO } from "./dates";
+import { sumDustOnHand } from "./units";
 import { ACCOUNTS } from "./types";
 import { AGE_BUCKETS, ageBucket, ageDaysNow, formatCalendarAge } from "./wood-age";
 
@@ -32,20 +35,7 @@ export const listWood = createServerFn({ method: "GET" })
          join wood_types t on t.id = l.wood_type_id
          order by l.cut_date, l.received_at, l.id`,
       );
-      const balances = await q<{ id: number; name: string; balance: string }>(
-        `select s.id, s.name,
-           (coalesce((select sum(case when direction='Credit' then amount else -amount end)
-                      from opening_balances o where o.party_type='Supplier' and o.party_id=s.id),0)
-            + coalesce((select sum(total_amount) from wood_deliveries d where d.supplier_id=s.id),0)
-            + coalesce((select sum(total_amount) from charcoal_purchases cp where cp.supplier_id=s.id),0)
-            + coalesce((select sum(amount) from expenses_ledger e
-                        where e.supplier_id=s.id and e.payment_method='CreditOnAccount'),0)
-            + coalesce((select sum(amount) from batch_direct_costs d
-                        where d.supplier_id=s.id and d.payment_method='CreditOnAccount' and d.source_type='Direct'),0)
-            - coalesce((select sum(amount) from supplier_payments p where p.supplier_id=s.id),0)
-           )::text as balance
-         from suppliers s order by s.name`,
-      );
+      const balances = await supplierBalances(q);
       const types = await q<{
         id: number;
         code: string;
@@ -173,24 +163,7 @@ export const listSales = createServerFn({ method: "GET" })
          join customers c on c.id = p.customer_id
          order by p.doc_date desc, p.id desc`,
       );
-      const balances = await q<{
-        id: number;
-        name: string;
-        customer_type: string;
-        phone: string;
-        balance: string;
-      }>(
-        `select c.id, c.name, c.customer_type, c.phone,
-           (coalesce((select sum(case when direction='Debit' then amount else -amount end)
-                      from opening_balances o where o.party_type='Customer' and o.party_id=c.id),0)
-            + coalesce((select sum(revenue) from sales_transactions s where s.customer_id=c.id),0)
-            + coalesce((select sum(revenue_egp) from export_shipments e where e.customer_id=c.id),0)
-            - coalesce((select sum(amount_paid) from sales_transactions s where s.customer_id=c.id),0)
-            - coalesce((select sum(amount_paid) from export_shipments e where e.customer_id=c.id),0)
-            - coalesce((select sum(amount) from customer_payments p where p.customer_id=c.id),0)
-           )::text as balance
-         from customers c order by c.name`,
-      );
+      const balances = await customerBalances(q);
       const hide = !can(s.role, "seeCost");
       return {
         sales: hide ? sales.map((row) => ({ ...row, /* cogs hidden via separate query */ })) : sales,
@@ -301,6 +274,8 @@ export const listTreasury = createServerFn({ method: "GET" })
       from: z.string().optional(),
       to: z.string().optional(),
       wallet: z.enum(["Vault", "Bank"]).optional(),
+      bookDate: z.string().optional(),
+      bookWallet: z.enum(["Vault", "Bank"]).optional(),
     }),
   )
   .handler(async ({ context, data }) => {
@@ -312,7 +287,8 @@ export const listTreasury = createServerFn({ method: "GET" })
       const wallet = data.wallet ?? "Vault";
       const from = data.from ?? "1900-01-01";
       const to = data.to ?? "9999-12-31";
-      const bookDate = data.from ?? new Date().toISOString().slice(0, 10);
+      const bookDate = data.bookDate ?? localTodayISO();
+      const bookWallet = data.bookWallet ?? wallet;
       const rows = await q<{
         id: number;
         doc_date: string;
@@ -335,8 +311,8 @@ export const listTreasury = createServerFn({ method: "GET" })
         rec,
         wallet,
         bookDate,
-        openingBook: formatCents(await walletOpeningBook(q, wallet, bookDate)),
-        vaultOpenToday: formatCents(await walletOpeningBook(q, "Vault", new Date().toISOString().slice(0, 10))),
+        openingBook: formatCents(await walletOpeningBook(q, bookWallet, bookDate)),
+        vaultOpenToday: formatCents(await walletOpeningBook(q, "Vault", localTodayISO())),
       };
     } catch (e) {
       fail(e);
@@ -357,13 +333,23 @@ export const listInventory = createServerFn({ method: "GET" })
         bag_weight_kg: string;
         bags_remaining: number;
         cost_per_bag: string;
+        value_piastres: string;
       }>(
         `select l.id, g.name_en as grade, g.name_ar as grade_ar, g.code as grade_code,
-                l.bag_weight_kg, l.bags_remaining, l.cost_per_bag
+                l.bag_weight_kg, l.bags_remaining, l.cost_per_bag,
+                l.value_piastres::text as value_piastres
          from charcoal_lots l
          join charcoal_grades g on g.id = l.grade_id
          where l.bags_remaining > 0 order by l.closed_doc_date, l.id`,
       );
+      const heldRow = (
+        await q<{ v: string }>(
+          `select coalesce(sum(value_piastres),0)::text as v
+             from charcoal_lots where bags_remaining > 0`,
+        )
+      )[0];
+      const onHand = BigInt(heldRow?.v ?? "0");
+      const book = await accountBalance(q, ACCOUNTS.CharcoalInventory);
       const bagTypes = await q<{
         id: number;
         name_en: string;
@@ -411,7 +397,19 @@ export const listInventory = createServerFn({ method: "GET" })
       );
       const hide = !can(s.role, "seeCost");
       return {
-        charcoal: charcoal.map((r) => ({ ...r, cost_per_bag: hide ? null : r.cost_per_bag })),
+        onHandValue: hide ? null : formatCents(onHand),
+        charcoalBook: hide ? null : formatCents(book),
+        charcoal: charcoal.map((r) => {
+          const cents = BigInt(r.value_piastres);
+          const bags = Number(r.bags_remaining);
+          const rate =
+            cents > 0n && bags > 0 ? formatRate6(costPerBag6(cents, bags)) : r.cost_per_bag;
+          return {
+            ...r,
+            cost_per_bag: hide ? null : rate,
+            value: hide ? null : formatCents(cents),
+          };
+        }),
         bagTypes,
         purchases: purchases.map((r) => ({
           ...r,
@@ -550,14 +548,16 @@ export const listDust = createServerFn({ method: "GET" })
       );
       const hide = !can(s.role, "seeCost");
       const hideMoney = !can(s.role, "seeMoney");
-      const bags = lots.reduce((n, l) => n + Number(l.bags_remaining), 0);
-      const kg = lots.reduce((n, l) => n + Number(l.bags_remaining) * Number(l.bag_weight_kg), 0);
+      const summed = sumDustOnHand(
+        lots.map((l) => ({ bags: l.bags_remaining, kgEach: l.bag_weight_kg })),
+      );
       return {
         bag,
-        bags,
-        kg,
+        bags: summed.bags,
+        kg: summed.kg,
         lots: lots.map((l) => ({
           ...l,
+          bags_remaining: formatScaled(parseBags3(l.bags_remaining), 3),
           closed_doc_date: String(l.closed_doc_date).slice(0, 10),
           cost_per_bag: hide ? null : l.cost_per_bag,
         })),
@@ -600,22 +600,14 @@ export const getCustomerMovements = createServerFn({ method: "GET" })
     try {
       const q = await getQ();
       await actor(q, context.userId, "sales");
-      const sales = await q<{
-        id: number;
-        doc_date: string;
-        kind: string;
-        bags: number;
-        amount: string;
-        paid: string;
-      }>(
-        `select id, doc_date, 'Sale' as kind, quantity_bags as bags, revenue::text as amount, amount_paid::text as paid
-         from sales_transactions where customer_id = $1
-         union all
-         select id, doc_date, 'Receipt', 0, amount::text, amount::text
-         from customer_payments where customer_id = $1
-         order by 2 desc, 1 desc`,
-        [data.customerId],
-      );
+      const sales = (await customerMoves(q, data.customerId)).map((m) => ({
+        id: m.id,
+        doc_date: m.docDate,
+        kind: m.kind,
+        bags: m.bags,
+        amount: m.amount,
+        paid: m.amount.startsWith("-") ? m.amount.slice(1) : "0.00",
+      }));
       const customer = (
         await q<{ id: number; name: string; customer_type: string; phone: string }>(
           `select id, name, customer_type, phone from customers where id = $1`,

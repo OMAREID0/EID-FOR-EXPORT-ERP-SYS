@@ -185,7 +185,7 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
     const ok = rows.every(
       (r) => parseCents(r.total) === parseCents(r.fifo) + parseCents(r.direct),
     );
-    push("T13", ok && rows.length > 0, rows.map((r) => `B${r.id} total=${r.total}`).join("; "));
+    push("T13", ok, rows.length ? rows.map((r) => `B${r.id} total=${r.total}`).join("; ") : "no closed batches");
   } catch (e) {
     push("T13", false, String(e));
   }
@@ -209,7 +209,7 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
       if (parseTons(String(r.tons)) !== calc) ok = false;
       void expect;
     }
-    push("T14", ok && rows.length > 0, rows.map((r) => `B${r.id} tons=${r.tons}`).join("; "));
+    push("T14", ok, rows.length ? rows.map((r) => `B${r.id} tons=${r.tons}`).join("; ") : "no closed batches");
   } catch (e) {
     push("T14", false, String(e));
   }
@@ -228,7 +228,7 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
     const ok = rows.every(
       (r) => yieldPercent(parseTons(String(r.out)), parseTons(String(r.wood))) === parsePct4(String(r.y)),
     );
-    push("T15", ok && rows.length > 0, rows.map((r) => `B${r.id} yield=${r.y}`).join("; "));
+    push("T15", ok, rows.length ? rows.map((r) => `B${r.id} yield=${r.y}`).join("; ") : "no closed batches");
   } catch (e) {
     push("T15", false, String(e));
   }
@@ -349,4 +349,13 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
   }
 
   return out;
+}
+
+/** Settings health. Demo pins T6, T7, T10, T11, T16, and T17 stay in npm test. */
+export const STRUCTURAL_CHECKS = ["T1", "T2", "T3", "T8", "T9", "T12", "T13", "T14", "T15"] as const;
+
+export async function runStructuralChecks(q: Q): Promise<CheckResult[]> {
+  const want = new Set<string>(STRUCTURAL_CHECKS);
+  const all = await runInvariantChecks(q);
+  return all.filter((check) => want.has(check.id));
 }

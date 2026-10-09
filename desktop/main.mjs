@@ -9,10 +9,10 @@ import {
   closeSync,
   existsSync,
   mkdirSync,
-  openSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { acquirePlantLock } from "./file-lock.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DESKTOP_PORT, plantPaths, PRODUCT_NAME } from "./data-dir.mjs";
@@ -49,13 +49,10 @@ let mainWindow = null;
 let lockFd = null;
 
 function takeFileLock() {
-  try {
-    lockFd = openSync(paths.lock, "wx");
-    writeFileSync(paths.lock, String(process.pid));
-    return true;
-  } catch {
-    return false;
-  }
+  const fd = acquirePlantLock(paths.lock);
+  if (fd == null) return false;
+  lockFd = fd;
+  return true;
 }
 
 function releaseFileLock() {

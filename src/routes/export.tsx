@@ -180,14 +180,20 @@ function NewContainerForm({ onDone }: { onDone: (id: number) => void }) {
 
   async function addCustomer() {
     const name = newName.trim();
+    const phone = newPhone.trim();
     if (!name) {
       toast.error(tr("required"));
+      return;
+    }
+    const dup = customers.some((c) => c.name.trim().toLowerCase() === name.toLowerCase());
+    if (dup && !phone) {
+      toast.warning(tr("duplicateCustomer"));
       return;
     }
     setBusy(true);
     try {
       const r = await createCustomer({
-        data: { name, customerType: newType, phone: newPhone.trim() },
+        data: { name, customerType: newType, phone },
       });
       if (!r.id) throw new Error(tr("required"));
       await reload();
@@ -196,7 +202,8 @@ function NewContainerForm({ onDone }: { onDone: (id: number) => void }) {
       setNewName("");
       setNewPhone("");
       setNewType("Export");
-      toast.success(tr("success"));
+      if (r.warning) toast.warning(tr("duplicateCustomerWarn"));
+      else toast.success(tr("success"));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Error");
     } finally {

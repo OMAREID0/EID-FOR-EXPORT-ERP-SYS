@@ -120,6 +120,13 @@ function Inv() {
 
       <Card className="overflow-x-auto">
         <h2 className="font-medium">{tr("bagsOnHand")}</h2>
+        {allow("seeCost") && data?.onHandValue != null ? (
+          <p className="mt-2 text-sm text-ink-soft">
+            {tr("onHandValue")} <Money value={data.onHandValue} />
+            <span className="mx-2">·</span>
+            {tr("charcoalBook")} <Money value={data.charcoalBook} />
+          </p>
+        ) : null}
         <table className="mt-4 w-full text-sm">
           <thead className="text-start text-ink-faint">
             <tr>
@@ -128,6 +135,7 @@ function Inv() {
               <th>{tr("weight")}</th>
               <th>{tr("bags")}</th>
               {allow("seeCost") ? <th>{tr("costPerBag")}</th> : null}
+              {allow("seeCost") ? <th>{tr("onHandValue")}</th> : null}
             </tr>
           </thead>
           <tbody>
@@ -144,6 +152,9 @@ function Inv() {
                     <span className="tabular">{String(l.cost_per_bag)}</span>
                     {cheap ? <p className="text-xs text-warn">{tr("abnormalLotCost")}</p> : null}
                   </td>
+                ) : null}
+                {allow("seeCost") ? (
+                  <td className="tabular"><Money value={l.value} /></td>
                 ) : null}
               </tr>
               );

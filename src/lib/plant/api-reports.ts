@@ -2,13 +2,14 @@ import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { z } from "zod";
 import { dashboardViews } from "./dashboard";
-import { runInvariantChecks } from "./invariants";
-import { type Json } from "./posting";
+import { runStructuralChecks } from "./invariants";
 import { can } from "./rbac";
 import { getQ, withTx } from "./tx";
 import { actor, actorAny, boot, fail } from "./api-shared";
 import { isPlantDemo, isPlantDesktop, plantBackupsDir, plantDataDir, plantRootDir } from "./persist";
 import { seedDemo, zeroPlantBooks } from "./seed";
+import { backupBooks, BOOK_TABLES, restoreBooks } from "./backup-tables";
+import { patchCompanySettings } from "./company-settings";
 import { PlantError } from "./errors";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,7 +21,7 @@ export const getInvariants = createServerFn({ method: "GET" })
       await boot();
       const q = await getQ();
       await actor(q, context.userId, "settings");
-      return runInvariantChecks(q);
+      return runStructuralChecks(q);
     } catch (e) {
       fail(e);
     }
@@ -47,26 +48,19 @@ export const saveSettings = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         await actor(q, context.userId, "settings");
-        await q(
-          `update company_settings set
-             legal_name=$1, slogan_en=$2, slogan_ar=$3, address=$4, tax_id=$5, phones=$6,
-             default_bag_tare_kg=$7, yield_warn_min=$8, yield_warn_max=$9,
-             sift_percent=$10, sift_per_10=$11
-           where id=1`,
-          [
-            data.legalName,
-            data.sloganEn ?? "",
-            data.sloganAr ?? "",
-            data.address,
-            data.taxId,
-            data.phones,
-            data.defaultBagTareKg,
-            data.yieldWarnMin,
-            data.yieldWarnMax,
-            data.siftPercent ?? data.siftPer10 ?? "15.00",
-            data.siftPer10 ?? "1.50",
-          ],
-        );
+        await patchCompanySettings(q, {
+          legalName: data.legalName,
+          sloganEn: data.sloganEn,
+          sloganAr: data.sloganAr,
+          address: data.address,
+          taxId: data.taxId,
+          phones: data.phones,
+          defaultBagTareKg: data.defaultBagTareKg,
+          yieldWarnMin: data.yieldWarnMin,
+          yieldWarnMax: data.yieldWarnMax,
+          siftPercent: data.siftPercent,
+          siftPer10: data.siftPer10,
+        });
         return { ok: true };
       });
     } catch (e) {
@@ -103,7 +97,7 @@ export const backupToFolder = createServerFn({ method: "POST" })
     try {
       const q = await getQ();
       await actor(q, context.userId, "settings");
-      const dump = await backupJsonPayload(q);
+      const dump = await backupBooks(q);
       const dir = plantBackupsDir();
       mkdirSync(dir, { recursive: true });
       const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
@@ -121,93 +115,12 @@ export const backupJson = createServerFn({ method: "GET" })
     try {
       const q = await getQ();
       await actor(q, context.userId, "settings");
-      const dump = await backupJsonPayload(q);
+      const dump = await backupBooks(q);
       return dump;
     } catch (e) {
       fail(e);
     }
   });
-
-const BACKUP_TABLES = [
-  "company_settings",
-  "suppliers",
-  "customers",
-  "workers",
-  "wood_deliveries",
-  "wood_lots",
-  "supplier_payments",
-  "production_batches",
-  "batch_wood_layers",
-  "batch_direct_costs",
-  "charcoal_lots",
-  "charcoal_purchases",
-  "bag_types",
-  "sift_documents",
-  "sift_lines_consumed",
-  "sales_transactions",
-  "sale_payments",
-  "sale_lines_consumed",
-  "customer_payments",
-  "daily_labor_logs",
-  "payroll_payouts",
-  "expenses_ledger",
-  "export_shipments",
-  "shipment_loads",
-  "shipping_costs",
-  "export_pack_lines",
-  "export_container_costs",
-  "export_container_files",
-  "export_payments",
-  "auto_sift_events",
-  "treasury_ledger",
-  "journal_entries",
-  "journal_lines",
-  "opening_balances",
-] as const;
-
-async function backupJsonPayload(q: Awaited<ReturnType<typeof getQ>>) {
-  const dump: { [key: string]: Json } = { at: new Date().toISOString() };
-  for (const t of BACKUP_TABLES) {
-    dump[t] = await q(`select * from ${t}`);
-  }
-  return dump;
-}
-
-const RESTORE_TABLES = [
-  "opening_balances",
-  "suppliers",
-  "customers",
-  "workers",
-  "wood_deliveries",
-  "wood_lots",
-  "supplier_payments",
-  "production_batches",
-  "batch_wood_layers",
-  "batch_direct_costs",
-  "charcoal_lots",
-  "sift_documents",
-  "sift_lines_consumed",
-  "charcoal_purchases",
-  "bag_types",
-  "sales_transactions",
-  "sale_payments",
-  "sale_lines_consumed",
-  "customer_payments",
-  "daily_labor_logs",
-  "payroll_payouts",
-  "expenses_ledger",
-  "export_shipments",
-  "shipment_loads",
-  "shipping_costs",
-  "export_pack_lines",
-  "export_container_costs",
-  "export_payments",
-  "auto_sift_events",
-  "treasury_ledger",
-  "journal_entries",
-  "journal_lines",
-  "company_settings",
-] as const;
 
 export const restoreJson = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
@@ -217,29 +130,7 @@ export const restoreJson = createServerFn({ method: "POST" })
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "settings");
         if (s.role !== "Admin") throw new PlantError("FORBIDDEN", "Only Admin can restore books.", 403);
-        const dump = data.dump as Record<string, unknown>;
-        await q(`set session_replication_role = replica`);
-        try {
-          for (const t of [...RESTORE_TABLES].reverse()) {
-            await q(`delete from ${t}`);
-          }
-          for (const t of RESTORE_TABLES) {
-            const rows = dump[t];
-            if (!Array.isArray(rows)) continue;
-            for (const row of rows) {
-              if (!row || typeof row !== "object") continue;
-              const obj = row as Record<string, unknown>;
-              const keys = Object.keys(obj);
-              if (!keys.length) continue;
-              const cols = keys.map((k) => `"${k.replace(/"/g, "")}"`).join(", ");
-              const params = keys.map((_, i) => `$${i + 1}`).join(", ");
-              const vals = keys.map((k) => obj[k]);
-              await q(`insert into ${t} (${cols}) values (${params})`, vals);
-            }
-          }
-        } finally {
-          await q(`set session_replication_role = origin`);
-        }
+        await restoreBooks(q, data.dump as Record<string, unknown>);
         return { ok: true };
       });
     } catch (e) {
@@ -256,7 +147,7 @@ export const resetDemoBooks = createServerFn({ method: "POST" })
         await actor(q, context.userId, "settings");
         await q(`set session_replication_role = replica`);
         try {
-          for (const t of [...RESTORE_TABLES].reverse()) {
+          for (const t of [...BOOK_TABLES].reverse()) {
             if (t === "company_settings") continue;
             await q(`delete from ${t}`);
           }
@@ -386,33 +277,11 @@ export const partyLedgerCsv = createServerFn({ method: "GET" })
       const q = await getQ();
       await actor(q, context.userId, "reports");
       if (data.kind === "supplier") {
-        const rows = await q<{ name: string; doc_date: string; memo: string; amount: string }>(
-          `select s.name, d.doc_date, 'Delivery' as memo, d.total_amount::text as amount
-           from wood_deliveries d join suppliers s on s.id=d.supplier_id
-           union all
-           select s.name, p.doc_date, 'Payment', (-p.amount)::text
-           from supplier_payments p join suppliers s on s.id=p.supplier_id
-           union all
-           select s.name, cp.doc_date, 'Bag purchase', cp.total_amount::text
-           from charcoal_purchases cp join suppliers s on s.id=cp.supplier_id
-           order by 1, 2`,
-        );
-        const csv = ["Name,Date,Memo,Amount", ...rows.map((r) => `${r.name},${r.doc_date},${r.memo},${r.amount}`)].join("\n");
-        return { csv, fileName: "supplier-ledger.csv" };
+        const { supplierLedgerCsv, supplierMoves } = await import("./party-balance.ts");
+        return { csv: supplierLedgerCsv(await supplierMoves(q)), fileName: "supplier-ledger.csv" };
       }
-      const rows = await q<{ name: string; doc_date: string; memo: string; amount: string }>(
-        `select c.name, s.doc_date, 'Invoice' as memo, s.revenue::text as amount
-         from sales_transactions s join customers c on c.id=s.customer_id
-         union all
-         select c.name, s.doc_date, 'Invoice cash', (-s.amount_paid)::text
-         from sales_transactions s join customers c on c.id=s.customer_id
-         union all
-         select c.name, p.doc_date, 'Receipt', (-p.amount)::text
-         from customer_payments p join customers c on c.id=p.customer_id
-         order by 1, 2`,
-      );
-      const csv = ["Name,Date,Memo,Amount", ...rows.map((r) => `${r.name},${r.doc_date},${r.memo},${r.amount}`)].join("\n");
-      return { csv, fileName: "customer-ledger.csv" };
+      const { customerLedgerCsv, customerMoves } = await import("./party-balance.ts");
+      return { csv: customerLedgerCsv(await customerMoves(q)), fileName: "customer-ledger.csv" };
     } catch (e) {
       fail(e);
     }

@@ -48,29 +48,17 @@ export async function dashboardViews(q: Q, filter: MonthFilter, seriesYear?: num
   );
   const revenue = parseCents(rev[0]?.v ?? "0");
 
-  const cogs = await q<{ v: string }>(
-    `select coalesce((select sum(cogs_amount) from sale_lines_consumed c
-                      join sales_transactions s on s.id = c.sale_id
-                      where $1::date is null or s.doc_date between $1 and $2),0)
-          + coalesce((select sum(cogs_amount) from shipment_load_consumed c
-                      join export_shipments e on e.id = c.shipment_id
-                      where e.status = 'Shipped' and ($1::date is null or coalesce(e.ship_date, e.doc_date) between $1 and $2)),0)
-          + coalesce((select sum(cc.amount) from export_container_costs cc
-                      join export_shipments e on e.id = cc.shipment_id
-                      where e.status = 'Shipped' and ($1::date is null or coalesce(e.ship_date, e.doc_date) between $1 and $2)),0) as v`,
-    [from, to],
-  );
-  const cogsAmt = parseCents(cogs[0]?.v ?? "0");
+  const cogsAmt = await glNet(q, ["4100"], from, to);
 
   const period = await q<{ labor: string; exp: string }>(
     `select
         coalesce((
-          select sum(jl.debit) from journal_lines jl
+          select sum(jl.debit - jl.credit) from journal_lines jl
           join journal_entries je on je.id = jl.entry_id
           where jl.account_code = '5100' and ($1::date is null or je.doc_date between $1 and $2)
         ),0) as labor,
         coalesce((
-          select sum(jl.debit) from journal_lines jl
+          select sum(jl.debit - jl.credit) from journal_lines jl
           join journal_entries je on je.id = jl.entry_id
           where jl.account_code in ('5200','5300') and ($1::date is null or je.doc_date between $1 and $2)
         ),0) as exp`,
@@ -141,41 +129,28 @@ export async function dashboardViews(q: Q, filter: MonthFilter, seriesYear?: num
   };
 }
 
+/** Debit minus credit. A reversing credit reduces the figure. */
+async function glNet(q: Q, codes: string[], from: string | null, to: string | null): Promise<Cents> {
+  const rows = await q<{ v: string }>(
+    `select coalesce(sum(jl.debit - jl.credit), 0)::text as v
+       from journal_lines jl
+       join journal_entries je on je.id = jl.entry_id
+      where jl.account_code = any($3::text[])
+        and ($1::date is null or je.doc_date between $1 and $2)`,
+    [from, to, codes],
+  );
+  return parseCents(rows[0]?.v ?? "0");
+}
+
 async function monthPnl(q: Q, from: string, to: string) {
   const rev = await q<{ v: string }>(
     `select coalesce((select sum(revenue) from sales_transactions where doc_date between $1 and $2),0)
           + coalesce((select sum(revenue_egp) from export_shipments where invoice_date between $1 and $2),0) as v`,
     [from, to],
   );
-  const cogs = await q<{ v: string }>(
-    `select coalesce((select sum(cogs_amount) from sale_lines_consumed c
-                      join sales_transactions s on s.id = c.sale_id
-                      where s.doc_date between $1 and $2),0)
-          + coalesce((select sum(cogs_amount) from shipment_load_consumed c
-                      join export_shipments e on e.id = c.shipment_id
-                      where e.status = 'Shipped' and coalesce(e.ship_date, e.doc_date) between $1 and $2),0)
-          + coalesce((select sum(cc.amount) from export_container_costs cc
-                      join export_shipments e on e.id = cc.shipment_id
-                      where e.status = 'Shipped' and coalesce(e.ship_date, e.doc_date) between $1 and $2),0) as v`,
-    [from, to],
-  );
-  const period = await q<{ labor: string; exp: string }>(
-    `select
-        coalesce((
-          select sum(jl.debit) from journal_lines jl
-          join journal_entries je on je.id = jl.entry_id
-          where jl.account_code = '5100' and je.doc_date between $1 and $2
-        ),0) as labor,
-        coalesce((
-          select sum(jl.debit) from journal_lines jl
-          join journal_entries je on je.id = jl.entry_id
-          where jl.account_code in ('5200','5300') and je.doc_date between $1 and $2
-        ),0) as exp`,
-    [from, to],
-  );
   const revenue = parseCents(rev[0]?.v ?? "0");
-  const cogsAmt = parseCents(cogs[0]?.v ?? "0");
-  const periodCosts = parseCents(period[0]?.labor ?? "0") + parseCents(period[0]?.exp ?? "0");
+  const cogsAmt = await glNet(q, ["4100"], from, to);
+  const periodCosts = await glNet(q, ["5100", "5200", "5300"], from, to);
   const net = revenue - cogsAmt - periodCosts;
   return { revenue, periodCosts, net };
 }
@@ -212,8 +187,8 @@ export function moneyOrZero(v: string | undefined): Cents {
 
 /**
  * Twelve months for the home chart, plus all-time totals.
- * Spend is period costs (5100 labor + 5200/5300 expenses).
- * Net here is revenue minus that spend. View B net also subtracts COGS.
+ * Spend is the net of 5100, 5200, and 5300, credits included. COGS (4100) stays off this chart.
+ * The home figure is revenue minus that spend. It is not profit.
  */
 async function yearPerformance(q: Q, year: number): Promise<PerformanceSeries> {
   const from = `${year}-01-01`;
@@ -231,7 +206,8 @@ async function yearPerformance(q: Q, year: number): Promise<PerformanceSeries> {
       [from, to],
     ),
     q<{ m: number | string; v: string }>(
-      `select extract(month from je.doc_date)::int as m, coalesce(sum(jl.debit), 0)::text as v
+      `select extract(month from je.doc_date)::int as m,
+              coalesce(sum(jl.debit - jl.credit), 0)::text as v
        from journal_lines jl
        join journal_entries je on je.id = jl.entry_id
        where jl.account_code in ('5100', '5200', '5300')
@@ -244,7 +220,7 @@ async function yearPerformance(q: Q, year: number): Promise<PerformanceSeries> {
             + coalesce((select sum(revenue_egp) from export_shipments), 0) as v`,
     ),
     q<{ v: string }>(
-      `select coalesce(sum(debit), 0) as v
+      `select coalesce(sum(debit - credit), 0)::text as v
        from journal_lines
        where account_code in ('5100', '5200', '5300')`,
     ),

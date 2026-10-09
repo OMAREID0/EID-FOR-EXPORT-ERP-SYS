@@ -261,8 +261,8 @@ function DustSaleForm({
   bagWeightKg,
   onDone,
 }: {
-  kgOnHand: number;
-  bagsOnHand: number;
+  kgOnHand: string | number;
+  bagsOnHand: string | number;
   defaultPrice: string;
   bagWeightKg: string;
   onDone: () => void;
@@ -274,7 +274,7 @@ function DustSaleForm({
   const [unitPriceKg, setUnitPriceKg] = useState(defaultPerKg);
   const [amountPaid, setAmountPaid] = useState("0.00");
   const [method, setMethod] = useState<"CashVault" | "Bank" | "CreditOnAccount">("CreditOnAccount");
-  const [stock, setStock] = useState<number | null>(bagsOnHand);
+  const [stock, setStock] = useState<number | null>(Number(bagsOnHand));
   const [busy, setBusy] = useState(false);
   const quoted = quoteDustSale(qtyKg, unitPriceKg, bagWeightKg);
   const quantityBags = quoted.quantityBags;

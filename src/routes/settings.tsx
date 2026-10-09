@@ -202,7 +202,12 @@ function Inner() {
         </div>
       </Card>
       <Card>
-        <h2 className="font-medium">{tr("invariant")}</h2>
+        <h2 className="font-medium">
+          {tr("invariant")}
+          {checks != null && checks.length > 0 && checks.every((row) => row.ok) ? (
+            <span className="ms-2 text-ok">Green</span>
+          ) : null}
+        </h2>
         <ul className="form-stack mt-2 text-sm">
           {(checks ?? []).map((row) => (
             <li key={row.id} className={row.ok ? "text-ok" : "text-danger"}>

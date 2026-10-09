@@ -107,15 +107,23 @@ function Inner() {
           onSubmit={async (e) => {
             e.preventDefault();
             const fd = new FormData(e.currentTarget);
+            const name = String(fd.get("name") ?? "").trim();
+            const phone = String(fd.get("phone") ?? "").trim();
+            const dup = balances.some((c) => c.name.trim().toLowerCase() === name.toLowerCase());
+            if (dup && !phone) {
+              toast.warning(tr("duplicateCustomer"));
+              return;
+            }
             try {
-              await createCustomer({
+              const created = await createCustomer({
                 data: {
-                  name: String(fd.get("name")),
+                  name,
                   customerType: String(fd.get("type")) as "Local" | "Export",
-                  phone: String(fd.get("phone") ?? ""),
+                  phone,
                 },
               });
-              toast.success(tr("success"));
+              if (created.warning) toast.warning(tr("duplicateCustomerWarn"));
+              else toast.success(tr("success"));
               setOpen(false);
               await reload();
               const d = await listSales();

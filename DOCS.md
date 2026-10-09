@@ -17,7 +17,7 @@ Currency is **EGP**. Money is integer piastres. Rounding is **midpoint away from
 | Chamber finish | − WIP, + charcoal lot 1400 | Dr 1400, Cr 1350. `cost_per_bag` 6 d.p. |
 | Local sale | − yard bags FIFO, + dust lot | Dr 1200 (+ wallet if paid), Cr 4000; Dr 4100 good COGS, Cr 1400 |
 | Dust sale | − dust kg (bags of source weight) | Same shape as a sale. **No second sift** |
-| Container save (Preparing) | **none** | Costs sit in rows; not in 5300 yet |
+| Container cost while Preparing | — | Cash leaves at entry (Dr 1350). Costs sit in WIP until ship, which moves them to 5300 |
 | Container ship | − yard kg FIFO, + dust | Product COGS + logistics in the **ship month** |
 | Container invoice | — | Dr 1200, Cr 4000 (pack or per-ton) |
 | Unship / void | + yard kg, − unused dust | Reverse product journals. Port costs optional |

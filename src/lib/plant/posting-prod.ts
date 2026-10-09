@@ -12,6 +12,7 @@ import {
   parseTons,
   yieldPercent,
 } from "./decimal.ts";
+import { assertDocumentDate } from "./dates.ts";
 import { PlantError } from "./errors.ts";
 import { consumeWoodFifo } from "./fifo.ts";
 import { ageDaysNow, formatCalendarAge } from "./wood-age.ts";
@@ -21,12 +22,14 @@ import {
   type BatchStatus,
   type ChamberStatus,
   type PaymentMethod,
+  paymentWallet,
 } from "./types.ts";
 import {
   type JournalLine,
   type Q,
   asInt,
   asStr,
+  assertWalletCovers,
   audit,
   cashBankLines,
   kg,
@@ -111,6 +114,7 @@ export async function startBatch(
     createdBy: string;
   },
 ) {
+  assertDocumentDate(args.startDocDate);
   const chamber = await one<{ status: string }>(
     q,
     `select status from chambers where id = $1`,
@@ -238,6 +242,7 @@ export async function addBatchDirectCost(
     supplierId?: number | null;
   },
 ) {
+  assertDocumentDate(args.docDate);
   const b = await one<{ status: string; total_direct_cost: string }>(
     q,
     `select status, total_direct_cost from production_batches where id = $1`,
@@ -252,6 +257,8 @@ export async function addBatchDirectCost(
   if (args.paymentMethod === "CreditOnAccount" && !args.supplierId) {
     throw new PlantError("VALIDATION", "Credit on account requires a supplier.", 400);
   }
+  const directWallet = paymentWallet(args.paymentMethod);
+  if (directWallet) await assertWalletCovers(q, directWallet, amt);
   const row = await one<{ id: number }>(
     q,
     `insert into batch_direct_costs
@@ -461,6 +468,7 @@ export async function closeBatch(
     endDocDate: string;
   },
 ) {
+  assertDocumentDate(args.endDocDate);
   const b = await one<{
     status: string;
     chamber_id: number;
@@ -523,8 +531,8 @@ export async function closeBatch(
     );
   }
   // cost_per_bag = (FIFO wood + this batch's expenses) / bags_out, 6 d.p.
-  // Lot inventory is posted at `total` so wood + expenses = lot value to the piastre.
-  // FIFO sales round bags × cost_per_bag; the last line takes the remainder.
+  // The lot stores `total` piastres, the same amount debited to 1400.
+  // FIFO sales round bags × cost_per_bag; the take that empties the lot uses the remainder.
   const cpb = costPerBag6(total, bags);
 
   await q(
@@ -553,8 +561,8 @@ export async function closeBatch(
   await q(
     `insert into charcoal_lots
       (batch_id, grade_id, bag_weight_kg, bags_original, bags_remaining,
-       tons_original, tons_remaining, cost_per_bag, closed_doc_date)
-     values ($1,$2,$3,$4,$4,$5,$5,$6,$7)`,
+       tons_original, tons_remaining, cost_per_bag, closed_doc_date, value_piastres)
+     values ($1,$2,$3,$4,$4,$5,$5,$6,$7,$8)`,
     [
       args.batchId,
       b.charcoal_grade_id,
@@ -563,6 +571,7 @@ export async function closeBatch(
       formatTons(output),
       formatRate6(cpb),
       args.endDocDate,
+      total.toString(),
     ],
   );
   await q(`update chambers set status = 'Available' where id = $1`, [b.chamber_id]);
@@ -589,6 +598,7 @@ export async function reopenBatch(
   q: Q,
   args: { batchId: number; reason: string; userId: string; docDate: string },
 ) {
+  assertDocumentDate(args.docDate);
   if (!args.reason.trim()) throw new PlantError("REASON", "Reopen requires a reason.");
   const b = await one<{
     status: string;

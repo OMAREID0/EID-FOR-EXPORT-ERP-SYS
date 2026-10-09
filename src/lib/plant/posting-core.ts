@@ -13,7 +13,9 @@ import {
   parseTons,
   tonsTimesPrice,
 } from "./decimal.ts";
+import { assertDocumentDate } from "./dates.ts";
 import { PlantError } from "./errors.ts";
+import { supplierBalanceCents } from "./party-balance.ts";
 import { normalizeCutAge, type AgeInputUnit } from "./wood-age.ts";
 import {
   ACCOUNTS,
@@ -162,6 +164,7 @@ export async function postJournal(
     lines: JournalLine[];
   },
 ) {
+  assertDocumentDate(args.docDate);
   assertBalanced(args.lines);
   const entry = await one<{ id: number }>(
     q,
@@ -180,6 +183,32 @@ export async function postJournal(
   return entry.id;
 }
 
+export async function walletBalance(q: Q, wallet: Wallet): Promise<Cents> {
+  const rows = await q<{ inflow: string; outflow: string }>(
+    `select
+        coalesce(sum(case when direction = 'Inflow' then amount else 0 end),0) as inflow,
+        coalesce(sum(case when direction = 'Outflow' then amount else 0 end),0) as outflow
+     from treasury_ledger where wallet = $1`,
+    [wallet],
+  );
+  const r = rows[0]!;
+  return money(r.inflow) - money(r.outflow);
+}
+
+/** Refuse a vault or bank outflow the wallet cannot cover. No override document. */
+export async function assertWalletCovers(q: Q, wallet: Wallet, amount: Cents): Promise<void> {
+  if (amount <= 0n) return;
+  const bal = await walletBalance(q, wallet);
+  if (amount > bal) {
+    throw new PlantError("INSUFFICIENT_FUNDS", "This outflow is above the wallet balance.");
+  }
+}
+
+/** Open payable from the same party lines the screen, CSV, and movements use. */
+export async function supplierOpenPayable(q: Q, supplierId: number): Promise<Cents> {
+  return supplierBalanceCents(q, supplierId);
+}
+
 export async function postTreasury(
   q: Q,
   args: {
@@ -193,6 +222,7 @@ export async function postTreasury(
   },
 ) {
   if (args.amount <= 0n) return;
+  if (args.direction === "Outflow") await assertWalletCovers(q, args.wallet, args.amount);
   await q(
     `insert into treasury_ledger
       (doc_date, direction, wallet, amount, source_type, source_id, description)
@@ -283,6 +313,24 @@ export async function ensureStaff(
 
 /* ─────────────── openings ─────────────── */
 
+/** Control account for an opening. Callers do not choose a code. */
+export function openingControlAccount(partyType: string): string {
+  switch (partyType) {
+    case "Customer":
+      return ACCOUNTS.AR;
+    case "Supplier":
+      return ACCOUNTS.AP;
+    case "Worker":
+      return ACCOUNTS.WagesPayable;
+    case "Vault":
+      return ACCOUNTS.CashVault;
+    case "Bank":
+      return ACCOUNTS.Bank;
+    default:
+      throw new PlantError("OPENING_ACCOUNT", "That party is not on the opening map.");
+  }
+}
+
 export async function postOpening(
   q: Q,
   args: {
@@ -295,7 +343,29 @@ export async function postOpening(
     createdBy: string;
   },
 ) {
+  assertDocumentDate(args.docDate);
   if (args.amount < 0n) throw new PlantError("INVALID_AMOUNT", "Opening amount cannot be negative.");
+  const account = openingControlAccount(args.partyType);
+  if (args.accountCode !== account) {
+    throw new PlantError(
+      "OPENING_ACCOUNT",
+      "An opening posts to the control account for that party.",
+    );
+  }
+  const named = args.partyType === "Customer" || args.partyType === "Supplier" || args.partyType === "Worker";
+  if (named && (args.partyId == null || args.partyId <= 0)) {
+    throw new PlantError("OPENING_ACCOUNT", "That opening needs the party.");
+  }
+  if (!named && args.partyId != null) {
+    throw new PlantError("OPENING_ACCOUNT", "Vault and bank openings have no party.");
+  }
+  if (
+    args.amount > 0n &&
+    args.direction === "Credit" &&
+    (account === ACCOUNTS.CashVault || account === ACCOUNTS.Bank)
+  ) {
+    await assertWalletCovers(q, account === ACCOUNTS.CashVault ? "Vault" : "Bank", args.amount);
+  }
   const row = await one<{ id: number }>(
     q,
     `insert into opening_balances
@@ -304,7 +374,7 @@ export async function postOpening(
     [
       args.partyType,
       args.partyId,
-      args.accountCode,
+      account,
       args.docDate,
       formatCents(args.amount),
       args.direction,
@@ -315,12 +385,12 @@ export async function postOpening(
   if (args.amount > 0n) {
     if (args.direction === "Debit") {
       dr.push(
-        { account: args.accountCode, debit: args.amount, credit: 0n },
+        { account, debit: args.amount, credit: 0n },
         { account: ACCOUNTS.EquityOpen, debit: 0n, credit: args.amount },
       );
     } else {
       dr.push(
-        { account: args.accountCode, debit: 0n, credit: args.amount },
+        { account, debit: 0n, credit: args.amount },
         { account: ACCOUNTS.EquityOpen, debit: args.amount, credit: 0n },
       );
     }
@@ -332,11 +402,11 @@ export async function postOpening(
       memo: `Opening ${args.partyType}`,
       lines: dr,
     });
-    if (args.accountCode === ACCOUNTS.CashVault || args.accountCode === ACCOUNTS.Bank) {
+    if (account === ACCOUNTS.CashVault || account === ACCOUNTS.Bank) {
       await postTreasury(q, {
         docDate: args.docDate,
         direction: args.direction === "Debit" ? "Inflow" : "Outflow",
-        wallet: args.accountCode === ACCOUNTS.CashVault ? "Vault" : "Bank",
+        wallet: account === ACCOUNTS.CashVault ? "Vault" : "Bank",
         amount: args.amount,
         sourceType: "Opening",
         sourceId: row.id,
@@ -386,6 +456,7 @@ export async function postWoodDelivery(
       return { id: prev.id, totalAmount: String(prev.total_amount) };
     }
   }
+  assertDocumentDate(args.docDate);
   const p = parseCents(args.pricePerTon);
   const rawPatches = args.patches?.length
     ? args.patches
@@ -494,11 +565,18 @@ export async function postSupplierPayment(
     const replay = await findNonceId(q, "supplier_payments", nonce);
     if (replay != null) return { id: replay };
   }
+  assertDocumentDate(args.docDate);
   const amt = parseCents(args.amount);
   if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
   if (args.paymentMethod === "CreditOnAccount" || args.paymentMethod === "Mixed") {
     throw new PlantError("INVALID_METHOD", "Supplier payment must be CashVault or Bank.");
   }
+  const open = await supplierOpenPayable(q, args.supplierId);
+  if (amt > open) {
+    throw new PlantError("INSUFFICIENT_PAYABLE", "Supplier payment is above the open payable.");
+  }
+  const payWallet = paymentWallet(args.paymentMethod);
+  if (payWallet) await assertWalletCovers(q, payWallet, amt);
   const row = await one<{ id: number }>(
     q,
     `insert into supplier_payments
@@ -557,6 +635,7 @@ export async function postCharcoalPurchase(
     const replay = await findNonceId(q, "charcoal_purchases", nonce);
     if (replay != null) return { id: replay };
   }
+  assertDocumentDate(args.docDate);
   if (args.bags < 1) throw new PlantError("INVALID_QTY", "Bags must be at least 1.");
   const bw = parseKg(args.bagWeightKg);
   if (bw <= 0n) throw new PlantError("INVALID_QTY", "Bag weight must be greater than zero.");
@@ -567,6 +646,8 @@ export async function postCharcoalPurchase(
   if (args.paymentMethod === "Mixed") {
     throw new PlantError("INVALID_METHOD", "Purchase must be CashVault, Bank, or CreditOnAccount.");
   }
+  const buyWallet = paymentWallet(args.paymentMethod);
+  if (buyWallet) await assertWalletCovers(q, buyWallet, total);
   await one<{ id: number }>(q, `select id from charcoal_grades where id = $1 and is_active`, [
     args.gradeId,
   ]);
@@ -603,9 +684,18 @@ export async function postCharcoalPurchase(
   await q(
     `insert into charcoal_lots
       (batch_id, purchase_id, grade_id, bag_weight_kg, bags_original, bags_remaining,
-       tons_original, tons_remaining, cost_per_bag, closed_doc_date)
-     values (null,$1,$2,$3,$4,$4,$5,$5,$6,$7)`,
-    [row.id, args.gradeId, formatKg(bw), args.bags, formatTons(output), formatRate6(cpb), args.docDate],
+       tons_original, tons_remaining, cost_per_bag, closed_doc_date, value_piastres)
+     values (null,$1,$2,$3,$4,$4,$5,$5,$6,$7,$8)`,
+    [
+      row.id,
+      args.gradeId,
+      formatKg(bw),
+      args.bags,
+      formatTons(output),
+      formatRate6(cpb),
+      args.docDate,
+      total.toString(),
+    ],
   );
   await postJournal(q, {
     sourceType: "CharcoalPurchase",

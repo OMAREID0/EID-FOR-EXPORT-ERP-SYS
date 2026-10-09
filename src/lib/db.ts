@@ -138,32 +138,13 @@ async function createPgliteSql(): Promise<Sql> {
   // Apply migrations/ (the single schema source) so preview matches production.
   // SQL is inlined by the bundler via import.meta.glob (no runtime fs); applied
   // files are tracked in _migrations. The glob does not descend, so the opt-in
-  // auth schema under migrations/auth/ stays out. Runs once per module instance
-  // — so an HMR reload after adding a migration file applies it live — with
-  // passes serialized on a global chain so concurrent callers never
-  // double-apply.
-  const migrate = async (): Promise<void> => {
-    const migrations = import.meta.glob("/migrations/*.sql", {
-      query: "?raw",
-      import: "default",
-      eager: true,
-    }) as Record<string, string>;
-    const doneRows = await pg.query<{ name: string }>(
-      "select name from _migrations",
-    );
-    const done = doneRows.rows.map((r) => r.name);
-    for (const { name, path } of pendingMigrations(Object.keys(migrations), done)) {
-      // Apply + record atomically (parity with scripts/migrate.mjs) so a failed
-      // statement can't leave a file half-applied but untracked.
-      await pg.transaction(async (tx) => {
-        await tx.exec(migrations[path]);
-        await tx.query("insert into _migrations (name) values ($1)", [name]);
-      });
-    }
-  };
+  // auth schema under migrations/auth/ stays out. Passes are serialized on a
+  // global chain so concurrent callers never double-apply. A later HMR load of
+  // this module calls applyPendingMigrations again, because the first boot's
+  // glob did not contain migration files added after the process started.
   const pass = (globalRef.__pgliteMigrateChain__ ?? Promise.resolve())
     .catch(() => undefined) // an earlier failed pass must not wedge the chain
-    .then(migrate);
+    .then(() => applyPendingMigrations(pg));
   globalRef.__pgliteMigrateChain__ = pass;
   await pass;
 
@@ -236,9 +217,51 @@ const globalBoot = globalThis as typeof globalThis & {
   __pgBootstrapPromise__?: Promise<void>;
 };
 if (typeof window === "undefined" && dbSource === "pglite") {
-  globalBoot.__pgBootstrapPromise__ ??= ensureDbReady().catch((err) => {
-    globalBoot.__pgBootstrapPromise__ = undefined;
-    console.error("[db] PGLite bootstrap failed:", err);
-    throw err;
-  });
+  const open = globalRef.__pgliteInstance__;
+  if (open && globalBoot.__pgBootstrapPromise__) {
+    // Process is already up. Apply migration files this module can see now.
+    const pass = (globalRef.__pgliteMigrateChain__ ?? globalBoot.__pgBootstrapPromise__)
+      .catch(() => undefined)
+      .then(async () => {
+        await applyPendingMigrations(await open);
+      });
+    globalRef.__pgliteMigrateChain__ = pass;
+    void pass.catch((err) => {
+      console.error("[db] PGLite migration failed:", err);
+    });
+  } else {
+    globalBoot.__pgBootstrapPromise__ ??= ensureDbReady().catch((err) => {
+      globalBoot.__pgBootstrapPromise__ = undefined;
+      console.error("[db] PGLite bootstrap failed:", err);
+      throw err;
+    });
+  }
+}
+
+type Migratable = {
+  query<T = { name: string }>(
+    text: string,
+    params?: unknown[],
+  ): Promise<{ rows: T[] }>;
+  transaction<T>(fn: (tx: { exec(sql: string): Promise<unknown>; query(text: string, params?: unknown[]): Promise<unknown> }) => Promise<T>): Promise<T>;
+};
+
+/** Apply migrations/*.sql that this process has not recorded yet. */
+async function applyPendingMigrations(pg: Migratable): Promise<void> {
+  const migrations = import.meta.glob("/migrations/*.sql", {
+    query: "?raw",
+    import: "default",
+    eager: true,
+  }) as Record<string, string>;
+  const doneRows = await pg.query<{ name: string }>("select name from _migrations");
+  const done = doneRows.rows.map((r) => r.name);
+  for (const { name, path } of pendingMigrations(Object.keys(migrations), done)) {
+    // Apply + record atomically (parity with scripts/migrate.mjs) so a failed
+    // statement can't leave a file half-applied but untracked.
+    await pg.transaction(async (tx) => {
+      await tx.exec(migrations[path]);
+      await tx.query("insert into _migrations (name) values ($1)", [name]);
+    });
+    console.info(`[db] applied ${name}`);
+  }
 }

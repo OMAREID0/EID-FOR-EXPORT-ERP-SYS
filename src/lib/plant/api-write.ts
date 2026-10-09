@@ -464,7 +464,7 @@ export const saveLabor = createServerFn({ method: "POST" })
           ...data,
           attendance: data.attendance as Attendance,
           bonus: data.bonus,
-          deduction: "0",
+          deduction: data.deduction,
           notes: data.notes ?? "",
           createdBy: s.userId,
         });

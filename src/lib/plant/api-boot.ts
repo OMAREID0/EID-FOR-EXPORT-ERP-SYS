@@ -6,6 +6,7 @@ import { ensureStaff, requireRole } from "./posting";
 import { getQ, withTx } from "./tx";
 import { parseCents } from "./decimal";
 import { PlantError } from "./errors";
+import { insertCustomer } from "./parties";
 import { actor, actorAny, boot, fail } from "./api-shared";
 import { isPlantDemo } from "./persist";
 
@@ -254,11 +255,12 @@ export const createCustomer = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         await actorAny(q, context.userId, ["sales", "export"]);
-        const row = (await q<{ id: number }>(
-          `insert into customers (name, customer_type, phone, notes) values ($1,$2,$3,$4) returning id`,
-          [data.name.trim(), data.customerType, data.phone ?? "", data.notes ?? ""],
-        ))[0];
-        return { id: row?.id };
+        return insertCustomer(q, {
+          name: data.name,
+          customerType: data.customerType,
+          phone: data.phone,
+          notes: data.notes,
+        });
       });
     } catch (e) {
       fail(e);

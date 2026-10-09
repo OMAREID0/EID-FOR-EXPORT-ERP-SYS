@@ -21,9 +21,15 @@ function Inner() {
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [wallet, setWallet] = useState<"Vault" | "Bank">("Vault");
+  const [countDate, setCountDate] = useState(todayISO());
+  const [countWallet, setCountWallet] = useState<"Vault" | "Bank">("Vault");
   const [data, setData] = useState<Awaited<ReturnType<typeof listTreasury>> | null>(null);
-  async function load(f = from, t = to, w = wallet) {
-    setData(await listTreasury({ data: { from: f || undefined, to: t || undefined, wallet: w } }));
+  async function load(f = from, t = to, w = wallet, bd = countDate, bw = countWallet) {
+    setData(
+      await listTreasury({
+        data: { from: f || undefined, to: t || undefined, wallet: w, bookDate: bd, bookWallet: bw },
+      }),
+    );
   }
   useEffect(() => {
     void load().catch((e) => toast.error(String(e.message ?? e)));
@@ -62,7 +68,7 @@ function Inner() {
         </form>
       </Card>
       <Card>
-        <h2 className="font-medium">{tr("reconcile")}</h2>
+        <h2 className="font-medium">{tr("countMemo")}</h2>
         <form
           className="form-grid-pack mt-4"
           onSubmit={async (e) => {
@@ -71,8 +77,8 @@ function Inner() {
             try {
               const r = await saveReconcile({
                 data: {
-                  docDate: String(fd.get("docDate")),
-                  wallet: String(fd.get("wallet")) as "Vault" | "Bank",
+                  docDate: countDate,
+                  wallet: countWallet,
                   countedCash: String(fd.get("counted")),
                   notes: String(fd.get("notes") ?? ""),
                 },
@@ -84,9 +90,31 @@ function Inner() {
             }
           }}
         >
-          <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={todayISO()} /></Field>
+          <Field label={tr("docDate")}>
+            <DateInput
+              name="docDate"
+              value={countDate}
+              onChange={(e) => {
+                const next = e.target.value;
+                setCountDate(next);
+                void load(from, to, wallet, next, countWallet).catch((err) =>
+                  toast.error(String(err.message ?? err)),
+                );
+              }}
+            />
+          </Field>
           <Field label={tr("wallet")}>
-            <Select name="wallet" defaultValue={wallet}>
+            <Select
+              name="wallet"
+              value={countWallet}
+              onChange={(e) => {
+                const next = e.target.value as "Vault" | "Bank";
+                setCountWallet(next);
+                void load(from, to, wallet, countDate, next).catch((err) =>
+                  toast.error(String(err.message ?? err)),
+                );
+              }}
+            >
               <option value="Vault">{tr("vault")}</option>
               <option value="Bank">{tr("bank")}</option>
             </Select>
@@ -95,8 +123,8 @@ function Inner() {
           <div className="form-align-end"><Button type="submit">{tr("save")}</Button></div>
         </form>
         <p className="mt-2 text-xs text-ink-faint">
-          {tr("bookAtStart")} {data?.bookDate ?? todayISO()} ({wallet === "Bank" ? tr("bank") : tr("vault")}):{" "}
-          <Money value={data?.openingBook ?? data?.vaultOpenToday} />
+          {tr("bookAtStart")} {countDate} ({countWallet === "Bank" ? tr("bank") : tr("vault")}):{" "}
+          <Money value={data?.openingBook} />
         </p>
       </Card>
       <Card className="overflow-x-auto">

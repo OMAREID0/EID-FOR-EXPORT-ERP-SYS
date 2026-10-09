@@ -16,6 +16,7 @@ import {
   parseScaled,
   splitCutDust,
 } from "./decimal.ts";
+import { assertDocumentDate } from "./dates.ts";
 import { PlantError } from "./errors.ts";
 import { consumeCharcoalFifo } from "./fifo.ts";
 import {
@@ -85,6 +86,31 @@ export async function loadYardLots(q: Q, bagKg: string) {
   }));
 }
 
+/**
+ * A take that empties a lot uses the stored piastres, so the lot value hits zero
+ * and matches the journal. Earlier takes keep the rounded line.
+ */
+export async function tieTakesToLotValue(
+  q: Q,
+  lines: { lotId: number; bags: number; cogsCents: Cents }[],
+): Promise<{ lotId: number; bags: number; cogsCents: Cents }[]> {
+  const out: { lotId: number; bags: number; cogsCents: Cents }[] = [];
+  for (const line of lines) {
+    const lot = await one<{ bags_remaining: string; value_piastres: string }>(
+      q,
+      `select bags_remaining::text as bags_remaining, value_piastres::text as value_piastres
+         from charcoal_lots where id = $1`,
+      [line.lotId],
+    );
+    const left = parseScaled(String(lot.bags_remaining), 3);
+    const take = parseScaled(String(line.bags), 3);
+    const stored = BigInt(lot.value_piastres);
+    if (left === take && stored >= 0n) out.push({ ...line, cogsCents: stored });
+    else out.push(line);
+  }
+  return out;
+}
+
 export async function applyCharcoalTakes(
   q: Q,
   takes: { lotId: number; bags: number; cogsCents: Cents }[],
@@ -100,9 +126,10 @@ export async function applyCharcoalTakes(
     await q(
       `update charcoal_lots
           set bags_remaining = bags_remaining - $2::numeric,
-              tons_remaining = tons_remaining - $3::numeric
+              tons_remaining = tons_remaining - $3::numeric,
+              value_piastres = value_piastres - $4::bigint
         where id = $1`,
-      [t.lotId, bagsText, formatTons(tns)],
+      [t.lotId, bagsText, formatTons(tns), t.cogsCents.toString()],
     );
   }
   const neg = await q<{ id: number }>(`select id from charcoal_lots where bags_remaining < 0`);
@@ -111,7 +138,7 @@ export async function applyCharcoalTakes(
 
 export async function applyCharcoalGives(
   q: Q,
-  gives: { lotId: number; bags: number }[],
+  gives: { lotId: number; bags: number; valueCents?: Cents }[],
 ) {
   for (const t of gives) {
     const lot = await one<{ bag_weight_kg: string }>(
@@ -121,12 +148,14 @@ export async function applyCharcoalGives(
     );
     const tns = bagsToTons(t.bags, kg(lot.bag_weight_kg));
     const bagsText = formatScaled(parseScaled(String(t.bags), 3), 3);
+    const add = (t.valueCents ?? 0n).toString();
     await q(
       `update charcoal_lots
           set bags_remaining = bags_remaining + $2::numeric,
-              tons_remaining = tons_remaining + $3::numeric
+              tons_remaining = tons_remaining + $3::numeric,
+              value_piastres = value_piastres + $4::bigint
         where id = $1`,
-      [t.lotId, bagsText, formatTons(tns)],
+      [t.lotId, bagsText, formatTons(tns), add],
     );
   }
 }
@@ -217,8 +246,8 @@ export async function bookAutoSift(
       q,
       `insert into charcoal_lots
         (batch_id, purchase_id, grade_id, bag_weight_kg, bags_original, bags_remaining,
-         tons_original, tons_remaining, cost_per_bag, closed_doc_date)
-       values (null,null,$1,$2,$3,$3,$4,$4,$5,$6) returning id`,
+         tons_original, tons_remaining, cost_per_bag, closed_doc_date, value_piastres)
+       values (null,null,$1,$2,$3,$3,$4,$4,$5,$6,$7) returning id`,
       [
         finesGrade.id,
         formatKg(bw),
@@ -226,6 +255,7 @@ export async function bookAutoSift(
         formatTons(tonsOut),
         formatRate6(finesCpb),
         args.docDate,
+        split.dustValue.toString(),
       ],
     );
     dustLotId = lot.id;
@@ -309,6 +339,7 @@ export async function postSale(
       };
     }
   }
+  assertDocumentDate(args.docDate);
   const bw = parseKg(args.bagWeightKg);
   const price = parseCents(args.unitPrice);
   const paid = parseCents(args.amountPaid);
@@ -337,7 +368,9 @@ export async function postSale(
   }
   const weight = bagsToTons(invoiceBags, bw);
   const lots = await loadCharcoalLots(q, args.gradeId, formatKg(bw));
-  const { lines: fifoLines, totalCogs: consumedValue } = consumeCharcoalFifo(lots, args.quantityBags);
+  const fifo = consumeCharcoalFifo(lots, args.quantityBags);
+  const fifoLines = await tieTakesToLotValue(q, fifo.lines);
+  const consumedValue = fifoLines.reduce((sum, line) => sum + line.cogsCents, 0n);
 
   const sale = await one<{ id: number }>(
     q,
@@ -461,6 +494,7 @@ export async function postCustomerPayment(
     const replay = await findNonceId(q, "customer_payments", nonce);
     if (replay != null) return { id: replay };
   }
+  assertDocumentDate(args.docDate);
   const amt = parseCents(args.amount);
   if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
   if (args.paymentMethod !== "CashVault" && args.paymentMethod !== "Bank") {
@@ -531,6 +565,7 @@ export async function postSalePayment(
     const replay = await findNonceId(q, "sale_payments", nonce);
     if (replay != null) return { id: replay };
   }
+  assertDocumentDate(args.docDate);
   const sale = await one<{ id: number; revenue: string; amount_paid: string; customer_id: number }>(
     q,
     `select id, revenue, amount_paid, customer_id from sales_transactions where id = $1`,

@@ -3,7 +3,7 @@
  * Input and catalog values are kg. Wood posting still uses tons (4 d.p.) internally.
  * 1 ton = 1000 kg exactly.
  *
- * Display: ≥ 1000 kg → tons (max 2 d.p.); otherwise kg (max 1 d.p.).
+ * Display: ≥ 1000 kg → tons (max 2 d.p.); otherwise kg (max 3 d.p.).
  * Trailing zeros after the decimal are dropped (10 not 10.0 / 10.00).
  */
 
@@ -12,6 +12,7 @@ import {
   formatKg,
   formatScaled,
   formatTons,
+  parseBags3,
   parseCents,
   parseKg,
   parseTons,
@@ -46,7 +47,21 @@ export function trimTrailingZeros(s: string): string {
 }
 
 export function formatKgSmart(kg: Kg3): string {
-  return trimTrailingZeros(formatScaled(roundAway(kg, 3, 1), 1));
+  return trimTrailingZeros(formatScaled(roundAway(kg, 3, 3), 3));
+}
+
+/** Sum bag lots in integer thousandths so the card cannot print a binary float. */
+export function sumDustOnHand(
+  lots: { bags: string | number; kgEach: string | number }[],
+): { bags: string; kg: string } {
+  let bags = 0n;
+  let kg = 0n;
+  for (const lot of lots) {
+    const count = parseBags3(lot.bags);
+    bags += count;
+    kg += roundAway(count * parseKg(lot.kgEach), 6, 3);
+  }
+  return { bags: formatScaled(bags, 3), kg: formatKg(kg) };
 }
 
 export function formatTonsSmart(tons: Tons4): string {
