@@ -170,8 +170,10 @@ describe("kg/ton conversion 1 t = 1000 kg", () => {
     assert.deepEqual(formatWeightFromKg("10"), { value: "10", unit: "kg" });
     assert.deepEqual(formatWeightFromKg("10.5"), { value: "10.5", unit: "kg" });
     assert.deepEqual(formatWeightFromKg("10.0"), { value: "10", unit: "kg" });
-    assert.deepEqual(formatWeightFromKg("10.54"), { value: "10.54", unit: "kg" });
+    assert.deepEqual(formatWeightFromKg("10.54"), { value: "10.5", unit: "kg" });
+    assert.deepEqual(formatWeightFromKg("10.55"), { value: "10.6", unit: "kg" });
     assert.deepEqual(formatWeightFromKg("999.9"), { value: "999.9", unit: "kg" });
+    assert.deepEqual(formatWeightFromKg("999.96"), { value: "1", unit: "ton" });
     assert.deepEqual(formatWeightFromKg("1000"), { value: "1", unit: "ton" });
     assert.deepEqual(formatWeightFromKg("10000"), { value: "10", unit: "ton" });
     assert.deepEqual(formatWeightFromKg("10250"), { value: "10.25", unit: "ton" });
@@ -182,10 +184,12 @@ describe("kg/ton conversion 1 t = 1000 kg", () => {
     assert.deepEqual(formatWeightFromTons("0.0200"), { value: "20", unit: "kg" });
     assert.deepEqual(formatWeightFromTons("3.0000"), { value: "3", unit: "ton" });
   });
-  it("prints kilograms under one ton to three decimals", async () => {
-    assert.deepEqual(formatWeightFromKg("328.82"), { value: "328.82", unit: "kg" });
-    assert.deepEqual(formatWeightFromKg("328.820"), { value: "328.82", unit: "kg" });
-    assert.notEqual(formatWeightFromKg("328.82").value, "328.8");
+  it("prints kilograms under one ton to one decimal", async () => {
+    assert.deepEqual(formatWeightFromKg("328.82"), { value: "328.8", unit: "kg" });
+    assert.deepEqual(formatWeightFromKg("328.820"), { value: "328.8", unit: "kg" });
+    assert.notEqual(formatWeightFromKg("328.82").value, "328.82");
+    assert.equal(formatKg(parseKg("10.540")), "10.540");
+    assert.equal(formatKg(parseKg("328.820")), "328.820");
     const { sumDustOnHand } = await import("./units.ts");
     const dust = sumDustOnHand([
       { bags: "10.220", kgEach: "1.000" },

@@ -67,6 +67,11 @@ function setBearerToken(token: string | null): void {
   }
 }
 
+/** Keep the session token for the live-preview iframe (partitioned cookies). */
+export function rememberBearer(token: string | null): void {
+  setBearerToken(token);
+}
+
 /**
  * The sandbox live preview runs this app inside an iframe on a `*.grok-sandbox.com`
  * host, where a full-page redirect to the broker can't work — so sign-in uses a

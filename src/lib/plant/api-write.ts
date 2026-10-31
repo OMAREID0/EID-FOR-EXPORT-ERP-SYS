@@ -151,6 +151,29 @@ export const saveBagType = createServerFn({ method: "POST" })
     }
   });
 
+export const removeBagType = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ id: z.number() }))
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        await actorAny(q, context.userId, ["sales", "settings"]);
+        const row = (
+          await q<{ id: number; code: string | null }>(
+            `select id, code from bag_types where id = $1 and is_active`,
+            [data.id],
+          )
+        )[0];
+        if (!row) throw new PlantError("VALIDATION", "Bag type not found.", 404);
+        if (row.code === "small_dust") throw new PlantError("VALIDATION", "The dust bag type stays.");
+        await q(`update bag_types set is_active = false where id = $1`, [data.id]);
+        return { id: data.id };
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
 export const saveStartBatch = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator(

@@ -3,6 +3,7 @@ import { usePlant } from "@/components/plant-state";
 import { Badge, Button, Card, CardGrid, DateInput, Field, Input, Modal, Money, PageHead, PageStack, Select, WeightPair, nonce, onEnterNext, todayISO } from "@/components/ui";
 import { bagsTimesPrice, displayMoney, dustBagsFor, formatCents, parseCents } from "@/lib/plant/decimal";
 import { locName } from "@/lib/plant/i18n";
+import { weightLabel } from "@/lib/plant/units";
 import { getBagStock, getSaleInvoice, listSales, saveCustomerPayment, saveSale, saveSalePayment } from "@/lib/plant/api";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -284,7 +285,7 @@ function SaleForm({
         <Select value={String(bagTypeId)} onChange={(e) => setBagTypeId(Number(e.target.value))}>
           {bagTypes.map((b) => (
             <option key={b.id} value={b.id}>
-              {locName(lang, b)} · {b.weight_kg} {tr("kg")}
+              {locName(lang, b)} · {weightLabel(b.weight_kg, "kg", tr("kg"), tr("ton"))}
             </option>
           ))}
         </Select>
@@ -297,7 +298,7 @@ function SaleForm({
       </p>
       <p className="span-all text-sm text-ink-soft">
         {tr("invoiceBags")} {goodQ} · {tr("dustPlus")} {dustQ}
-        {selectedBag ? ` (${dustQ * Number(selectedBag.weight_kg || 0)} ${tr("kg")})` : ""} · {tr("dustAutoHint").replace("{rate}", String(Number(siftRate)))}
+        {selectedBag ? ` (${weightLabel(dustQ * Number(selectedBag.weight_kg || 0), "kg", tr("kg"), tr("ton"))})` : ""} · {tr("dustAutoHint").replace("{rate}", String(Number(siftRate)))}
       </p>
       <Field label={tr("unitPrice")}>
         <Input value={unitPrice} onChange={(e) => setUnitPrice(e.target.value)} inputMode="decimal" />

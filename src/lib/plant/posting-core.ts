@@ -438,6 +438,9 @@ export async function postWoodDelivery(
     notes: string;
     createdBy: string;
     clientNonce?: string;
+    stage?: "Stock" | "Drying" | "Ready";
+    moistureNote?: string;
+    storageLocation?: string;
     ageUnit?: AgeInputUnit | string;
     ageValue?: number | null;
     adminOverride?: boolean;
@@ -512,12 +515,17 @@ export async function postWoodDelivery(
       args.createdBy,
     ],
   );
+  const stage = args.stage ?? "Ready";
+  if (stage !== "Stock" && stage !== "Drying" && stage !== "Ready") {
+    throw new PlantError("VALIDATION", "Wood stage must be stock, drying, or ready.");
+  }
   for (const part of parts) {
     await q(
       `insert into wood_lots
         (delivery_id, wood_type_id, unit_cost, tons_original, tons_remaining, doc_date,
-         age_input_unit, age_input_value, cut_date, age_days_at_receipt, age_assumed, notes)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+         age_input_unit, age_input_value, cut_date, age_days_at_receipt, age_assumed, notes,
+         stage, moisture_note, storage_location, drying_started_on, ready_on)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
       [
         row.id,
         args.woodTypeId,
@@ -531,6 +539,11 @@ export async function postWoodDelivery(
         part.age.ageDaysAtReceipt,
         part.assumed,
         part.notes,
+        stage,
+        args.moistureNote ?? "",
+        args.storageLocation ?? "",
+        stage === "Drying" ? args.docDate : null,
+        stage === "Ready" ? args.docDate : null,
       ],
     );
   }
@@ -684,8 +697,8 @@ export async function postCharcoalPurchase(
   await q(
     `insert into charcoal_lots
       (batch_id, purchase_id, grade_id, bag_weight_kg, bags_original, bags_remaining,
-       tons_original, tons_remaining, cost_per_bag, closed_doc_date, value_piastres)
-     values (null,$1,$2,$3,$4,$4,$5,$5,$6,$7,$8)`,
+       tons_original, tons_remaining, cost_per_bag, closed_doc_date, value_piastres, origin)
+     values (null,$1,$2,$3,$4,$4,$5,$5,$6,$7,$8,'Purchase')`,
     [
       row.id,
       args.gradeId,

@@ -158,6 +158,12 @@ export async function seedDemo(q: Q) {
 
 /** Transaction rows only. Catalogs, staff, workers, suppliers, customers stay. */
 const ZERO_TABLES = [
+  "preparation_inputs",
+  "preparation_outputs",
+  "preparation_costs",
+  "labor_allocations",
+  "purchase_costs",
+  "preparation_batches",
   "journal_lines",
   "sale_lines_consumed",
   "sale_payments",

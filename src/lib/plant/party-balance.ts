@@ -123,6 +123,10 @@ export async function supplierBalanceCents(q: Q, supplierId: number): Promise<Ce
   return sumMoves(await supplierMoves(q, supplierId));
 }
 
+export async function customerBalanceCents(q: Q, customerId: number): Promise<Cents> {
+  return sumMoves(await customerMoves(q, customerId));
+}
+
 export async function supplierBalances(q: Q): Promise<{ id: number; name: string; balance: string }[]> {
   const people = await q<{ id: number; name: string }>(
     `select id, name from suppliers order by name`,

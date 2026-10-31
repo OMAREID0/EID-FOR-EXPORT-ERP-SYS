@@ -19,6 +19,7 @@ import {
 import { assertDocumentDate } from "./dates.ts";
 import { PlantError } from "./errors.ts";
 import { consumeCharcoalFifo } from "./fifo.ts";
+import { customerBalanceCents } from "./party-balance.ts";
 import {
   ACCOUNTS,
   type PaymentMethod,
@@ -499,6 +500,10 @@ export async function postCustomerPayment(
   if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
   if (args.paymentMethod !== "CashVault" && args.paymentMethod !== "Bank") {
     throw new PlantError("INVALID_METHOD", "Customer receipt must be CashVault or Bank.");
+  }
+  const open = await customerBalanceCents(q, args.customerId);
+  if (amt > open) {
+    throw new PlantError("OVERPAY", "Amount cannot exceed the open balance.");
   }
   const row = await one<{ id: number }>(
     q,

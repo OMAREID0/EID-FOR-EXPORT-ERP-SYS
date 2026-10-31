@@ -26,6 +26,7 @@ async function makeDb() {
     "migrations/0010_dust_cut_files.sql",
     "migrations/0011_wood_cut_age.sql",
     "migrations/0012_lot_value.sql",
+    "migrations/0013_visibility.sql",
   ]) {
     await pg.exec(readFileSync(join(root, file), "utf8"));
   }
@@ -1448,5 +1449,214 @@ describe("screen promise", () => {
     const fn = src.slice(src.indexOf("export const saveLabor"), src.indexOf("export const savePayroll"));
     assert.equal(fn.includes('deduction: "0"'), false);
     assert.match(fn, /deduction: data\.deduction/);
+  });
+});
+
+describe("QA-AUTO receipt and shipped customer", () => {
+  it("rejects a local receipt above open AR and posts a receipt equal to it", async () => {
+    const { q } = await makeDb();
+    await q(`update company_settings set legal_name = 'QA-AUTO' where id = 1`);
+    const { postOpening, postCustomerPayment, accountBalance, walletBalance } = await import("./posting.ts");
+    const { customerBalanceCents, customerBalances, customerMoves, customerLedgerCsv } = await import(
+      "./party-balance.ts"
+    );
+    const buyer = (
+      await q<{ id: number }>(
+        `insert into customers (name, customer_type, phone) values ('QA-AUTO Buyer', 'Local', '0100') returning id`,
+      )
+    )[0]!;
+    await postOpening(q, {
+      partyType: "Vault",
+      partyId: null,
+      accountCode: ACCOUNTS.CashVault,
+      docDate: "2026-04-01",
+      amount: 50_000n,
+      direction: "Debit",
+      createdBy: "qa",
+    });
+    await postOpening(q, {
+      partyType: "Customer",
+      partyId: buyer.id,
+      accountCode: ACCOUNTS.AR,
+      docDate: "2026-04-02",
+      amount: 18_000n,
+      direction: "Debit",
+      createdBy: "qa",
+    });
+    assert.equal(formatCents(await customerBalanceCents(q, buyer.id)), "180.00");
+    const journals = async () =>
+      (await q<{ n: number }>(`select count(*)::int as n from journal_entries`))[0]!.n;
+    const treasury = async () =>
+      (await q<{ n: number }>(`select count(*)::int as n from treasury_ledger`))[0]!.n;
+    const beforeJ = await journals();
+    const beforeT = await treasury();
+    const vault = await walletBalance(q, "Vault");
+    const ar = await accountBalance(q, ACCOUNTS.AR);
+    await assert.rejects(
+      () =>
+        postCustomerPayment(q, {
+          docDate: "2026-04-03",
+          customerId: buyer.id,
+          amount: "180.01",
+          paymentMethod: "CashVault",
+          notes: "too much",
+          createdBy: "qa",
+        }),
+      (e: unknown) => e instanceof PlantError && e.code === "OVERPAY",
+    );
+    assert.equal(await journals(), beforeJ);
+    assert.equal(await treasury(), beforeT);
+    assert.equal(await walletBalance(q, "Vault"), vault);
+    assert.equal(await accountBalance(q, ACCOUNTS.AR), ar);
+    assert.equal(formatCents(await customerBalanceCents(q, buyer.id)), "180.00");
+    const pays = (await q<{ n: number }>(`select count(*)::int as n from customer_payments`))[0]!.n;
+    assert.equal(pays, 0);
+
+    await postCustomerPayment(q, {
+      docDate: "2026-04-03",
+      customerId: buyer.id,
+      amount: "180.00",
+      paymentMethod: "CashVault",
+      notes: "settle",
+      createdBy: "qa",
+    });
+    const screen = (await customerBalances(q)).reduce((s, row) => s + parseCents(row.balance), 0n);
+    const moves = await customerMoves(q);
+    const moveSum = moves.reduce((s, row) => s + parseCents(row.amount), 0n);
+    const csvSum = customerLedgerCsv(moves)
+      .trim()
+      .split("\n")
+      .slice(1)
+      .reduce((s, line) => s + parseCents(line.split(",").at(-1) ?? "0"), 0n);
+    const book = await accountBalance(q, ACCOUNTS.AR);
+    assert.equal(formatCents(screen), "0.00");
+    assert.equal(moveSum, screen);
+    assert.equal(csvSum, screen);
+    assert.equal(book, screen);
+  });
+
+  it("rejects a customer change on a shipped container and still saves a note", async () => {
+    const { q } = await makeDb();
+    await q(`update company_settings set legal_name = 'QA-AUTO' where id = 1`);
+    const {
+      postOpening,
+      postCharcoalPurchase,
+      createContainer,
+      updateContainerHeader,
+      shipContainer,
+      invoiceContainer,
+      replacePackLines,
+      accountBalance,
+    } = await import("./posting.ts");
+    const { customerBalances } = await import("./party-balance.ts");
+    const supplier = (await q<{ id: number }>(`insert into suppliers (name) values ('QA-AUTO Yard') returning id`))[0]!;
+    await postOpening(q, {
+      partyType: "Vault",
+      partyId: null,
+      accountCode: ACCOUNTS.CashVault,
+      docDate: "2026-04-01",
+      amount: 10_000n,
+      direction: "Debit",
+      createdBy: "qa",
+    });
+    const grade = (await q<{ id: number }>(`select id from charcoal_grades where code = 'casuarina'`))[0]!;
+    await postCharcoalPurchase(q, {
+      docDate: "2026-04-02",
+      supplierId: supplier.id,
+      gradeId: grade.id,
+      bagWeightKg: "20.000",
+      bags: 1,
+      pricePerBag: "2.00",
+      paymentMethod: "CashVault",
+      notes: "",
+      createdBy: "qa",
+    });
+    const stored = (
+      await q<{ kg: string }>(`select bag_weight_kg::text as kg from charcoal_lots order by id desc limit 1`)
+    )[0]!;
+    assert.equal(stored.kg, "20.000");
+    const first = (
+      await q<{ id: number }>(
+        `insert into customers (name, customer_type, phone) values ('QA-AUTO Export', 'Export', '0101') returning id`,
+      )
+    )[0]!;
+    const other = (
+      await q<{ id: number }>(
+        `insert into customers (name, customer_type, phone) values ('QA-AUTO Other', 'Export', '0102') returning id`,
+      )
+    )[0]!;
+    const ship = await createContainer(q, {
+      customerId: first.id,
+      docDate: "2026-04-03",
+      containerNo: "QA-AUTO-1",
+      containerType: "20'",
+      sealNo: "",
+      booking: "",
+      vesselBl: "",
+      loadingPort: "",
+      dischargePort: "",
+      incoterm: "FOB",
+      sourceBagWeightKg: "20.000",
+      laborNotes: "",
+      notes: "",
+      lines: [{ packSizeKg: "5.000", bags: 1, unitPrice: "10.00" }],
+      createdBy: "qa",
+    });
+    await updateContainerHeader(q, { shipmentId: ship.id, customerId: other.id, role: "Admin" });
+    const preparing = (
+      await q<{ customer_id: number }>(`select customer_id from export_shipments where id = $1`, [ship.id])
+    )[0]!;
+    assert.equal(Number(preparing.customer_id), other.id);
+    await updateContainerHeader(q, { shipmentId: ship.id, customerId: first.id, role: "Admin" });
+    await shipContainer(q, { shipmentId: ship.id, shipDate: "2026-04-06", createdBy: "qa" });
+    await invoiceContainer(q, { shipmentId: ship.id, invoiceDate: "2026-04-06", createdBy: "qa" });
+    const balances = async () => {
+      const rows = await customerBalances(q);
+      return rows
+        .map((row) => `${row.name}:${row.balance}`)
+        .sort()
+        .join("|");
+    };
+    const before = await balances();
+    const ar = await accountBalance(q, ACCOUNTS.AR);
+    await assert.rejects(
+      () => updateContainerHeader(q, { shipmentId: ship.id, customerId: other.id, notes: "nope", role: "Admin" }),
+      (e: unknown) => e instanceof PlantError && e.code === "IMMUTABLE",
+    );
+    assert.equal(await balances(), before);
+    assert.equal(await accountBalance(q, ACCOUNTS.AR), ar);
+    const untouched = (
+      await q<{ customer_id: number; notes: string }>(
+        `select customer_id, notes from export_shipments where id = $1`,
+        [ship.id],
+      )
+    )[0]!;
+    assert.equal(Number(untouched.customer_id), first.id);
+    assert.equal(untouched.notes, "");
+    await updateContainerHeader(q, { shipmentId: ship.id, notes: "yard note", role: "Admin" });
+    const noted = (
+      await q<{ customer_id: number; notes: string }>(
+        `select customer_id, notes from export_shipments where id = $1`,
+        [ship.id],
+      )
+    )[0]!;
+    assert.equal(noted.notes, "yard note");
+    assert.equal(Number(noted.customer_id), first.id);
+    assert.equal(await balances(), before);
+    assert.equal(await accountBalance(q, ACCOUNTS.AR), ar);
+    const packs = (await q<{ n: number }>(`select count(*)::int as n from export_pack_lines where shipment_id = $1`, [ship.id]))[0]!.n;
+    await assert.rejects(
+      () => replacePackLines(q, ship.id, [{ packSizeKg: "5.000", bags: 2, unitPrice: "99.00" }]),
+      (e: unknown) => e instanceof PlantError && e.code === "IMMUTABLE",
+    );
+    const packsAfter = (
+      await q<{ n: number; price: string }>(
+        `select count(*)::int as n, coalesce(max(unit_price),0)::text as price from export_pack_lines where shipment_id = $1`,
+        [ship.id],
+      )
+    )[0]!;
+    assert.equal(packsAfter.n, packs);
+    assert.equal(packsAfter.price, "10.00");
+    assert.equal(await accountBalance(q, ACCOUNTS.AR), ar);
   });
 });

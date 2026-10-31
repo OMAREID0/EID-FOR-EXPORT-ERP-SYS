@@ -1,5 +1,6 @@
 import { PlantError } from "./errors.ts";
 import { runStructuralChecks } from "./invariants.ts";
+import type { Json } from "./posting-core.ts";
 
 type Q = <T = Record<string, unknown>>(text: string, params?: unknown[]) => Promise<T[]>;
 
@@ -23,6 +24,11 @@ export const BOOK_TABLES = [
   "batch_reopens",
   "charcoal_purchases",
   "charcoal_lots",
+  "purchase_costs",
+  "preparation_batches",
+  "preparation_inputs",
+  "preparation_outputs",
+  "preparation_costs",
   "inventory_adjustments",
   "sift_documents",
   "sift_lines_consumed",
@@ -34,6 +40,7 @@ export const BOOK_TABLES = [
   "payroll_payouts",
   "expenses_ledger",
   "export_shipments",
+  "labor_allocations",
   "shipment_loads",
   "shipment_load_consumed",
   "shipping_costs",
@@ -49,10 +56,10 @@ export const BOOK_TABLES = [
   "audit_log",
 ] as const;
 
-export async function backupBooks(q: Q): Promise<Record<string, unknown>> {
-  const dump: Record<string, unknown> = { at: new Date().toISOString() };
+export async function backupBooks(q: Q): Promise<{ [key: string]: Json }> {
+  const dump: { [key: string]: Json } = { at: new Date().toISOString() };
   for (const table of BOOK_TABLES) {
-    dump[table] = await q(`select * from ${table}`);
+    dump[table] = (await q(`select * from ${table}`)) as Json;
   }
   return dump;
 }

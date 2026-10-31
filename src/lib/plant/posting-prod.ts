@@ -55,7 +55,7 @@ async function loadWoodLots(q: Q, woodTypeId: number, lock = false) {
             coalesce(cut_date, doc_date)::text as cut_date,
             coalesce(received_at, doc_date::timestamptz)::text as received_at
        from wood_lots
-      where wood_type_id = $1 and tons_remaining > 0
+      where wood_type_id = $1 and tons_remaining > 0 and stage = 'Ready'
       order by cut_date, received_at, id
       ${lock ? "for update" : ""}`,
     [woodTypeId],

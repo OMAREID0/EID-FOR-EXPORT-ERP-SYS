@@ -27,7 +27,7 @@ import {
 } from "@/lib/plant/api";
 import { costPerBag6, formatRate6, parseCents } from "@/lib/plant/decimal";
 import { chamberLabel, locName } from "@/lib/plant/i18n";
-import { formatWeightFromKg, kgInputToTons } from "@/lib/plant/units";
+import { formatWeightFromKg, kgInputToTons, weightLabel } from "@/lib/plant/units";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -569,7 +569,7 @@ function RunModal({
                 <Select value={String(bagTypeId)} onChange={(e) => setBagTypeId(Number(e.target.value))}>
                   {bagTypes.map((b) => (
                     <option key={b.id} value={b.id}>
-                      {locName(lang, b)} · {b.weight_kg} {tr("kg")}
+                      {locName(lang, b)} · {weightLabel(b.weight_kg, "kg", tr("kg"), tr("ton"))}
                     </option>
                   ))}
                 </Select>

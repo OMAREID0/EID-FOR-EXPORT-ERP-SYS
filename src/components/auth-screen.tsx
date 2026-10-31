@@ -1,5 +1,5 @@
 import { Button, Field, Input } from "@/components/ui";
-import { authClient, authEnabled } from "@/lib/auth/client";
+import { authClient, authEnabled, rememberBearer } from "@/lib/auth/client";
 import { SignInGate } from "@/lib/auth/gates";
 import { loginToEmail } from "@/lib/auth/sole-admin";
 import { getPublicConfig } from "@/lib/plant/api";
@@ -87,7 +87,6 @@ function LoginForm({ lang }: { lang: Lang }) {
   const [userErr, setUserErr] = useState<string | null>(null);
   const [passErr, setPassErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [showPw, setShowPw] = useState(false);
   const [demo, setDemo] = useState(false);
   const nav = useNavigate();
 
@@ -116,11 +115,22 @@ function LoginForm({ lang }: { lang: Lang }) {
     }
     try {
       if (!authEnabled) throw new Error("Sign-in is disabled");
-      const r = await authClient.signIn.email({ email, password });
-      if (r.error) throw new Error(r.error.message || "Sign in failed");
+      let r = await authClient.signIn.email({ email, password });
+      const first = r.error as { message?: string; status?: number } | null;
+      if (first && (first.message === "HTTPError" || first.status === 500)) {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        r = await authClient.signIn.email({ email, password });
+      }
+      if (r.error) {
+        const raw = r.error.message || "";
+        throw new Error(raw && raw !== "HTTPError" ? raw : "Sign-in did not reach the books. Try again.");
+      }
+      const token = (r.data as { token?: string } | null)?.token;
+      if (token) rememberBearer(token);
       nav({ to: "/" });
     } catch (ex) {
-      setErr(ex instanceof Error ? ex.message : "Failed");
+      const raw = ex instanceof Error ? ex.message : "";
+      setErr(raw && raw !== "HTTPError" ? raw : "Sign-in did not reach the books. Try again.");
     } finally {
       setBusy(false);
     }
@@ -140,22 +150,14 @@ function LoginForm({ lang }: { lang: Lang }) {
           />
         </Field>
         <Field label={t(lang, "password")} tone="rail" error={passErr}>
-          <div className="relative">
-            <Input
-              type={showPw ? "text" : "password"}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete="current-password"
-              required
-            />
-            <button
-              type="button"
-              className="inline-flex min-h-11 items-center text-xs text-mist"
-              onClick={() => setShowPw((v) => !v)}
-            >
-              {showPw ? t(lang, "hidePassword") : t(lang, "showPassword")}
-            </button>
-          </div>
+          <Input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete="current-password"
+            spellCheck={false}
+            required
+          />
         </Field>
         {err ? <p className="text-sm text-ember">{err}</p> : null}
         {demo ? <p className="text-xs text-rail-muted">{t(lang, "demoLoginHint")}</p> : null}

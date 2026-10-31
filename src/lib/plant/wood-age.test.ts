@@ -172,6 +172,7 @@ async function makeDb() {
     "0010_dust_cut_files.sql",
     "0011_wood_cut_age.sql",
     "0012_lot_value.sql",
+    "0013_visibility.sql",
   ]) {
     await pg.exec(readFileSync(join(root, "migrations", f), "utf8"));
   }

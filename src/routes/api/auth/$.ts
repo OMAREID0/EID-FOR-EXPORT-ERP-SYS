@@ -8,6 +8,7 @@ export const Route = createFileRoute("/api/auth/$")({
     handlers: {
       GET: ({ request }) => auth.handler(request),
       POST: async ({ request }) => {
+        try {
         const url = new URL(request.url);
         const type = request.headers.get("content-type") ?? "";
         const parsed = type.includes("application/json")
@@ -39,6 +40,17 @@ export const Route = createFileRoute("/api/auth/$")({
           }
         }
         return auth.handler(next);
+        } catch (e) {
+          const message =
+            e instanceof Error && e.message && e.message !== "HTTPError" && !e.message.includes("PLANT_ADMIN_PASSWORD")
+              ? e.message
+              : "Sign-in did not reach the books. Try again.";
+          console.error("[auth] sign-in failed:", e);
+          return new Response(JSON.stringify({ message }), {
+            status: 500,
+            headers: { "content-type": "application/json" },
+          });
+        }
       },
     },
   },

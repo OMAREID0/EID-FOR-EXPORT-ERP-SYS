@@ -348,11 +348,25 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
     push("T17", false, String(e));
   }
 
+  try {
+    const broken = await q<{ id: number }>(
+      `select id from preparation_batches
+        where good_kg + turaab_kg + sinn_kg + dars_kg <> input_kg`,
+    );
+    push(
+      "T18",
+      broken.length === 0,
+      broken.length ? `Preparation mass broken on ${broken.map((r) => r.id).join(",")}` : "Preparation mass is conserved",
+    );
+  } catch (e) {
+    push("T18", false, String(e));
+  }
+
   return out;
 }
 
 /** Settings health. Demo pins T6, T7, T10, T11, T16, and T17 stay in npm test. */
-export const STRUCTURAL_CHECKS = ["T1", "T2", "T3", "T8", "T9", "T12", "T13", "T14", "T15"] as const;
+export const STRUCTURAL_CHECKS = ["T1", "T2", "T3", "T8", "T9", "T12", "T13", "T14", "T15", "T18"] as const;
 
 export async function runStructuralChecks(q: Q): Promise<CheckResult[]> {
   const want = new Set<string>(STRUCTURAL_CHECKS);

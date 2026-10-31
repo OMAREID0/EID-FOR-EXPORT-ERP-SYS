@@ -22,6 +22,7 @@ import {
 import { bagsTimesPrice, formatCents, parseCents } from "@/lib/plant/decimal";
 import { locName } from "@/lib/plant/i18n";
 import { planPack } from "@/lib/plant/pack-math";
+import { weightLabel } from "@/lib/plant/units";
 import type { DictKey } from "@/lib/plant/i18n";
 import { CONTAINER_COST_KINDS, CONTAINER_FILE_TYPES, type ContainerCostKind, type ContainerFileType } from "@/lib/plant/types";
 import { createFileRoute } from "@tanstack/react-router";
@@ -308,7 +309,7 @@ function NewContainerForm({ onDone }: { onDone: (id: number) => void }) {
         <Select value={sourceKg} onChange={(e) => setSourceKg(e.target.value)}>
           {yardTypes.map((b) => (
             <option key={b.id} value={b.weight_kg}>
-              {locName(lang, b)} · {b.weight_kg} {tr("kg")}
+              {locName(lang, b)} · {weightLabel(b.weight_kg, "kg", tr("kg"), tr("ton"))}
             </option>
           ))}
         </Select>
@@ -318,10 +319,10 @@ function NewContainerForm({ onDone }: { onDone: (id: number) => void }) {
       </div>
       {preview ? (
         <p className="span-all text-sm text-ink-soft">
-          {tr("willTake")} {preview.yardBags} × {Number(preview.sourceKg)} {tr("kg")}
-          {" "}({preview.yardKg ?? preview.netKg} {tr("kg")}) {tr("fromCharcoalBags")}
-          {" · "}{tr("packedGood")} {preview.netKg} {tr("kg")}
-          {" · "}{tr("dustPlus")} {preview.dustKg ?? preview.dustBags} {tr("kg")}
+          {tr("willTake")} {preview.yardBags} × {weightLabel(preview.sourceKg, "kg", tr("kg"), tr("ton"))}
+          {" "}({weightLabel(preview.yardKg ?? preview.netKg, "kg", tr("kg"), tr("ton"))}) {tr("fromCharcoalBags")}
+          {" · "}{tr("packedGood")} {weightLabel(preview.netKg, "kg", tr("kg"), tr("ton"))}
+          {" · "}{tr("dustPlus")} {weightLabel(preview.dustKg ?? preview.dustBags, "kg", tr("kg"), tr("ton"))}
           {preview.short ? <span className="ms-2 text-danger">{tr("yardShort")}</span> : null}
         </p>
       ) : null}
@@ -363,7 +364,7 @@ function PackGrid({
               }}
             >
               {packSizes.map((p) => (
-                <option key={p.id} value={p.kg}>{p.kg} {tr("kg")}</option>
+                <option key={p.id} value={p.kg}>{weightLabel(p.kg, "kg", tr("kg"), tr("ton"))}</option>
               ))}
               <option value="custom">{tr("customSize")}</option>
             </Select>
@@ -664,10 +665,10 @@ function ContainerSheet({
         </dl>
         {preview ? (
           <p className="mt-3 text-sm text-ink-soft">
-            {tr("yardPreview")}: {tr("willTake")} {preview.yardBags} × {Number(preview.sourceKg)} {tr("kg")}
-            {" "}({preview.yardKg ?? ""} {tr("kg")}) {tr("fromCharcoalBags")}
-            {" · "}{tr("packedGood")} {preview.netKg} {tr("kg")}
-            {" · "}{tr("dustPlus")} {preview.dustKg ?? preview.dustBags} {tr("kg")}
+            {tr("yardPreview")}: {tr("willTake")} {preview.yardBags} × {weightLabel(preview.sourceKg, "kg", tr("kg"), tr("ton"))}
+            {" "}({weightLabel(preview.yardKg ?? "", "kg", tr("kg"), tr("ton"))}) {tr("fromCharcoalBags")}
+            {" · "}{tr("packedGood")} {weightLabel(preview.netKg, "kg", tr("kg"), tr("ton"))}
+            {" · "}{tr("dustPlus")} {weightLabel(preview.dustKg ?? preview.dustBags, "kg", tr("kg"), tr("ton"))}
             {preview.short ? <span className="ms-2 text-danger">{tr("yardShort")}</span> : null}
           </p>
         ) : null}

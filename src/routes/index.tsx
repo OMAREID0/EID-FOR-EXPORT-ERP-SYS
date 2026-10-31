@@ -3,8 +3,9 @@ import { usePlant } from "@/components/plant-state";
 import { RunningKilns } from "@/components/chamber-board";
 import { Card, CardGrid, Money, PageStack, Select, Stat, WeightPair } from "@/components/ui";
 import { PerformanceBoard } from "@/components/performance-board";
-import { getDashboard } from "@/lib/plant/api";
+import { getDashboard, getVisibility } from "@/lib/plant/api";
 import { MONTH_NAMES } from "@/lib/plant/i18n";
+import { weightLabel } from "@/lib/plant/units";
 import { createFileRoute, Navigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -41,12 +42,16 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
   const [year, setYear] = useState(currentYear);
   const [month, setMonth] = useState<number | null>(null);
   const [data, setData] = useState<Awaited<ReturnType<typeof getDashboard>> | null>(null);
+  const [watch, setWatch] = useState<Awaited<ReturnType<typeof getVisibility>> | null>(null);
 
   useEffect(() => {
     void getDashboard({ data: { year, month, seriesYear: year } })
       .then(setData)
       .catch((e) => toast.error(String(e.message ?? e)));
   }, [year, month]);
+  useEffect(() => {
+    void getVisibility().then(setWatch).catch(() => setWatch(null));
+  }, []);
 
   const slogan = company?.slogan_en;
 
@@ -88,6 +93,29 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
           <Stat label={tr("bagsOnHand")} value={data ? <span className="tabular">{data.stats?.bags ?? 0}</span> : "…"} />
         </Card>
       </CardGrid>
+
+      {watch ? (
+        <Card>
+          <h2 className="font-medium">{tr("alerts")}</h2>
+          {allow("seeMoney") && watch.uninvested ? (
+            <p className="mt-2 text-sm">{tr("uninvested")}: {watch.uninvested} EGP{watch.idleCash ? " · idle" : ""}</p>
+          ) : null}
+          {watch.lowWood.length === 0 && watch.lowYield.length === 0 ? (
+            <p className="mt-2 text-sm text-ink-soft">{tr("noAlerts")}</p>
+          ) : null}
+          {watch.lowWood.map((row) => (
+            <p key={row.code} className="mt-1 text-sm">{tr("lowWood")}: {lang === "ar" ? row.name_ar : row.name_en} {weightLabel(row.tons, "ton", tr("kg"), tr("ton"))}</p>
+          ))}
+          {watch.lowYield.map((row) => (
+            <p key={row.id} className="mt-1 text-sm">{tr("lowYield")}: kiln {row.chamber_id} · {row.yield_percent}%</p>
+          ))}
+          {watch.wood.filter((row) => Number(row.tons) > 0).map((row) => (
+            <p key={`${row.code}-${row.stage}`} className="mt-1 text-xs text-ink-soft">
+              {lang === "ar" ? row.name_ar : row.name_en} · {row.stage} · {weightLabel(row.tons, "ton", tr("kg"), tr("ton"))}
+            </p>
+          ))}
+        </Card>
+      ) : null}
 
       <RunningKilns />
 

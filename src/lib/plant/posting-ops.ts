@@ -486,7 +486,7 @@ export async function postExportShipment(
     costs: { kind: string; amount: string; paymentMethod: PaymentMethod; docDate: string }[];
     createdBy: string;
   },
-): Promise<never> {
+): Promise<{ id: number; cogs: string | null }> {
   throw new PlantError(
     "RETIRED",
     "Legacy shipment posting is retired. Pack a container, then ship and invoice it.",
@@ -1161,12 +1161,19 @@ export async function updateContainerHeader(
     role: Role;
   },
 ) {
-  const ship = await one<{ status: string }>(
+  const ship = await one<{ status: string; customer_id: number }>(
     q,
-    `select status from export_shipments where id = $1`,
+    `select status, customer_id from export_shipments where id = $1`,
     [args.shipmentId],
   );
   if (ship.status === "Void") throw new PlantError("IMMUTABLE", "Void container cannot be edited.");
+  if (
+    ship.status === "Shipped" &&
+    args.customerId != null &&
+    Number(args.customerId) !== Number(ship.customer_id)
+  ) {
+    throw new PlantError("IMMUTABLE", "A shipped container cannot change customer.");
+  }
   if (args.containerNo !== undefined) await assertContainerNumberFree(q, args.containerNo, args.shipmentId);
   if (ship.status === "Shipped" && args.role !== "Admin") {
     throw new PlantError("FORBIDDEN", "Only Admin may edit a shipped container header.", 403);

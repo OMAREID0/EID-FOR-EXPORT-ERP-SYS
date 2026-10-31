@@ -3,8 +3,9 @@
  * Input and catalog values are kg. Wood posting still uses tons (4 d.p.) internally.
  * 1 ton = 1000 kg exactly.
  *
- * Display: ≥ 1000 kg → tons (max 2 d.p.); otherwise kg (max 3 d.p.).
- * Trailing zeros after the decimal are dropped (10 not 10.0 / 10.00).
+ * Display: ≥ 1000 kg → tons (max 2 d.p.); otherwise kg (max 1 d.p.).
+ * Trailing zeros after the decimal are dropped (10.5, or 10, never 10.0).
+ * This rounds the label only. Stored kilograms stay at 3 d.p.
  */
 
 import {
@@ -46,8 +47,9 @@ export function trimTrailingZeros(s: string): string {
   return sign + (trimmed === "" ? "0" : trimmed);
 }
 
+/** Screen label under one ton. One decimal, half away, trailing zero dropped. */
 export function formatKgSmart(kg: Kg3): string {
-  return trimTrailingZeros(formatScaled(roundAway(kg, 3, 3), 3));
+  return trimTrailingZeros(formatScaled(roundAway(kg, 3, 1), 1));
 }
 
 /** Sum bag lots in integer thousandths so the card cannot print a binary float. */
@@ -85,7 +87,12 @@ export function formatWeightFromKg(kgInput: string | number | bigint | null | un
   if (abs >= KG_TON_THRESHOLD) {
     return { value: formatTonsSmart(kgToTons(kg)), unit: "ton" };
   }
-  return { value: formatKgSmart(kg), unit: "kg" };
+  const value = formatKgSmart(kg);
+  const shown = Number(value);
+  if (Number.isFinite(shown) && Math.abs(shown) >= 1000) {
+    return { value: kg < 0n ? "-1" : "1", unit: "ton" };
+  }
+  return { value, unit: "kg" };
 }
 
 export function formatWeightFromTons(tonsInput: string | number | bigint | null | undefined): WeightAuto {
@@ -110,6 +117,17 @@ export function kgInputToKg(value: string): string {
 /** Price per kg → price per ton for wood posting. */
 export function kgPriceToPerTon(price: string): string {
   return formatCents(parseCents(price) * 1000n);
+}
+
+/** Label for a screen. Does not change the stored kilograms. */
+export function weightLabel(
+  input: string | number | bigint | null | undefined,
+  from: "kg" | "ton",
+  kgWord = "kg",
+  tonWord = "ton",
+): string {
+  const w = from === "ton" ? formatWeightFromTons(input) : formatWeightFromKg(input);
+  return `${w.value} ${w.unit === "ton" ? tonWord : kgWord}`;
 }
 
 export const SPECIES_CODES = ["casuarina", "lemon", "mango", "guava"] as const;

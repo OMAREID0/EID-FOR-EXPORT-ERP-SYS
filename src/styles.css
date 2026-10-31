@@ -130,6 +130,10 @@
     outline: 2px solid var(--color-ember);
     outline-offset: 2px;
   }
+  input[type="password"] {
+    font-family: ui-sans-serif, system-ui, sans-serif;
+    -webkit-text-security: disc;
+  }
   input[type="date"],
   input[type="time"],
   input[type="number"] {

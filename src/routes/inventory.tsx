@@ -1,7 +1,7 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, CardGrid, DropItem, DropMenu, Field, Input, Modal, Money, PageHead, PageStack, Price, Select, WeightInput, WeightPair, nonce, todayISO } from "@/components/ui";
-import { listInventory, saveBagType, saveCharcoalPurchase } from "@/lib/plant/api";
+import { Button, Card, CardGrid, DropItem, DropMenu, Field, Input, Modal, Money, PageHead, PageStack, Price, Select, WeightInput, WeightPair, confirmAction, nonce, todayISO } from "@/components/ui";
+import { listInventory, removeBagType, saveBagType, saveCharcoalPurchase } from "@/lib/plant/api";
 import { locName } from "@/lib/plant/i18n";
 import { kgInputToKg } from "@/lib/plant/units";
 import { cn } from "@/lib/utils";
@@ -60,6 +60,22 @@ function Inv() {
     : lots.filter((l) => Number(l.bag_weight_kg) === Number(filter.kg));
   const siftRate = String((boot?.company as { sift_percent?: string } | null)?.sift_percent ?? "15.00");
 
+  async function dropBagType(b: BagTypeRow): Promise<boolean> {
+    const name = locName(lang, b);
+    if (!confirmAction(tr("confirmRemoveBagType").replace("{name}", name))) return false;
+    try {
+      await removeBagType({ data: { id: b.id } });
+      if (filter != null && Number(filter.kg) === Number(b.weight_kg)) setFilter(null);
+      toast.success(tr("success"));
+      await reload();
+      await load();
+      return true;
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Error");
+      return false;
+    }
+  }
+
   return (
     <PageStack>
       <PageHead
@@ -102,14 +118,25 @@ function Inv() {
                   <p className="mt-2 text-xs text-ink-faint"><Price value={b.unit_price} /></p>
                 ) : null}
                 {allow("sales") ? (
-                  <span
-                    className="mt-3 inline-flex min-h-11 items-center text-sm underline-offset-2 hover:underline"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setEditing(b);
-                    }}
-                  >
-                    {tr("edit")}
+                  <span className="mt-3 flex flex-wrap gap-x-4">
+                    <span
+                      className="inline-flex min-h-11 items-center text-sm underline-offset-2 hover:underline"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEditing(b);
+                      }}
+                    >
+                      {tr("edit")}
+                    </span>
+                    <span
+                      className="inline-flex min-h-11 items-center text-sm text-danger underline-offset-2 hover:underline"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void dropBagType(b);
+                      }}
+                    >
+                      {tr("removeBagType")}
+                    </span>
                   </span>
                 ) : null}
               </Card>
@@ -229,6 +256,16 @@ function Inv() {
             await reload();
             await load();
           }}
+          onRemove={
+            editing && editing !== "new"
+              ? () => {
+                  const row = editing;
+                  void dropBagType(row).then((ok) => {
+                    if (ok) setEditing(null);
+                  });
+                }
+              : undefined
+          }
         />
       </Modal>
       <Modal
@@ -251,9 +288,11 @@ function Inv() {
 function BagTypeForm({
   initial,
   onDone,
+  onRemove,
 }: {
   initial: BagTypeRow | null;
   onDone: () => void;
+  onRemove?: () => void;
 }) {
   const { tr } = usePlant();
   const [weight, setWeight] = useState(() => trimKgInput(initial?.weight_kg ?? "20"));
@@ -290,7 +329,14 @@ function BagTypeForm({
         onChange={setWeight}
       />
       <Field label={tr("bagPrice")}><Input value={price} onChange={(e) => setPrice(e.target.value)} inputMode="decimal" /></Field>
-      <div className="form-actions"><Button type="submit">{tr("save")}</Button></div>
+      <div className="form-actions">
+        <Button type="submit">{tr("save")}</Button>
+        {initial && onRemove ? (
+          <Button type="button" variant="danger" onClick={onRemove}>
+            {tr("removeBagType")}
+          </Button>
+        ) : null}
+      </div>
     </form>
   );
 }

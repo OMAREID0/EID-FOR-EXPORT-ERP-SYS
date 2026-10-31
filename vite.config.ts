@@ -150,6 +150,10 @@ export default defineConfig(({ command, isPreview }) => ({
     host: "0.0.0.0",
     port: 8080,
     strictPort: true,
+    // The live preview arrives as https://*.grok-sandbox.com. Vite's host
+    // check would otherwise answer 403 "Blocked request" and the sign-in
+    // form can only show a blank failure.
+    allowedHosts: true,
   },
   preview: {
     host: "127.0.0.1",

@@ -51,7 +51,9 @@ import {
 
 // Kick (and share) PGLite bootstrap as soon as the auth server module loads.
 void ensureDbReady();
-void ensureSoleAdmin();
+void ensureSoleAdmin().catch((err) => {
+  console.error("[auth] admin bootstrap failed:", err instanceof Error ? err.message : err);
+});
 
 /**
  * Preview secret must outlive module reloads: PGLite (and its session rows) is
