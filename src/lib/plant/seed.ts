@@ -12,11 +12,16 @@ import {
   setBatchStatus,
   startBatch,
 } from "./posting.ts";
+import { isPlantGoLive } from "./persist.ts";
 import { ACCOUNTS } from "./types.ts";
 
 const SEED_USER = "seed-system";
 
 export async function seedDemoIfNeeded(q: Q): Promise<boolean> {
+  if (isPlantGoLive()) {
+    await q(`update company_settings set demo_seeded = true where id = 1 and demo_seeded = false`);
+    return false;
+  }
   const row = await q<{ demo_seeded: boolean }>(
     `select demo_seeded from company_settings where id = 1`,
   );
@@ -156,7 +161,25 @@ export async function seedDemo(q: Q) {
   void formatCents;
 }
 
-/** Transaction rows only. Catalogs, staff, workers, suppliers, customers stay. */
+/** Delete only the named March demo masters, and only when they have no movements. */
+export async function removeDemoMasters(q: Q): Promise<void> {
+  await q(
+    `delete from workers w
+     where w.name in ('Hassan Ali', 'Mona Saeed', 'Youssef Nabil')
+       and not exists (select 1 from daily_labor_logs l where l.worker_id = w.id)`,
+  );
+  await q(
+    `delete from suppliers s
+     where s.name = 'Green Wood Co' and s.notes = 'Demo supplier'
+       and not exists (select 1 from wood_deliveries d where d.supplier_id = s.id)`,
+  );
+  await q(
+    `delete from customers c
+     where c.name in ('Cairo Grill', 'Alexandria Export') and c.notes like 'Demo%'
+       and not exists (select 1 from sales_transactions s where s.customer_id = c.id)
+       and not exists (select 1 from export_shipments e where e.customer_id = c.id)`,
+  );
+}
 const ZERO_TABLES = [
   "preparation_inputs",
   "preparation_outputs",
@@ -201,6 +224,7 @@ const ZERO_TABLES = [
 ] as const;
 
 export async function zeroPlantBooks(q: Q): Promise<void> {
+  await q(`select set_config('app.maintenance', 'on', false)`);
   let replica = false;
   try {
     await q(`set session_replication_role = replica`);
@@ -220,9 +244,11 @@ export async function zeroPlantBooks(q: Q): Promise<void> {
         /* PGLite */
       }
     }
+    await q(`select set_config('app.maintenance', 'off', false)`);
   }
   await q(`update chambers set status = 'Available'`);
   await q(`update company_settings set demo_seeded = true where id = 1`);
+  if (isPlantGoLive()) await removeDemoMasters(q);
   removeAllContainerFiles();
 }
 

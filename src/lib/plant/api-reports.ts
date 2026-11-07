@@ -7,11 +7,12 @@ import { can } from "./rbac";
 import { getQ, withTx } from "./tx";
 import { actor, actorAny, boot, fail } from "./api-shared";
 import { isPlantDemo, isPlantDesktop, plantBackupsDir, plantDataDir, plantRootDir } from "./persist";
-import { seedDemo, zeroPlantBooks } from "./seed";
+import { closePeriod, reopenPeriod } from "./periods";
+import { reversePostedDocument } from "./posting";
 import { backupBooks, BOOK_TABLES, restoreBooks } from "./backup-tables";
 import { patchCompanySettings } from "./company-settings";
 import { PlantError } from "./errors";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
 export const getInvariants = createServerFn({ method: "GET" })
@@ -100,8 +101,15 @@ export const backupToFolder = createServerFn({ method: "POST" })
       const dump = await backupBooks(q);
       const dir = plantBackupsDir();
       mkdirSync(dir, { recursive: true });
-      const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
-      const file = join(dir, `erp-${stamp}.json`);
+      const z = (n: number) => String(n).padStart(2, "0");
+      const d = new Date();
+      const stamp = `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}`;
+      let file = join(dir, `erp-${stamp}.json`);
+      let n = 1;
+      while (existsSync(file)) {
+        file = join(dir, `erp-${stamp}-${n}.json`);
+        n += 1;
+      }
       writeFileSync(file, JSON.stringify(dump, null, 2), "utf8");
       return { file };
     } catch (e) {
@@ -131,7 +139,8 @@ export const restoreJson = createServerFn({ method: "POST" })
         const s = await actor(q, context.userId, "settings");
         if (s.role !== "Admin") throw new PlantError("FORBIDDEN", "Only Admin can restore books.", 403);
         await restoreBooks(q, data.dump as Record<string, unknown>);
-        return { ok: true };
+        const warnings = Array.isArray(data.dump.containerFileWarnings) ? data.dump.containerFileWarnings : [];
+        return { ok: true, containerFileWarnings: warnings };
       });
     } catch (e) {
       fail(e);
@@ -145,6 +154,7 @@ export const resetDemoBooks = createServerFn({ method: "POST" })
       if (!isPlantDemo()) throw new PlantError("FORBIDDEN", "Demo reset is only available when PLANT_DEMO=1.", 403);
       return await withTx(async (q) => {
         await actor(q, context.userId, "settings");
+        await q(`select set_config('app.maintenance', 'on', false)`);
         await q(`set session_replication_role = replica`);
         try {
           for (const t of [...BOOK_TABLES].reverse()) {
@@ -153,6 +163,7 @@ export const resetDemoBooks = createServerFn({ method: "POST" })
           }
         } finally {
           await q(`set session_replication_role = origin`);
+          await q(`select set_config('app.maintenance', 'off', false)`);
         }
         await q(`update company_settings set demo_seeded = false where id = 1`);
         await seedDemo(q);
@@ -171,8 +182,82 @@ export const zeroAllBooks = createServerFn({ method: "POST" })
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "settings");
         if (s.role !== "Admin") throw new PlantError("FORBIDDEN", "Only Admin can zero the books.", 403);
+        if (!isPlantDemo()) {
+          throw new PlantError("FORBIDDEN", "Zeroing the books is only available when PLANT_DEMO=1.", 403);
+        }
         await zeroPlantBooks(q);
         return { ok: true };
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const listFiscalPeriods = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    try {
+      const q = await getQ();
+      const s = await actor(q, context.userId, "settings");
+      if (s.role !== "Admin") throw new PlantError("FORBIDDEN", "Only Admin can manage periods.", 403);
+      return q(
+        `select id, code, start_date::text, end_date::text, status
+         from fiscal_periods order by start_date`,
+      );
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const closeFiscalPeriod = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ periodId: z.number(), mode: z.enum(["SoftClosed", "HardClosed"]) }))
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actor(q, context.userId, "settings");
+        if (s.role !== "Admin") throw new PlantError("FORBIDDEN", "Only Admin can close a period.", 403);
+        await closePeriod(q, { periodId: data.periodId, mode: data.mode, closedBy: s.userId });
+        return { ok: true };
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const reopenFiscalPeriod = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ periodId: z.number(), reason: z.string().min(1) }))
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actor(q, context.userId, "settings");
+        if (s.role !== "Admin") throw new PlantError("FORBIDDEN", "Only Admin can reopen a period.", 403);
+        await reopenPeriod(q, { periodId: data.periodId, reopenedBy: s.userId, reason: data.reason });
+        return { ok: true };
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const reversePlantDocument = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      sourceType: z.enum(["WoodDelivery", "Sale", "SupplierPayment", "CustomerPayment"]),
+      sourceId: z.number(),
+      docDate: z.string(),
+      reason: z.string().min(1),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actor(q, context.userId, "settings");
+        if (s.role !== "Admin") throw new PlantError("FORBIDDEN", "Only Admin can reverse a posted document.", 403);
+        const reversalId = await reversePostedDocument(q, { ...data, createdBy: s.userId });
+        return { ok: true, reversalId };
       });
     } catch (e) {
       fail(e);

@@ -7,6 +7,11 @@ export function isPlantDemo(): boolean {
   return (process.env.PLANT_DEMO ?? "").trim() === "1";
 }
 
+/** PLANT_GO_LIVE=1 → do not load the March 2026 demo on an empty plant folder. */
+export function isPlantGoLive(): boolean {
+  return (process.env.PLANT_GO_LIVE ?? "").trim() === "1";
+}
+
 export function isPlantDesktop(): boolean {
   return isDesktopMode();
 }

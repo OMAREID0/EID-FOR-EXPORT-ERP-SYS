@@ -14,6 +14,8 @@ import {
   tonsTimesPrice,
 } from "./decimal.ts";
 import { assertDocumentDate } from "./dates.ts";
+import { assertPeriodOpen } from "./periods.ts";
+import { writeAudit } from "./audit.ts";
 import { PlantError } from "./errors.ts";
 import { supplierBalanceCents } from "./party-balance.ts";
 import { normalizeCutAge, type AgeInputUnit } from "./wood-age.ts";
@@ -162,15 +164,25 @@ export async function postJournal(
     createdBy: string;
     memo: string;
     lines: JournalLine[];
+    reversalOfId?: number | null;
   },
 ) {
   assertDocumentDate(args.docDate);
+  await assertPeriodOpen(q, args.docDate);
   assertBalanced(args.lines);
   const entry = await one<{ id: number }>(
     q,
-    `insert into journal_entries (source_type, source_id, doc_date, memo, created_by)
-     values ($1,$2,$3,$4,$5) returning id`,
-    [args.sourceType, args.sourceId, args.docDate, args.memo, args.createdBy],
+    `insert into journal_entries
+       (source_type, source_id, doc_date, memo, created_by, reversal_of_id)
+     values ($1,$2,$3,$4,$5,$6) returning id`,
+    [
+      args.sourceType,
+      args.sourceId,
+      args.docDate,
+      args.memo,
+      args.createdBy,
+      args.reversalOfId ?? null,
+    ],
   );
   for (const line of args.lines) {
     if (line.debit === 0n && line.credit === 0n) continue;
@@ -180,7 +192,99 @@ export async function postJournal(
       [entry.id, line.account, formatCents(line.debit), formatCents(line.credit), line.memo ?? ""],
     );
   }
+  await writeAudit(q, {
+    userId: args.createdBy,
+    entity: "JournalEntry",
+    entityId: String(entry.id),
+    action: args.reversalOfId ? "Reverse" : "Post",
+    after: {
+      sourceType: args.sourceType,
+      sourceId: args.sourceId,
+      docDate: args.docDate,
+      memo: args.memo,
+      reversalOfId: args.reversalOfId ?? null,
+    },
+  });
   return entry.id;
+}
+
+/** Linked reversal. The original stays. A second reversal of the same entry is rejected. */
+export async function reverseJournal(
+  q: Q,
+  args: { entryId: number; docDate: string; createdBy: string; reason: string },
+): Promise<number> {
+  const reason = args.reason.trim();
+  if (!reason) {
+    throw new PlantError("REASON_REQUIRED", "A reason is required to reverse a journal.");
+  }
+  const entry = await one<{
+    id: number;
+    reversal_of_id: number | null;
+    reversed_by_id: number | null;
+  }>(
+    q,
+    `select id, reversal_of_id, reversed_by_id from journal_entries where id = $1`,
+    [args.entryId],
+  );
+  if (entry.reversal_of_id != null) {
+    throw new PlantError(
+      "CANNOT_REVERSE_REVERSAL",
+      "A reversal journal cannot itself be reversed.",
+    );
+  }
+  if (entry.reversed_by_id != null) {
+    throw new PlantError("ALREADY_REVERSED", "This journal is already reversed.");
+  }
+  const lines = await q<{ account_code: string; debit: string; credit: string; memo: string }>(
+    `select account_code, debit::text, credit::text, memo
+     from journal_lines where entry_id = $1 order by id`,
+    [args.entryId],
+  );
+  if (!lines.length) throw new PlantError("NOT_FOUND", "Journal has no lines.", 404);
+  const revId = await postJournal(q, {
+    sourceType: "reversal",
+    sourceId: args.entryId,
+    docDate: args.docDate,
+    createdBy: args.createdBy,
+    memo: `Reversal of #${args.entryId}: ${reason}`,
+    reversalOfId: args.entryId,
+    lines: lines.map((line) => ({
+      account: line.account_code,
+      debit: money(line.credit),
+      credit: money(line.debit),
+      memo: line.memo,
+    })),
+  });
+  await q(
+    `update journal_entries set reversed_by_id = $2 where id = $1 and reversed_by_id is null`,
+    [args.entryId, revId],
+  );
+  return revId;
+}
+
+const REVERSIBLE_SOURCES = ["WoodDelivery", "Sale", "SupplierPayment", "CustomerPayment"] as const;
+export type ReversibleSource = (typeof REVERSIBLE_SOURCES)[number];
+
+/** Reverse the journal of a posted plant document. The source row is not edited. */
+export async function reversePostedDocument(
+  q: Q,
+  args: { sourceType: ReversibleSource; sourceId: number; docDate: string; createdBy: string; reason: string },
+): Promise<number> {
+  if (!REVERSIBLE_SOURCES.includes(args.sourceType)) {
+    throw new PlantError("VALIDATION", "That document cannot be reversed here.");
+  }
+  const rows = await q<{ id: number }>(
+    `select id from journal_entries where source_type = $1 and source_id = $2`,
+    [args.sourceType, args.sourceId],
+  );
+  const entry = rows[0];
+  if (!entry) throw new PlantError("NOT_FOUND", "No posted journal for that document.", 404);
+  return reverseJournal(q, {
+    entryId: entry.id,
+    docDate: args.docDate,
+    createdBy: args.createdBy,
+    reason: args.reason,
+  });
 }
 
 export async function walletBalance(q: Q, wallet: Wallet): Promise<Cents> {
@@ -344,6 +448,7 @@ export async function postOpening(
   },
 ) {
   assertDocumentDate(args.docDate);
+  await assertPeriodOpen(q, args.docDate);
   if (args.amount < 0n) throw new PlantError("INVALID_AMOUNT", "Opening amount cannot be negative.");
   const account = openingControlAccount(args.partyType);
   if (args.accountCode !== account) {
@@ -460,6 +565,7 @@ export async function postWoodDelivery(
     }
   }
   assertDocumentDate(args.docDate);
+  await assertPeriodOpen(q, args.docDate);
   const p = parseCents(args.pricePerTon);
   const rawPatches = args.patches?.length
     ? args.patches
@@ -579,6 +685,7 @@ export async function postSupplierPayment(
     if (replay != null) return { id: replay };
   }
   assertDocumentDate(args.docDate);
+  await assertPeriodOpen(q, args.docDate);
   const amt = parseCents(args.amount);
   if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
   if (args.paymentMethod === "CreditOnAccount" || args.paymentMethod === "Mixed") {
@@ -649,6 +756,7 @@ export async function postCharcoalPurchase(
     if (replay != null) return { id: replay };
   }
   assertDocumentDate(args.docDate);
+  await assertPeriodOpen(q, args.docDate);
   if (args.bags < 1) throw new PlantError("INVALID_QTY", "Bags must be at least 1.");
   const bw = parseKg(args.bagWeightKg);
   if (bw <= 0n) throw new PlantError("INVALID_QTY", "Bag weight must be greater than zero.");

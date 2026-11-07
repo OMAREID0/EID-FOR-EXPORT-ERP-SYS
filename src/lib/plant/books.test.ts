@@ -27,6 +27,8 @@ async function makeDb() {
     "migrations/0011_wood_cut_age.sql",
     "migrations/0012_lot_value.sql",
     "migrations/0013_visibility.sql",
+    "migrations/0014_fiscal_periods.sql",
+    "migrations/0015_journal_immutability.sql",
   ]) {
     await pg.exec(readFileSync(join(root, file), "utf8"));
   }
@@ -1302,7 +1304,7 @@ describe("screen promise", () => {
 
   it("restores one table list, resets serials, and rolls back a failed structural check", async () => {
     const { pg, q } = await makeDb();
-    const { backupBooks, restoreBooks, BOOK_TABLES } = await import("./backup-tables.ts");
+    const { backupBooks, restoreBooks, BOOK_TABLES, backupChecksum } = await import("./backup-tables.ts");
     const cust = (
       await q<{ id: number }>(
         `insert into customers (name, customer_type) values ('Backup Buyer', 'Export') returning id`,
@@ -1400,8 +1402,10 @@ describe("screen promise", () => {
     }
     const stored = (dump.export_container_files as { stored_name: string }[])[0]!.stored_name;
     assert.equal(stored, "kept-on-disk.pdf");
+    await q(`select set_config('app.maintenance', 'on', false)`);
     await q(`delete from audit_log`);
     await q(`delete from export_container_files`);
+    await q(`select set_config('app.maintenance', 'off', false)`);
     await restoreBooks(q, dump);
     const audit = (await q<{ id: number }>(`select id from audit_log`))[0]!;
     assert.equal(Number(audit.id), 40);
@@ -1427,6 +1431,7 @@ describe("screen promise", () => {
         created_by: "test",
       },
     ];
+    bad.checksum = backupChecksum(bad);
     await assert.rejects(
       () =>
         pg.transaction(async (tx) => {

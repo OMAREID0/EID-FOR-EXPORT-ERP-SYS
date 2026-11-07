@@ -2,6 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { auth } from "@/lib/auth/server";
 import { closedAuthDecision, loginToEmail } from "@/lib/auth/sole-admin";
 import { ensureSoleAdmin } from "@/lib/auth/sole-admin.server";
+import { noteSignInFailure, noteSignInSuccess, signInRetryMs } from "@/lib/auth/sign-in-lockout";
 
 export const Route = createFileRoute("/api/auth/$")({
   server: {
@@ -27,6 +28,14 @@ export const Route = createFileRoute("/api/auth/$")({
         }
         let next = request;
         if (url.pathname.toLowerCase().includes("sign-in")) {
+          const lockKey = loginToEmail(String(body?.email ?? body?.username ?? "")) ?? "unknown";
+          const retryMs = signInRetryMs(lockKey);
+          if (retryMs > 0) {
+            return new Response(JSON.stringify({ message: "Too many sign-in attempts. Wait and try again." }), {
+              status: 429,
+              headers: { "content-type": "application/json", "retry-after": String(Math.ceil(retryMs / 1000)) },
+            });
+          }
           await ensureSoleAdmin();
           const mapped = loginToEmail(String(body?.email ?? body?.username ?? ""));
           if (mapped && body && String(body.email ?? "").toLowerCase() !== mapped) {
@@ -39,7 +48,13 @@ export const Route = createFileRoute("/api/auth/$")({
             });
           }
         }
-        return auth.handler(next);
+        const response = await auth.handler(next);
+        if (url.pathname.toLowerCase().includes("sign-in")) {
+          const lockKey = loginToEmail(String(body?.email ?? body?.username ?? "")) ?? "unknown";
+          if (response.status === 401 || response.status === 403) noteSignInFailure(lockKey);
+          else if (response.ok) noteSignInSuccess(lockKey);
+        }
+        return response;
         } catch (e) {
           const message =
             e instanceof Error && e.message && e.message !== "HTTPError" && !e.message.includes("PLANT_ADMIN_PASSWORD")

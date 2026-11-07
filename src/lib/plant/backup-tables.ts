@@ -1,8 +1,15 @@
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { PlantError } from "./errors.ts";
 import { runStructuralChecks } from "./invariants.ts";
 import type { Json } from "./posting-core.ts";
+import { containerFilesRoot } from "./container-files.ts";
 
 type Q = <T = Record<string, unknown>>(text: string, params?: unknown[]) => Promise<T[]>;
+
+/** Bump when the backup shape changes. Checksum covers table rows only. */
+export const BACKUP_SCHEMA_VERSION = 2;
 
 /**
  * One list for backup and restore, parents before children.
@@ -56,15 +63,51 @@ export const BOOK_TABLES = [
   "audit_log",
 ] as const;
 
+export function backupChecksum(dump: Record<string, unknown>): string {
+  const body: Record<string, unknown> = {};
+  for (const table of BOOK_TABLES) body[table] = dump[table] ?? [];
+  return createHash("sha256").update(JSON.stringify(body)).digest("hex");
+}
+
+export function assertBackupChecksum(dump: Record<string, unknown>): void {
+  if (dump.checksum == null && dump.schemaVersion == null) return;
+  if (dump.checksum !== backupChecksum(dump)) {
+    throw new PlantError("BACKUP_CHECKSUM", "Backup checksum does not match. Restore refused.");
+  }
+}
+
+async function containerFileWarnings(q: Q): Promise<string[]> {
+  let rows: { shipment_id: number; stored_name: string }[] = [];
+  try {
+    rows = await q(`select shipment_id, stored_name from export_container_files`);
+  } catch {
+    return [];
+  }
+  const root = containerFilesRoot();
+  const missing: string[] = [];
+  for (const row of rows) {
+    const path = join(root, String(row.shipment_id), row.stored_name);
+    if (!existsSync(path)) missing.push(`${row.shipment_id}/${row.stored_name}`);
+  }
+  return missing;
+}
+
 export async function backupBooks(q: Q): Promise<{ [key: string]: Json }> {
-  const dump: { [key: string]: Json } = { at: new Date().toISOString() };
+  const dump: { [key: string]: Json } = {
+    at: new Date().toISOString(),
+    schemaVersion: BACKUP_SCHEMA_VERSION,
+  };
   for (const table of BOOK_TABLES) {
     dump[table] = (await q(`select * from ${table}`)) as Json;
   }
+  dump.containerFileWarnings = (await containerFileWarnings(q)) as Json;
+  dump.checksum = backupChecksum(dump);
   return dump;
 }
 
 export async function restoreBooks(q: Q, dump: Record<string, unknown>): Promise<void> {
+  assertBackupChecksum(dump);
+  await q(`select set_config('app.maintenance', 'on', false)`);
   let replica = false;
   try {
     await q(`set session_replication_role = replica`);
@@ -90,6 +133,7 @@ export async function restoreBooks(q: Q, dump: Record<string, unknown>): Promise
         /* PGLite */
       }
     }
+    await q(`select set_config('app.maintenance', 'off', false)`);
   }
   const checks = await runStructuralChecks(q);
   const bad = checks.filter((check) => !check.ok);

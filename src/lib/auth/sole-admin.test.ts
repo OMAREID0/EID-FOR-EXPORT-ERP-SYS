@@ -56,5 +56,6 @@ describe("sole admin login", () => {
     assert.equal(first.password.includes("first-secret"), false);
     const src = readFileSync(join(root, "src/lib/auth/sole-admin.server.ts"), "utf8");
     assert.equal(src.includes("password ="), false);
+    assert.equal(src.includes("818088"), false);
   });
 });
