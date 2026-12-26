@@ -7,6 +7,7 @@ import {
   parseTons,
 } from "./decimal.ts";
 import { type Q, accountBalance, walletBalance } from "./posting.ts";
+import { companyPnl } from "./company-pnl.ts";
 import { ACCOUNTS } from "./types.ts";
 
 export type CheckResult = { id: string; ok: boolean; detail: string };
@@ -362,14 +363,75 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
     push("T18", false, String(e));
   }
 
+  try {
+    const pnl = await companyPnl(q, { from: null, to: null });
+    const rows = await q<{ v: string }>(
+      `select coalesce(sum(jl.debit - jl.credit), 0)::text as v
+         from journal_lines jl join accounts a on a.code = jl.account_code
+        where a.report_class = 'balance'`,
+    );
+    const net = parseCents(String(rows[0]?.v ?? "0"));
+    push("T19", net === pnl.netProfit, `Profit ${formatCents(pnl.netProfit)} equals the change in assets less debts ${formatCents(net)}`);
+  } catch (e) {
+    push("T19", false, String(e));
+  }
+
+  try {
+    const parts: string[] = [];
+    let ok = true;
+    for (const [wallet, code] of [["Vault", ACCOUNTS.CashVault], ["Bank", ACCOUNTS.Bank]] as const) {
+      const screen = await walletBalance(q, wallet);
+      const book = await accountBalance(q, code);
+      if (screen !== book) ok = false;
+      parts.push(`${wallet} screen ${formatCents(screen)} ledger ${formatCents(book)}`);
+    }
+    push("T20", ok, parts.join("; "));
+  } catch (e) {
+    push("T20", false, String(e));
+  }
+
+  try {
+    const wood = await q<{ v: string; n: number }>(
+      `select coalesce(sum(round(tons_remaining * unit_cost, 2)), 0)::text as v,
+              (count(*) + (select count(*) from batch_wood_layers))::int as n
+         from wood_lots`,
+    );
+    const woodBook = await accountBalance(q, ACCOUNTS.WoodInventory);
+    const woodStock = parseCents(String(wood[0]?.v ?? "0"));
+    // Each lot and each kiln issue rounds once, so allow one piastre for each.
+    const gap = woodBook > woodStock ? woodBook - woodStock : woodStock - woodBook;
+    const coal = await q<{ v: string }>(
+      `select coalesce(sum(value_piastres), 0)::text as v from charcoal_lots`,
+    );
+    const coalStock = BigInt(String(coal[0]?.v ?? "0"));
+    const coalBook = await accountBalance(q, ACCOUNTS.CharcoalInventory);
+    push(
+      "T21",
+      gap <= BigInt(wood[0]?.n ?? 0) && coalStock === coalBook,
+      `Wood stock ${formatCents(woodStock)} ledger ${formatCents(woodBook)}; charcoal stock ${formatCents(coalStock)} ledger ${formatCents(coalBook)}`,
+    );
+  } catch (e) {
+    push("T21", false, String(e));
+  }
+
   return out;
 }
 
 /** Settings health. Demo pins T6, T7, T10, T11, T16, and T17 stay in npm test. */
-export const STRUCTURAL_CHECKS = ["T1", "T2", "T3", "T8", "T9", "T12", "T13", "T14", "T15", "T18"] as const;
+export const RESTORE_CHECKS = ["T1", "T2", "T3", "T8", "T9", "T12", "T13", "T14", "T15", "T18"] as const;
+
+/** T19 to T21 compare the screens with the ledger. They warn, and never block a restore. */
+export const STRUCTURAL_CHECKS = [...RESTORE_CHECKS, "T19", "T20", "T21"] as const;
+
+async function runChecks(q: Q, ids: readonly string[]): Promise<CheckResult[]> {
+  const all = await runInvariantChecks(q);
+  return all.filter((check) => ids.includes(check.id));
+}
 
 export async function runStructuralChecks(q: Q): Promise<CheckResult[]> {
-  const want = new Set<string>(STRUCTURAL_CHECKS);
-  const all = await runInvariantChecks(q);
-  return all.filter((check) => want.has(check.id));
+  return runChecks(q, STRUCTURAL_CHECKS);
+}
+
+export async function runRestoreChecks(q: Q): Promise<CheckResult[]> {
+  return runChecks(q, RESTORE_CHECKS);
 }

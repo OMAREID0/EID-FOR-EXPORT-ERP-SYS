@@ -29,6 +29,7 @@ async function makeDb() {
     "migrations/0013_visibility.sql",
     "migrations/0014_fiscal_periods.sql",
     "migrations/0015_journal_immutability.sql",
+    "migrations/0016_foundation.sql",
   ]) {
     await pg.exec(readFileSync(join(root, file), "utf8"));
   }
@@ -274,12 +275,12 @@ describe("month report is the general ledger", () => {
     assert.equal(dash.viewB.cogs, formatCents(cogs));
     assert.equal(dash.viewB.net, formatCents(glNet));
     assert.equal(dash.viewB.net, "-5.00");
-    assert.equal(dash.performance?.allTime.spend, "0.00");
-    assert.equal(dash.performance?.allTime.net, "0.00");
-    assert.equal(dash.performance?.months[3]?.spend, "0.00");
+    assert.equal(dash.performance?.allTime.spend, "5.00");
+    assert.equal(dash.performance?.allTime.net, dash.viewB.net);
+    assert.equal(dash.performance?.months[3]?.spend, "5.00");
   });
 
-  it("March on a fresh company still prints 8,216.67 and home does not subtract COGS", async () => {
+  it("March on a fresh company prints 8,216.67 on Reports and the same net on home", async () => {
     const { q } = await makeDb();
     const { seedDemo } = await import("./seed.ts");
     const { DEMO } = await import("./decimal.ts");
@@ -291,8 +292,8 @@ describe("month report is the general ledger", () => {
     assert.equal(dash.viewB.net, "8216.67");
     const march = dash.performance?.months[2];
     assert.equal(march?.revenue, formatCents(DEMO.viewBRevenue));
-    assert.equal(march?.spend, "0.00");
-    assert.equal(march?.net, formatCents(DEMO.viewBRevenue));
+    assert.equal(march?.spend, formatCents(DEMO.viewBCogs));
+    assert.equal(march?.net, "8216.67");
   });
 });
 

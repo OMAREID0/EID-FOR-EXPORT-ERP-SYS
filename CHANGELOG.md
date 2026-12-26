@@ -2,6 +2,22 @@
 
 Product handbook: [README.md](README.md). Posting math and worked examples: [DOCS.md](DOCS.md).
 
+## 2026-12-27 — foundation for the full ERP
+
+- **Home shows real profit.** Net now subtracts the cost of the charcoal sold. It equals the net on Reports. Before, Home showed revenue minus period costs only.
+- **Company profit from the ledger** (`company-pnl.ts`). Stock is held at real cost, so an internal Factory-to-Trading price can never move company profit.
+- **Monthly markup rule** (`monthlyMarkup`): profit after estimated income tax divided by cost. Under 10% alerts, 20% is the target, above 30% asks for a data check. Not on a screen yet.
+- **Accounts** (migration `0016`): 20 new accounts, one reporting class per account, and a cost center (Factory, Trading, Admin). The Admin expense category now posts to 5600 instead of 5200. Past journals do not change.
+- **Months after 2026** are created on first use, so they can be closed.
+- **Backup version 3** also holds wood species, grades, expense categories, kilns and month locks. Version 2 files still restore. A file from a newer program is refused.
+- **Checks T19 to T21** compare profit, cash and stock on screen with the ledger.
+- **No outside script.** The pages no longer load `grok.com/grok-app-builder/extensions.js`. It was on by default.
+- Fixed: demo reset and demo zero called functions that were never imported.
+
+Known fault, not fixed yet: reversing a sale, delivery or payment in Settings corrects the ledger but not the stock, the cash screen or the document. T20 and T21 now show it.
+
+---
+
 ## 2026-09-14 — desktop package (PlantLedger.exe)
 
 Windows factory PC: double-click **PlantLedger.exe**. Books stay in `%AppData%\PlantLedger` (or `.\data` when `portable.lock` sits next to the exe). Replacing the exe does not wipe lots or cut dates. Local API is 127.0.0.1 only; a second instance focuses the first window.

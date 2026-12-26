@@ -131,6 +131,7 @@ async function makeDb() {
     "0013_visibility.sql",
     "0014_fiscal_periods.sql",
     "0015_journal_immutability.sql",
+    "0016_foundation.sql",
   ]) {
     await pg.exec(readFileSync(join(root, "migrations", f), "utf8"));
   }

@@ -43,6 +43,7 @@ async function makeDb() {
   await pg.exec(v13);
   await pg.exec(v14);
   await pg.exec(v15);
+  await pg.exec(readFileSync(join(root, "migrations/0016_foundation.sql"), "utf8"));
   const q: Q = async <T = Record<string, unknown>>(text: string, params: unknown[] = []) => {
     const r = await pg.query(text, params);
     return r.rows as T[];
@@ -100,7 +101,7 @@ describe("demo seed invariants T1-T17", () => {
     const checks = await runStructuralChecks(q);
     assert.deepEqual(
       checks.map((c) => c.id),
-      ["T1", "T2", "T3", "T8", "T9", "T12", "T13", "T14", "T15", "T18"],
+      ["T1", "T2", "T3", "T8", "T9", "T12", "T13", "T14", "T15", "T18", "T19", "T20", "T21"],
     );
     const failed = checks.filter((c) => !c.ok);
     assert.equal(failed.length, 0, failed.map((f) => `${f.id}: ${f.detail}`).join("\n"));

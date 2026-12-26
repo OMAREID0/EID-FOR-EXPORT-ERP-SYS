@@ -9,7 +9,7 @@
 | Language on screen | English. The Arabic dictionary stays in the source and is not shown. |
 | Users | One admin. Username and password. New accounts are closed. |
 | Store | PGLite folder `{AppDir}\Data\plant` (not a single `.db` file) |
-| Schema | `migrations/0002` … `0011` |
+| Schema | `migrations/0002` … `0016` |
 
 The app is a browser ledger with the same posting rules as the plant. First boot on an **empty** company record loads a pinned **March 2026** demo so every total can be checked to the piastre. After that, books **persist** across restarts.
 
@@ -334,6 +334,10 @@ Checked on Settings (Admin) and in `npm test`.
 | T15 | Yield = output / wood in |
 | T16 | View A / View B / vault pin on a fresh seed |
 | T17 | March 2026 demo pin to the piastre (15% dust cut) |
+| T18 | Preparation mass is conserved |
+| T19 | Profit equals the change in assets less debts |
+| T20 | Vault and bank screens equal the ledger |
+| T21 | Wood and charcoal stock value equal the ledger |
 
 ---
 

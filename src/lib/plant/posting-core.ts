@@ -48,6 +48,8 @@ export type JournalLine = {
   debit: Cents;
   credit: Cents;
   memo?: string;
+  /** Overrides the account's own cost center. Leave empty to use the account's. */
+  center?: "Factory" | "Trading" | "Admin" | null;
 };
 
 export function money(v: unknown): Cents {
@@ -187,9 +189,16 @@ export async function postJournal(
   for (const line of args.lines) {
     if (line.debit === 0n && line.credit === 0n) continue;
     await q(
-      `insert into journal_lines (entry_id, account_code, debit, credit, memo)
-       values ($1,$2,$3,$4,$5)`,
-      [entry.id, line.account, formatCents(line.debit), formatCents(line.credit), line.memo ?? ""],
+      `insert into journal_lines (entry_id, account_code, debit, credit, memo, cost_center)
+       values ($1,$2,$3,$4,$5,$6)`,
+      [
+        entry.id,
+        line.account,
+        formatCents(line.debit),
+        formatCents(line.credit),
+        line.memo ?? "",
+        line.center ?? null,
+      ],
     );
   }
   await writeAudit(q, {
@@ -235,8 +244,14 @@ export async function reverseJournal(
   if (entry.reversed_by_id != null) {
     throw new PlantError("ALREADY_REVERSED", "This journal is already reversed.");
   }
-  const lines = await q<{ account_code: string; debit: string; credit: string; memo: string }>(
-    `select account_code, debit::text, credit::text, memo
+  const lines = await q<{
+    account_code: string;
+    debit: string;
+    credit: string;
+    memo: string;
+    cost_center: JournalLine["center"];
+  }>(
+    `select account_code, debit::text, credit::text, memo, cost_center
      from journal_lines where entry_id = $1 order by id`,
     [args.entryId],
   );
@@ -253,6 +268,7 @@ export async function reverseJournal(
       debit: money(line.credit),
       credit: money(line.debit),
       memo: line.memo,
+      center: line.cost_center,
     })),
   });
   await q(

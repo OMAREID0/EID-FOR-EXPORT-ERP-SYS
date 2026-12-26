@@ -71,7 +71,7 @@ The home page is the admin view of the plant. From top to bottom:
 
 The chart always shows all twelve months. A future or empty month stays in the row with no bar and an em dash. It is not dropped, and it does not collapse the scale.
 
-Revenue for a month is local sales revenue by document date plus export revenue whose invoice date falls in that month. Spend is the period cost posted to labor (5100), factory expenses (5200), and shipping (5300). Net on this chart is revenue minus that spend. It is not the inventory-adjusted net, which also subtracts cost of goods sold. That second net remains on Reports.
+Revenue for a month is local sales revenue by document date plus export revenue whose invoice date falls in that month. Spend is everything the month cost: the charcoal that was sold (4100) plus the expenses charged to the month. Net is the company's real profit, the same figure Reports shows. Both come from the posted ledger.
 
 Choosing a month, from the control or by clicking that month’s columns, scopes Revenue, Spend, and Net to that month and year, and dims the other months. Clicking the selected month again, or choosing All time, returns the figures to the whole history. Vault, wood, bags, and the kilns stay as they are.
 
@@ -160,7 +160,7 @@ The visual language is a kiln at night: soot, ash, fired clay, and ember light. 
 | Dev and the plant PC server | `{AppDir}/Data/plant` next to the app, or `DATABASE_URL` when that is set |
 | Desktop install | The data folder name stays `PlantLedger` so an existing install keeps its books. The window title is eid erp. |
 | Container scans | `{AppDir}/Data/container-files/{shipmentId}/` |
-| Schema | `migrations/0002` through `migrations/0011`, plus the auth migration |
+| Schema | `migrations/0002` through `migrations/0016`, plus the auth migration |
 
 Restarting the server does not wipe the books. A second process must not open the same PGLite folder while the first one is running.
 
@@ -174,7 +174,7 @@ On a fresh empty company, first boot loads a pinned March 2026 demo so the posti
 
 ## Checks
 
-Settings runs the book checks T1 through T17: stock never negative, one open batch per chamber, journals balanced, FIFO layers, and the March pin on a fresh seed. `npm test` runs the same rules against an in-memory database.
+Settings runs the book checks, including T19 to T21, which compare the screens with the ledger: stock never negative, one open batch per chamber, journals balanced, FIFO layers, and the March pin on a fresh seed. `npm test` runs the same rules against an in-memory database.
 
 ---
 

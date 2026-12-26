@@ -1,5 +1,7 @@
 import { formatCents, parseCents, type Cents } from "./decimal.ts";
+import { companyPnl, monthlyMarkup, type CompanyPnl } from "./company-pnl.ts";
 import { walletBalance } from "./posting-ops.ts";
+import { ACCOUNTS } from "./types.ts";
 import type { Q } from "./posting.ts";
 
 export type MonthFilter = { year: number; month: number | null };
@@ -41,34 +43,13 @@ export async function dashboardViews(q: Q, filter: MonthFilter, seriesYear?: num
   const cashIn = parseCents(cash[0]?.inflow ?? "0");
   const cashOut = parseCents(cash[0]?.outflow ?? "0");
 
-  const rev = await q<{ v: string }>(
-    `select coalesce((select sum(revenue) from sales_transactions where $1::date is null or doc_date between $1 and $2),0)
-          + coalesce((select sum(revenue_egp) from export_shipments where $1::date is null or invoice_date between $1 and $2),0) as v`,
-    [from, to],
-  );
-  const revenue = parseCents(rev[0]?.v ?? "0");
-
-  const cogsAmt = await glNet(q, ["4100"], from, to);
-
-  const period = await q<{ labor: string; exp: string }>(
-    `select
-        coalesce((
-          select sum(jl.debit - jl.credit) from journal_lines jl
-          join journal_entries je on je.id = jl.entry_id
-          where jl.account_code = '5100' and ($1::date is null or je.doc_date between $1 and $2)
-        ),0) as labor,
-        coalesce((
-          select sum(jl.debit - jl.credit) from journal_lines jl
-          join journal_entries je on je.id = jl.entry_id
-          where jl.account_code in ('5200','5300') and ($1::date is null or je.doc_date between $1 and $2)
-        ),0) as exp`,
-    [from, to],
-  );
-  const periodLabor = parseCents(period[0]?.labor ?? "0");
-  const periodExpenses = parseCents(period[0]?.exp ?? "0");
+  const pnl = await companyPnl(q, { from, to });
+  const markup = monthlyMarkup(pnl);
+  const { revenue, cogs: cogsAmt, netProfit: net } = pnl;
+  const periodLabor = await glNet(q, [ACCOUNTS.LaborPeriod], from, to);
+  const periodExpenses = pnl.expenses - periodLabor;
   const gross = revenue - cogsAmt;
-  const net = gross - periodLabor - periodExpenses;
-  const periodCosts = periodLabor + periodExpenses;
+  const periodCosts = pnl.expenses;
 
   const chambers = await q<{
     chamber_id: number;
@@ -111,6 +92,10 @@ export async function dashboardViews(q: Q, filter: MonthFilter, seriesYear?: num
       periodExpenses: formatCents(periodExpenses),
       gross: formatCents(gross),
       net: formatCents(net),
+      corrections: formatCents(pnl.corrections),
+      separate: formatCents(pnl.separate),
+      incomeTax: formatCents(pnl.incomeTax),
+      markup,
     },
     stats: {
       vault: formatCents(vault),
@@ -143,16 +128,8 @@ async function glNet(q: Q, codes: string[], from: string | null, to: string | nu
 }
 
 async function monthPnl(q: Q, from: string, to: string) {
-  const rev = await q<{ v: string }>(
-    `select coalesce((select sum(revenue) from sales_transactions where doc_date between $1 and $2),0)
-          + coalesce((select sum(revenue_egp) from export_shipments where invoice_date between $1 and $2),0) as v`,
-    [from, to],
-  );
-  const revenue = parseCents(rev[0]?.v ?? "0");
-  const cogsAmt = await glNet(q, ["4100"], from, to);
-  const periodCosts = await glNet(q, ["5100", "5200", "5300"], from, to);
-  const net = revenue - cogsAmt - periodCosts;
-  return { revenue, periodCosts, net };
+  const pnl = await companyPnl(q, { from, to });
+  return { revenue: pnl.revenue, periodCosts: pnl.expenses, net: pnl.netProfit };
 }
 
 async function monthTrend(q: Q, filter: { year: number; month: number }) {
@@ -187,71 +164,18 @@ export function moneyOrZero(v: string | undefined): Cents {
 
 /**
  * Twelve months for the home chart, plus all-time totals.
- * Spend is the net of 5100, 5200, and 5300, credits included. COGS (4100) stays off this chart.
- * The home figure is revenue minus that spend. It is not profit.
+ * Spend is everything the month cost: the charcoal that was sold (4100) and the expenses
+ * charged to the month. Net is the same profit Reports shows.
  */
 async function yearPerformance(q: Q, year: number): Promise<PerformanceSeries> {
-  const from = `${year}-01-01`;
-  const to = `${year}-12-31`;
-  const [revRows, spendRows, allRev, allSpend] = await Promise.all([
-    q<{ m: number | string; v: string }>(
-      `select extract(month from doc_date)::int as m, coalesce(sum(revenue), 0)::text as v
-       from (
-         select doc_date, revenue from sales_transactions where doc_date between $1 and $2
-         union all
-         select invoice_date as doc_date, revenue_egp as revenue
-         from export_shipments where invoice_date between $1 and $2
-       ) s
-       group by 1`,
-      [from, to],
-    ),
-    q<{ m: number | string; v: string }>(
-      `select extract(month from je.doc_date)::int as m,
-              coalesce(sum(jl.debit - jl.credit), 0)::text as v
-       from journal_lines jl
-       join journal_entries je on je.id = jl.entry_id
-       where jl.account_code in ('5100', '5200', '5300')
-         and je.doc_date between $1 and $2
-       group by 1`,
-      [from, to],
-    ),
-    q<{ v: string }>(
-      `select coalesce((select sum(revenue) from sales_transactions), 0)
-            + coalesce((select sum(revenue_egp) from export_shipments), 0) as v`,
-    ),
-    q<{ v: string }>(
-      `select coalesce(sum(debit - credit), 0)::text as v
-       from journal_lines
-       where account_code in ('5100', '5200', '5300')`,
-    ),
-  ]);
-
-  const revenueByMonth = new Map<number, Cents>();
-  for (const row of revRows) revenueByMonth.set(Number(row.m), parseCents(row.v ?? "0"));
-  const spendByMonth = new Map<number, Cents>();
-  for (const row of spendRows) spendByMonth.set(Number(row.m), parseCents(row.v ?? "0"));
-
+  const row = (pnl: CompanyPnl) => ({
+    revenue: formatCents(pnl.revenue),
+    spend: formatCents(pnl.revenue - pnl.netProfit),
+    net: formatCents(pnl.netProfit),
+  });
   const months: PerformanceMonth[] = [];
   for (let month = 1; month <= 12; month += 1) {
-    const revenue = revenueByMonth.get(month) ?? 0n;
-    const spend = spendByMonth.get(month) ?? 0n;
-    months.push({
-      month,
-      revenue: formatCents(revenue),
-      spend: formatCents(spend),
-      net: formatCents(revenue - spend),
-    });
+    months.push({ month, ...row(await companyPnl(q, monthRange({ year, month }))) });
   }
-
-  const revenue = parseCents(allRev[0]?.v ?? "0");
-  const spend = parseCents(allSpend[0]?.v ?? "0");
-  return {
-    year,
-    months,
-    allTime: {
-      revenue: formatCents(revenue),
-      spend: formatCents(spend),
-      net: formatCents(revenue - spend),
-    },
-  };
+  return { year, months, allTime: row(await companyPnl(q, { from: null, to: null })) };
 }

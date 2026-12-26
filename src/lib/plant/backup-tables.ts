@@ -2,20 +2,20 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { PlantError } from "./errors.ts";
-import { runStructuralChecks } from "./invariants.ts";
+import { runRestoreChecks } from "./invariants.ts";
 import type { Json } from "./posting-core.ts";
 import { containerFilesRoot } from "./container-files.ts";
 
 type Q = <T = Record<string, unknown>>(text: string, params?: unknown[]) => Promise<T[]>;
 
 /** Bump when the backup shape changes. Checksum covers table rows only. */
-export const BACKUP_SCHEMA_VERSION = 2;
+export const BACKUP_SCHEMA_VERSION = 3;
 
 /**
  * One list for backup and restore, parents before children.
  * Container scan bytes stay on disk. This list keeps the file row only.
  */
-export const BOOK_TABLES = [
+export const MOVEMENT_TABLES = [
   "company_settings",
   "suppliers",
   "customers",
@@ -63,9 +63,31 @@ export const BOOK_TABLES = [
   "audit_log",
 ] as const;
 
+/**
+ * Lists the owner can add to, and the month locks. Version 2 backups left these out, so a
+ * restore on a new PC lost added wood species and reopened closed months.
+ */
+export const CATALOG_TABLES = [
+  "wood_types",
+  "charcoal_grades",
+  "bag_weights",
+  "expense_categories",
+  "export_pack_sizes",
+  "chambers",
+  "fiscal_years",
+  "fiscal_periods",
+] as const;
+
+export const BOOK_TABLES = [...CATALOG_TABLES, ...MOVEMENT_TABLES] as const;
+
+/** The tables a given backup file actually holds. Older files keep restoring. */
+function tablesIn(dump: Record<string, unknown>): readonly string[] {
+  return Number(dump.schemaVersion ?? 2) >= 3 ? BOOK_TABLES : MOVEMENT_TABLES;
+}
+
 export function backupChecksum(dump: Record<string, unknown>): string {
   const body: Record<string, unknown> = {};
-  for (const table of BOOK_TABLES) body[table] = dump[table] ?? [];
+  for (const table of tablesIn(dump)) body[table] = dump[table] ?? [];
   return createHash("sha256").update(JSON.stringify(body)).digest("hex");
 }
 
@@ -106,7 +128,14 @@ export async function backupBooks(q: Q): Promise<{ [key: string]: Json }> {
 }
 
 export async function restoreBooks(q: Q, dump: Record<string, unknown>): Promise<void> {
+  if (Number(dump.schemaVersion ?? 0) > BACKUP_SCHEMA_VERSION) {
+    throw new PlantError(
+      "BACKUP_VERSION",
+      "This backup was made by a newer version of the program. Update the program first.",
+    );
+  }
   assertBackupChecksum(dump);
+  const tables = tablesIn(dump);
   await q(`select set_config('app.maintenance', 'on', false)`);
   let replica = false;
   try {
@@ -116,13 +145,13 @@ export async function restoreBooks(q: Q, dump: Record<string, unknown>): Promise
     replica = false;
   }
   try {
-    for (const table of [...BOOK_TABLES].reverse()) {
+    for (const table of [...tables].reverse()) {
       await q(`delete from ${table}`);
     }
-    for (const table of BOOK_TABLES) {
+    for (const table of tables) {
       await insertTable(q, table, dump[table]);
     }
-    for (const table of BOOK_TABLES) {
+    for (const table of tables) {
       await resetSerial(q, table);
     }
   } finally {
@@ -135,7 +164,7 @@ export async function restoreBooks(q: Q, dump: Record<string, unknown>): Promise
     }
     await q(`select set_config('app.maintenance', 'off', false)`);
   }
-  const checks = await runStructuralChecks(q);
+  const checks = await runRestoreChecks(q);
   const bad = checks.filter((check) => !check.ok);
   if (bad.length) {
     throw new PlantError("RESTORE_CHECK", `Restore failed ${bad.map((check) => check.id).join(", ")}.`);

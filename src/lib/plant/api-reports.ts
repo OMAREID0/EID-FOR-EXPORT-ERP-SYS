@@ -9,7 +9,8 @@ import { actor, actorAny, boot, fail } from "./api-shared";
 import { isPlantDemo, isPlantDesktop, plantBackupsDir, plantDataDir, plantRootDir } from "./persist";
 import { closePeriod, reopenPeriod } from "./periods";
 import { reversePostedDocument } from "./posting";
-import { backupBooks, BOOK_TABLES, restoreBooks } from "./backup-tables";
+import { backupBooks, MOVEMENT_TABLES, restoreBooks } from "./backup-tables";
+import { seedDemo, zeroPlantBooks } from "./seed";
 import { patchCompanySettings } from "./company-settings";
 import { PlantError } from "./errors";
 import { mkdirSync, writeFileSync, existsSync } from "node:fs";
@@ -157,7 +158,7 @@ export const resetDemoBooks = createServerFn({ method: "POST" })
         await q(`select set_config('app.maintenance', 'on', false)`);
         await q(`set session_replication_role = replica`);
         try {
-          for (const t of [...BOOK_TABLES].reverse()) {
+          for (const t of [...MOVEMENT_TABLES].reverse()) {
             if (t === "company_settings") continue;
             await q(`delete from ${t}`);
           }
@@ -197,10 +198,11 @@ export const listFiscalPeriods = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
     try {
+      await boot();
       const q = await getQ();
       const s = await actor(q, context.userId, "settings");
       if (s.role !== "Admin") throw new PlantError("FORBIDDEN", "Only Admin can manage periods.", 403);
-      return q(
+      return await q<{ id: number; code: string; start_date: string; end_date: string; status: string }>(
         `select id, code, start_date::text, end_date::text, status
          from fiscal_periods order by start_date`,
       );

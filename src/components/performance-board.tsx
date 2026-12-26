@@ -243,7 +243,7 @@ function YearColumns({
           <p className="perf-tip-title">{FULL[hover]} {year}</p>
           <p><span>Revenue</span><span>{hoverLive ? chartMoney(hoverRow.revenue) : "—"}</span></p>
           <p><span>Spend</span><span>{hoverLive ? chartMoney(hoverRow.spend) : "—"}</span></p>
-          <p><span>Before COGS</span><span>{hoverLive && hoverRow.net != null ? chartMoney(hoverRow.net) : "—"}</span></p>
+          <p><span>Net profit</span><span>{hoverLive && hoverRow.net != null ? chartMoney(hoverRow.net) : "—"}</span></p>
         </div>
       ) : null}
     </div>
@@ -286,15 +286,15 @@ export function PerformanceBoard({
             <ul className="perf-legend">
               <li><span className="perf-swatch perf-swatch-rev" />Revenue</li>
               <li><span className="perf-swatch perf-swatch-spend" />Spend</li>
-              <li><span className="perf-swatch perf-swatch-net" />Before COGS</li>
+              <li><span className="perf-swatch perf-swatch-net" />Net profit</li>
             </ul>
           </div>
           <YearColumns year={year} rows={rows} month={month} onMonth={onMonth} ready={ready} />
         </div>
         <aside className="perf-side">
           <Kpi label="Revenue" value={scoped ? chartMoney(scoped.revenue) : "…"} sub={scopeLine} />
-          <Kpi label="Spend" value={scoped ? chartMoney(scoped.spend) : "…"} sub="Period costs" />
-          <Kpi label="Before COGS" value={scoped ? (scoped.net == null ? "—" : chartMoney(scoped.net)) : "…"} sub="Revenue minus spend" />
+          <Kpi label="Spend" value={scoped ? chartMoney(scoped.spend) : "…"} sub="Charcoal sold plus expenses" />
+          <Kpi label="Net profit" value={scoped ? (scoped.net == null ? "—" : chartMoney(scoped.net)) : "…"} sub="Same figure as Reports" />
         </aside>
         <div className="perf-panel perf-table-wrap">
           <table className="perf-table">
@@ -303,7 +303,7 @@ export function PerformanceBoard({
                 <th>Month</th>
                 <th>Revenue</th>
                 <th>Spend</th>
-                <th>Before COGS</th>
+                <th>Net profit</th>
               </tr>
             </thead>
             <tbody>

@@ -1,5 +1,6 @@
 import { PlantError } from "./errors";
 import { ensureStaff, requireRole, type Q } from "./posting";
+import { ensureFiscalYear } from "./periods";
 import { can, type Permission } from "./rbac";
 import { seedDemoIfNeeded } from "./seed";
 import { withTx } from "./tx";
@@ -27,7 +28,10 @@ export async function actor(q: Q, userId: string, perm: Permission) {
 const bootstrapLock = { p: null as Promise<void> | null };
 export async function boot() {
   if (!bootstrapLock.p) {
-    bootstrapLock.p = withTx((q) => seedDemoIfNeeded(q).then(() => undefined)).catch((e) => {
+    bootstrapLock.p = withTx(async (q) => {
+      await seedDemoIfNeeded(q);
+      await ensureFiscalYear(q, new Date().getFullYear());
+    }).catch((e) => {
       bootstrapLock.p = null;
       throw e;
     });

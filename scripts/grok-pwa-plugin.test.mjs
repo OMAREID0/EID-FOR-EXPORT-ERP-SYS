@@ -21,6 +21,17 @@ import { renderInstallPage } from "./grok-pwa-plugin.mjs";
 
 const TEMPLATE_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
+test("does not load the outside script unless it is switched on", () => {
+  const prev = process.env.VITE_GROK_EXTENSIONS;
+  delete process.env.VITE_GROK_EXTENSIONS;
+  const html = "<html><head></head><body></body></html>";
+  assert.doesNotMatch(injectGrokPwaHead(html), /extensions\.js/);
+  process.env.VITE_GROK_EXTENSIONS = prev ?? "1";
+});
+
+// The tests below cover the script when it is switched on.
+process.env.VITE_GROK_EXTENSIONS = "1";
+
 test("injects before </head>", () => {
   const out = injectGrokPwaHead("<html><head><title>x</title></head><body></body></html>");
   assert.match(out, /rel="manifest"/);

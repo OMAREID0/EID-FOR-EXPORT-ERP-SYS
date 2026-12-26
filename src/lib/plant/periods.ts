@@ -22,11 +22,34 @@ export async function findPeriodForDate(q: Q, docDate: string): Promise<FiscalPe
   return rows[0] ?? null;
 }
 
-/** Reject postings into a period that exists and is closed.
- * A date with no period row is allowed: historical plant dates predate the period table. */
+/** Create the twelve months of a year when they are missing. New months start open. */
+export async function ensureFiscalYear(q: Q, year: number): Promise<void> {
+  if (!Number.isInteger(year) || year < 2000 || year > 2100) return;
+  const code = `FY${year}`;
+  await q(
+    `insert into fiscal_years (code, start_date, end_date)
+     select $1::text, make_date($2::int, 1, 1), make_date($2::int, 12, 31)
+     where not exists (select 1 from fiscal_years where code = $1::text)`,
+    [code, year],
+  );
+  await q(
+    `insert into fiscal_periods (fiscal_year_id, code, start_date, end_date)
+     select fy.id, to_char(m, 'YYYY-MM'), m::date, (m + interval '1 month - 1 day')::date
+       from fiscal_years fy,
+            generate_series(make_date($2::int, 1, 1)::timestamp, make_date($2::int, 12, 1)::timestamp, interval '1 month') m
+      where fy.code = $1::text
+        and not exists (select 1 from fiscal_periods p where p.start_date = m::date)`,
+    [code, year],
+  );
+}
+
+/** Reject postings into a closed month. A date in a year with no months yet creates them. */
 export async function assertPeriodOpen(q: Q, docDate: string): Promise<void> {
   const period = await findPeriodForDate(q, docDate);
-  if (!period) return;
+  if (!period) {
+    await ensureFiscalYear(q, Number(docDate.slice(0, 4)));
+    return;
+  }
   if (period.status === "HardClosed") {
     throw new PlantError(
       "PERIOD_HARD_CLOSED",
