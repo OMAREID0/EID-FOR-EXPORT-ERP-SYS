@@ -1,33 +1,11 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
-import { PGlite } from "@electric-sql/pglite";
+import { makeTestDb } from "./test-db.ts";
 import { PlantError } from "./errors.ts";
 import { postJournal, reverseJournal, reversePostedDocument, type JournalLine, type Q } from "./posting-core.ts";
 import { ACCOUNTS } from "./types.ts";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "../../..");
-
-async function makeDb() {
-  const pg = new PGlite();
-  await pg.waitReady;
-  for (const file of [
-    "migrations/0002_plant_schema.sql",
-    "migrations/0003_plant_lookups.sql",
-    "migrations/0014_fiscal_periods.sql",
-    "migrations/0015_journal_immutability.sql",
-    "migrations/0016_foundation.sql",
-  ]) {
-    await pg.exec(readFileSync(join(root, file), "utf8"));
-  }
-  const q: Q = async <T = Record<string, unknown>>(text: string, params: unknown[] = []) => {
-    const r = await pg.query(text, params);
-    return r.rows as T[];
-  };
-  return { q };
-}
+const makeDb = makeTestDb;
 
 const lines = (): JournalLine[] => [
   { account: ACCOUNTS.CashVault, debit: 1000n, credit: 0n },

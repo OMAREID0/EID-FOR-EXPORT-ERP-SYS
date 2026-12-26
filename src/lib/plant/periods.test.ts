@@ -71,9 +71,19 @@ describe("fiscal periods", () => {
     );
   });
 
-  it("allows a date that has no period row", async () => {
+  it("refuses a date before the first month, such as a mistyped year", async () => {
     const { q } = await setup();
-    await assertPeriodOpen(q, "2025-12-31");
+    await assert.rejects(
+      () => assertPeriodOpen(q, "2025-12-31"),
+      (err: unknown) => err instanceof PlantError && err.code === "BEFORE_FIRST_MONTH",
+    );
+  });
+
+  it("creates the months that follow the last ones", async () => {
+    const { q } = await setup();
+    await assertPeriodOpen(q, "2027-02-01");
+    const n = await q<{ n: number }>(`select count(*)::int as n from fiscal_periods where code like '2027-%'`);
+    assert.equal(n[0]!.n, 12);
   });
 
   it("reopen restores posting", async () => {

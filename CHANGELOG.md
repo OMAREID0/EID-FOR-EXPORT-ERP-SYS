@@ -14,6 +14,15 @@ Product handbook: [README.md](README.md). Posting math and worked examples: [DOC
 - **No outside script.** The pages no longer load `grok.com/grok-app-builder/extensions.js`. It was on by default.
 - Fixed: demo reset and demo zero called functions that were never imported.
 
+Found by the design review and fixed the same day:
+
+- **A reopened kiln can be closed again,** and an unshipped container can be shipped again (migration `0017`). Before, the second close or ship was refused and the cost stayed in work in progress.
+- **Real books start empty.** The March 2026 demo used to load into any empty data folder, including on the factory PC. It now loads only with `PLANT_DEMO=1`.
+- **Demo mode has its own scans folder.** "Zero all books" in demo mode deleted the real scanned export papers.
+- **Backup files name their own tables,** so they still restore after an update adds a table. A restore keeps list entries the file does not know, and frees kilns that have no open run.
+- **A date before the first month is refused.** A mistyped year used to open a new year that no monthly report shows.
+- **A refused second copy of the program leaves the lock file alone.**
+
 Known fault, not fixed yet: reversing a sale, delivery or payment in Settings corrects the ledger but not the stock, the cash screen or the document. T20 and T21 now show it.
 
 ---

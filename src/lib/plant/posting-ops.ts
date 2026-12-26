@@ -818,6 +818,7 @@ export async function shipContainer(
   if (j.length) {
     await postJournal(q, {
       sourceType: "Shipment",
+      repeatable: true,
       sourceId: args.shipmentId,
       docDate: args.shipDate,
       createdBy: args.createdBy,
@@ -886,6 +887,7 @@ export async function invoiceContainer(
   if (revenue > 0n) {
     await postJournal(q, {
       sourceType: "ShipmentInvoice",
+      repeatable: true,
       sourceId: args.shipmentId,
       docDate: args.invoiceDate,
       createdBy: args.createdBy,
@@ -1110,6 +1112,7 @@ export async function reverseContainer(
   if (lines.length) {
     await postJournal(q, {
       sourceType: "ShipmentReverse",
+      repeatable: true,
       sourceId: args.shipmentId,
       docDate: args.docDate,
       createdBy: args.userId,

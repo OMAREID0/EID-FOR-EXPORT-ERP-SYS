@@ -15,7 +15,7 @@ export const BACKUP_SCHEMA_VERSION = 3;
  * One list for backup and restore, parents before children.
  * Container scan bytes stay on disk. This list keeps the file row only.
  */
-export const MOVEMENT_TABLES = [
+const VERSION_2_TABLES = [
   "company_settings",
   "suppliers",
   "customers",
@@ -63,6 +63,9 @@ export const MOVEMENT_TABLES = [
   "audit_log",
 ] as const;
 
+/** Documents, stock and journals. Add a new table here; never change VERSION_2_TABLES. */
+export const MOVEMENT_TABLES = [...VERSION_2_TABLES] as const;
+
 /**
  * Lists the owner can add to, and the month locks. Version 2 backups left these out, so a
  * restore on a new PC lost added wood species and reopened closed months.
@@ -80,9 +83,22 @@ export const CATALOG_TABLES = [
 
 export const BOOK_TABLES = [...CATALOG_TABLES, ...MOVEMENT_TABLES] as const;
 
-/** The tables a given backup file actually holds. Older files keep restoring. */
+/**
+ * The tables a backup file was sealed with. Since version 3 the file names its own tables,
+ * so adding a table to the program later does not break files made before it.
+ */
 function tablesIn(dump: Record<string, unknown>): readonly string[] {
-  return Number(dump.schemaVersion ?? 2) >= 3 ? BOOK_TABLES : MOVEMENT_TABLES;
+  if (Number(dump.schemaVersion ?? 2) < 3) return VERSION_2_TABLES;
+  if (!Array.isArray(dump.tables)) {
+    throw new PlantError("BACKUP_CHECKSUM", "Backup does not list its tables. Restore refused.");
+  }
+  const known: readonly string[] = BOOK_TABLES;
+  const names = dump.tables.map(String);
+  const unknown = names.filter((name) => !known.includes(name));
+  if (unknown.length) {
+    throw new PlantError("BACKUP_VERSION", `This program does not know ${unknown.join(", ")}. Update it first.`);
+  }
+  return names;
 }
 
 export function backupChecksum(dump: Record<string, unknown>): string {
@@ -118,6 +134,7 @@ export async function backupBooks(q: Q): Promise<{ [key: string]: Json }> {
   const dump: { [key: string]: Json } = {
     at: new Date().toISOString(),
     schemaVersion: BACKUP_SCHEMA_VERSION,
+    tables: [...BOOK_TABLES],
   };
   for (const table of BOOK_TABLES) {
     dump[table] = (await q(`select * from ${table}`)) as Json;
@@ -135,7 +152,17 @@ export async function restoreBooks(q: Q, dump: Record<string, unknown>): Promise
     );
   }
   assertBackupChecksum(dump);
-  const tables = tablesIn(dump);
+  // Keep the parents-first order of the live list. Movements the file does not know are
+  // emptied, so nothing of the current books is left mixed in with the restored ones.
+  const held = tablesIn(dump);
+  const tables = BOOK_TABLES.filter((table) => held.includes(table));
+  const emptied = BOOK_TABLES.filter(
+    (table) => held.includes(table) || (MOVEMENT_TABLES as readonly string[]).includes(table),
+  );
+  const builtIn: [string, Record<string, unknown>[]][] = [];
+  for (const table of CODED_LISTS) {
+    if (held.includes(table)) builtIn.push([table, await q(`select * from ${table} order by id`)]);
+  }
   await q(`select set_config('app.maintenance', 'on', false)`);
   let replica = false;
   try {
@@ -145,7 +172,7 @@ export async function restoreBooks(q: Q, dump: Record<string, unknown>): Promise
     replica = false;
   }
   try {
-    for (const table of [...tables].reverse()) {
+    for (const table of [...emptied].reverse()) {
       await q(`delete from ${table}`);
     }
     for (const table of tables) {
@@ -154,6 +181,8 @@ export async function restoreBooks(q: Q, dump: Record<string, unknown>): Promise
     for (const table of tables) {
       await resetSerial(q, table);
     }
+    await addMissingEntries(q, builtIn);
+    await matchKilnsToRuns(q, held.includes("chambers"));
   } finally {
     if (replica) {
       try {
@@ -192,7 +221,37 @@ async function insertTable(q: Q, table: string, rows: unknown) {
   }
 }
 
+/** Lists with a code. The program needs its own entries, such as a grade a later update added. */
+const CODED_LISTS = ["wood_types", "charcoal_grades", "expense_categories"] as const;
+
+/** An older file does not know entries added since. Put back the ones that are missing. */
+async function addMissingEntries(q: Q, lists: [string, Record<string, unknown>[]][]) {
+  for (const [table, rows] of lists) {
+    const have = new Set((await q<{ code: string }>(`select code from ${table}`)).map((row) => row.code));
+    const missing = rows
+      .filter((row) => !have.has(String(row.code)))
+      .map(({ id: _id, ...rest }) => rest);
+    await insertTable(q, table, missing);
+  }
+}
+
+/** A kiln is busy only when the restored books hold an open run in it. */
+async function matchKilnsToRuns(q: Q, fileHasKilns: boolean) {
+  await q(
+    `update chambers c set status = coalesce(
+        (select b.status from production_batches b where b.chamber_id = c.id and b.status <> 'Closed' limit 1),
+        case when $1::boolean and c.status = 'Maintenance' then 'Maintenance' else 'Available' end)`,
+    [fileHasKilns],
+  );
+}
+
 async function resetSerial(q: Q, table: string) {
+  const hasId = await q(
+    `select 1 from information_schema.columns
+      where table_schema = current_schema() and table_name = $1 and column_name = 'id'`,
+    [table],
+  );
+  if (!hasId.length) return;
   const seqRows = await q<{ s: string | null }>(`select pg_get_serial_sequence('${table}', 'id') as s`);
   const seq = seqRows[0]?.s;
   if (!seq || !/^[a-z0-9_.]+$/.test(seq)) return;

@@ -12,13 +12,14 @@ import {
   setBatchStatus,
   startBatch,
 } from "./posting.ts";
-import { isPlantGoLive } from "./persist.ts";
+import { isPlantDemo, isPlantGoLive } from "./persist.ts";
 import { ACCOUNTS } from "./types.ts";
 
 const SEED_USER = "seed-system";
 
+/** The March demo loads only in demo mode. Real books start empty, whatever starts them. */
 export async function seedDemoIfNeeded(q: Q): Promise<boolean> {
-  if (isPlantGoLive()) {
+  if (!isPlantDemo() || isPlantGoLive()) {
     await q(`update company_settings set demo_seeded = true where id = 1 and demo_seeded = false`);
     return false;
   }

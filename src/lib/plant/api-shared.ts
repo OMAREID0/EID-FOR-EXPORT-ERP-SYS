@@ -1,6 +1,6 @@
 import { PlantError } from "./errors";
 import { ensureStaff, requireRole, type Q } from "./posting";
-import { ensureFiscalYear } from "./periods";
+import { ensureCurrentMonths } from "./periods";
 import { can, type Permission } from "./rbac";
 import { seedDemoIfNeeded } from "./seed";
 import { withTx } from "./tx";
@@ -30,7 +30,7 @@ export async function boot() {
   if (!bootstrapLock.p) {
     bootstrapLock.p = withTx(async (q) => {
       await seedDemoIfNeeded(q);
-      await ensureFiscalYear(q, new Date().getFullYear());
+      await ensureCurrentMonths(q);
     }).catch((e) => {
       bootstrapLock.p = null;
       throw e;

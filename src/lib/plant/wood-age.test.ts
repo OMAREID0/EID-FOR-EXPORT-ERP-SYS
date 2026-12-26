@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
-import { PGlite } from "@electric-sql/pglite";
+import { makeTestDb } from "./test-db.ts";
 import { PlantError } from "./errors.ts";
 import { consumeWoodFifo } from "./fifo.ts";
 import { formatTons, parseCents, parseTons } from "./decimal.ts";
@@ -155,36 +153,7 @@ describe("oldest cut allocator", () => {
   });
 });
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "../../..");
-
-async function makeDb() {
-  const pg = new PGlite();
-  await pg.waitReady;
-  for (const f of [
-    "0002_plant_schema.sql",
-    "0003_plant_lookups.sql",
-    "0004_erp_units_categories.sql",
-    "0005_staff_wood_bag_purchases.sql",
-    "0006_v3_persist_rbac.sql",
-    "0007_sale_payments_sift.sql",
-    "0008_auto_sift_export.sql",
-    "0009_pack_kg.sql",
-    "0010_dust_cut_files.sql",
-    "0011_wood_cut_age.sql",
-    "0012_lot_value.sql",
-    "0013_visibility.sql",
-    "0014_fiscal_periods.sql",
-    "0015_journal_immutability.sql",
-    "0016_foundation.sql",
-  ]) {
-    await pg.exec(readFileSync(join(root, "migrations", f), "utf8"));
-  }
-  const q: Q = async <T = Record<string, unknown>>(text: string, params: unknown[] = []) => {
-    const r = await pg.query(text, params);
-    return r.rows as T[];
-  };
-  return { pg, q };
-}
+const makeDb = makeTestDb;
 
 describe("wood delivery lots", () => {
   it("split GRN 8 now + 12 of 6 months", async () => {

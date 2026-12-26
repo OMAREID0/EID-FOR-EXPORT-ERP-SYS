@@ -43,11 +43,35 @@ export async function ensureFiscalYear(q: Q, year: number): Promise<void> {
   );
 }
 
-/** Reject postings into a closed month. A date in a year with no months yet creates them. */
+/** Months always follow on from the last year there is, with no gap. */
+async function openYearsThrough(q: Q, year: number): Promise<void> {
+  const last = await q<{ y: number | null }>(
+    `select extract(year from max(end_date))::int as y from fiscal_periods`,
+  );
+  for (let y = (last[0]?.y ?? year - 1) + 1; y <= year; y += 1) await ensureFiscalYear(q, y);
+}
+
+/** Make sure today's month exists, so it can be closed later. */
+export async function ensureCurrentMonths(q: Q, today = new Date()): Promise<void> {
+  await openYearsThrough(q, today.getFullYear());
+}
+
+/** Reject postings into a closed month, and into a year before the books began. */
 export async function assertPeriodOpen(q: Q, docDate: string): Promise<void> {
   const period = await findPeriodForDate(q, docDate);
   if (!period) {
-    await ensureFiscalYear(q, Number(docDate.slice(0, 4)));
+    const first = await q<{ d: string | null }>(
+      `select min(start_date)::text as d from fiscal_periods`,
+    );
+    if (first[0]?.d && docDate < first[0].d) {
+      throw new PlantError(
+        "BEFORE_FIRST_MONTH",
+        `${docDate} is before the first month of these books (${first[0].d.slice(0, 7)}). Check the year.`,
+      );
+    }
+    const year = Number(docDate.slice(0, 4));
+    await openYearsThrough(q, year);
+    await ensureFiscalYear(q, year);
     return;
   }
   if (period.status === "HardClosed") {

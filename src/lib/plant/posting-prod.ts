@@ -577,6 +577,7 @@ export async function closeBatch(
   await q(`update chambers set status = 'Available' where id = $1`, [b.chamber_id]);
   await postJournal(q, {
     sourceType: "BatchClose",
+    repeatable: true,
     sourceId: args.batchId,
     docDate: args.endDocDate,
     createdBy: args.closedBy,
@@ -630,6 +631,7 @@ export async function reopenBatch(
   await q(`delete from charcoal_lots where id = $1`, [lot.id]);
   await postJournal(q, {
     sourceType: "BatchReopen",
+    repeatable: true,
     sourceId: args.batchId,
     docDate: args.docDate,
     createdBy: args.userId,

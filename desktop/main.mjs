@@ -55,9 +55,13 @@ function takeFileLock() {
   return true;
 }
 
+/** Only the copy that took the lock may remove it. A refused second copy must leave it. */
 function releaseFileLock() {
+  if (lockFd == null) return;
+  const fd = lockFd;
+  lockFd = null;
   try {
-    if (lockFd != null) closeSync(lockFd);
+    closeSync(fd);
   } catch {
     /* ignore */
   }
@@ -110,6 +114,7 @@ async function startApi() {
     ...process.env,
     ELECTRON_RUN_AS_NODE: "1",
     PLANT_DESKTOP: "1",
+    PLANT_GO_LIVE: "1",
     PLANT_DATA_DIR: paths.plant,
     PLANT_ROOT: paths.root,
     PLANT_FILES_DIR: paths.files,

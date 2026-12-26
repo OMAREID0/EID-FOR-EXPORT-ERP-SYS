@@ -1,4 +1,5 @@
 import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isDesktopMode, plantPaths } from "../../../desktop/data-dir.mjs";
 
@@ -33,7 +34,10 @@ export function plantDataDir(): string | undefined {
   return plantPaths().plant;
 }
 
+/** Demo mode gets its own scans folder. "Zero all books" deletes that folder, so it must
+ * never be the real one, even when the desktop program passes the real path. */
 export function plantFilesDir(): string {
+  if (isPlantDemo()) return join(tmpdir(), `plant-demo-files-${process.pid}`);
   const custom = process.env.PLANT_FILES_DIR?.trim();
   if (custom) return custom;
   const plant = process.env.PLANT_DATA_DIR?.trim();

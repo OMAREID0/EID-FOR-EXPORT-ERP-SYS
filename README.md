@@ -11,7 +11,7 @@
 | Store | PGLite folder `{AppDir}\Data\plant` (not a single `.db` file) |
 | Schema | `migrations/0002` … `0016` |
 
-The app is a browser ledger with the same posting rules as the plant. First boot on an **empty** company record loads a pinned **March 2026** demo so every total can be checked to the piastre. After that, books **persist** across restarts.
+The app is a browser ledger with the same posting rules as the plant. Real books start **empty** and **persist** across restarts. A pinned **March 2026** demo loads only when `PLANT_DEMO=1`, so every total can be checked to the piastre.
 
 ---
 

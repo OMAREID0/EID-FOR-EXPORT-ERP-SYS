@@ -1,55 +1,14 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { describe, it } from "node:test";
-import { fileURLToPath } from "node:url";
-import { PGlite } from "@electric-sql/pglite";
+import { makeTestDb } from "./test-db.ts";
 import { runInvariantChecks } from "./invariants.ts";
 import { closeBatch, postSale, startBatch, type Q } from "./posting.ts";
 import { seedDemo } from "./seed.ts";
 import { PlantError } from "./errors.ts";
 import { DEMO, bagsTimesCostPerBag, dustBagsFor, formatCents, parseCents, splitYardAndDust } from "./decimal.ts";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "../../..");
-
-async function makeDb() {
-  const pg = new PGlite();
-  await pg.waitReady;
-  const schema = readFileSync(join(root, "migrations/0002_plant_schema.sql"), "utf8");
-  const lookups = readFileSync(join(root, "migrations/0003_plant_lookups.sql"), "utf8");
-  const erp = readFileSync(join(root, "migrations/0004_erp_units_categories.sql"), "utf8");
-  const staffWoodBags = readFileSync(join(root, "migrations/0005_staff_wood_bag_purchases.sql"), "utf8");
-  const v3 = readFileSync(join(root, "migrations/0006_v3_persist_rbac.sql"), "utf8");
-  const v7 = readFileSync(join(root, "migrations/0007_sale_payments_sift.sql"), "utf8");
-  const v8 = readFileSync(join(root, "migrations/0008_auto_sift_export.sql"), "utf8");
-  const v9 = readFileSync(join(root, "migrations/0009_pack_kg.sql"), "utf8");
-  const v10 = readFileSync(join(root, "migrations/0010_dust_cut_files.sql"), "utf8");
-  const v11 = readFileSync(join(root, "migrations/0011_wood_cut_age.sql"), "utf8");
-  const v12 = readFileSync(join(root, "migrations/0012_lot_value.sql"), "utf8");
-  const v13 = readFileSync(join(root, "migrations/0013_visibility.sql"), "utf8");
-  const v14 = readFileSync(join(root, "migrations/0014_fiscal_periods.sql"), "utf8");
-  const v15 = readFileSync(join(root, "migrations/0015_journal_immutability.sql"), "utf8");
-  await pg.exec(schema);
-  await pg.exec(lookups);
-  await pg.exec(erp);
-  await pg.exec(staffWoodBags);
-  await pg.exec(v3);
-  await pg.exec(v7);
-  await pg.exec(v8);
-  await pg.exec(v9);
-  await pg.exec(v10);
-  await pg.exec(v11);
-  await pg.exec(v12);
-  await pg.exec(v13);
-  await pg.exec(v14);
-  await pg.exec(v15);
-  await pg.exec(readFileSync(join(root, "migrations/0016_foundation.sql"), "utf8"));
-  const q: Q = async <T = Record<string, unknown>>(text: string, params: unknown[] = []) => {
-    const r = await pg.query(text, params);
-    return r.rows as T[];
-  };
-  return { pg, q };
-}
+const makeDb = makeTestDb;
 
 async function yardBags(q: Q) {
   const row = (

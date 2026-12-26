@@ -74,3 +74,22 @@ describe("desktop data dir", () => {
     assert.equal(isPortableLock("/app", () => false), false);
   });
 });
+
+describe("demo mode and the scans folder", () => {
+  it("never uses the real scans folder, even when it is passed in", async () => {
+    const { plantFilesDir } = await import("./persist.ts");
+    const prev = { demo: process.env.PLANT_DEMO, files: process.env.PLANT_FILES_DIR };
+    process.env.PLANT_FILES_DIR = join("C:", "real", "container-files");
+    try {
+      process.env.PLANT_DEMO = "1";
+      assert.notEqual(plantFilesDir(), process.env.PLANT_FILES_DIR);
+      delete process.env.PLANT_DEMO;
+      assert.equal(plantFilesDir(), process.env.PLANT_FILES_DIR);
+    } finally {
+      if (prev.demo === undefined) delete process.env.PLANT_DEMO;
+      else process.env.PLANT_DEMO = prev.demo;
+      if (prev.files === undefined) delete process.env.PLANT_FILES_DIR;
+      else process.env.PLANT_FILES_DIR = prev.files;
+    }
+  });
+});

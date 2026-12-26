@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { PGlite } from "@electric-sql/pglite";
+import { makeTestDb } from "./test-db.ts";
 import { formatCents, parseCents } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
 import type { Q } from "./posting.ts";
@@ -11,34 +11,7 @@ import { ACCOUNTS } from "./types.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../../..");
 
-async function makeDb() {
-  const pg = new PGlite();
-  await pg.waitReady;
-  for (const file of [
-    "migrations/0002_plant_schema.sql",
-    "migrations/0003_plant_lookups.sql",
-    "migrations/0004_erp_units_categories.sql",
-    "migrations/0005_staff_wood_bag_purchases.sql",
-    "migrations/0006_v3_persist_rbac.sql",
-    "migrations/0007_sale_payments_sift.sql",
-    "migrations/0008_auto_sift_export.sql",
-    "migrations/0009_pack_kg.sql",
-    "migrations/0010_dust_cut_files.sql",
-    "migrations/0011_wood_cut_age.sql",
-    "migrations/0012_lot_value.sql",
-    "migrations/0013_visibility.sql",
-    "migrations/0014_fiscal_periods.sql",
-    "migrations/0015_journal_immutability.sql",
-    "migrations/0016_foundation.sql",
-  ]) {
-    await pg.exec(readFileSync(join(root, file), "utf8"));
-  }
-  const q: Q = async <T = Record<string, unknown>>(text: string, params: unknown[] = []) => {
-    const r = await pg.query(text, params);
-    return r.rows as T[];
-  };
-  return { pg, q };
-}
+const makeDb = makeTestDb;
 
 async function books() {
   const { q } = await makeDb();
@@ -1221,8 +1194,10 @@ describe("screen promise", () => {
       () => postWoodDelivery(q, { ...wood, docDate: plusDays(localTodayISO(), 1) }),
       (e: unknown) => e instanceof PlantError && e.code === "FUTURE_DATE",
     );
-    const past = await postWoodDelivery(q, { ...wood, docDate: "2020-01-15" });
-    assert.ok(past.id);
+    await assert.rejects(
+      () => postWoodDelivery(q, { ...wood, docDate: "2020-01-15" }),
+      (e: unknown) => e instanceof PlantError && e.code === "BEFORE_FIRST_MONTH",
+    );
     const openMonth = await postWoodDelivery(q, { ...wood, docDate: "2026-03-15" });
     assert.ok(openMonth.id);
   });

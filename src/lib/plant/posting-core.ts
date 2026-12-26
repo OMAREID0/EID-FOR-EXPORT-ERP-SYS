@@ -167,6 +167,9 @@ export async function postJournal(
     memo: string;
     lines: JournalLine[];
     reversalOfId?: number | null;
+    /** Only for steps that can happen again to the same document, such as closing a reopened
+     * kiln run. The caller must have checked the document's status in the same transaction. */
+    repeatable?: boolean;
   },
 ) {
   assertDocumentDate(args.docDate);
@@ -175,8 +178,11 @@ export async function postJournal(
   const entry = await one<{ id: number }>(
     q,
     `insert into journal_entries
-       (source_type, source_id, doc_date, memo, created_by, reversal_of_id)
-     values ($1,$2,$3,$4,$5,$6) returning id`,
+       (source_type, source_id, doc_date, memo, created_by, reversal_of_id, revision)
+     values ($1,$2,$3,$4,$5,$6,
+       case when $7::boolean
+         then (select coalesce(max(revision), 0) + 1 from journal_entries where source_type = $1 and source_id = $2)
+         else 1 end) returning id`,
     [
       args.sourceType,
       args.sourceId,
@@ -184,6 +190,7 @@ export async function postJournal(
       args.memo,
       args.createdBy,
       args.reversalOfId ?? null,
+      args.repeatable ?? false,
     ],
   );
   for (const line of args.lines) {

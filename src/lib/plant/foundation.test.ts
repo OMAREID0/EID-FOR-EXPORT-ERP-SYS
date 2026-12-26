@@ -5,7 +5,8 @@ import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
-import { backupBooks, MOVEMENT_TABLES, restoreBooks } from "./backup-tables.ts";
+import { makeTestDb } from "./test-db.ts";
+import { backupBooks, backupChecksum, MOVEMENT_TABLES, restoreBooks } from "./backup-tables.ts";
 import { companyPnl, monthlyMarkup, type CompanyPnl } from "./company-pnl.ts";
 import { PlantError } from "./errors.ts";
 import { runStructuralChecks } from "./invariants.ts";
@@ -17,13 +18,7 @@ import { ACCOUNTS as A } from "./types.ts";
 const dir = join(dirname(fileURLToPath(import.meta.url)), "../../../migrations");
 
 async function makeDb() {
-  const pg = new PGlite();
-  await pg.waitReady;
-  const files = readdirSync(dir).filter((f) => f.endsWith(".sql") && f >= "0002").sort();
-  for (const file of files) await pg.exec(readFileSync(join(dir, file), "utf8"));
-  const q: Q = async <T>(text: string, params: unknown[] = []) =>
-    (await pg.query(text, params)).rows as T[];
-  return q;
+  return (await makeTestDb()).q;
 }
 
 let source = 0;
@@ -215,6 +210,53 @@ describe("backup to another PC", () => {
     await restoreBooks(q, old);
     assert.equal((await q<{ n: number }>(`select count(*)::int as n from wood_lots`))[0]!.n, 1);
     assert.ok((await q<{ n: number }>(`select count(*)::int as n from wood_types`))[0]!.n >= 4);
+  });
+
+  it("still restores a file made before the program gained another table", async () => {
+    // Same as a later version adding a table: this file was sealed without one of them.
+    const dump = await used();
+    const older = { ...dump, tables: (dump.tables as string[]).filter((t) => t !== "export_pack_sizes") };
+    delete (older as Record<string, unknown>).export_pack_sizes;
+    const body: Record<string, unknown> = {};
+    for (const table of older.tables) body[table] = (older as Record<string, unknown>)[table];
+    (older as Record<string, unknown>).checksum = createHash("sha256").update(JSON.stringify(body)).digest("hex");
+    const q = await makeDb();
+    const sizes = (await q<{ n: number }>(`select count(*)::int as n from export_pack_sizes`))[0]!.n;
+    await restoreBooks(q, older);
+    assert.equal((await q<{ n: number }>(`select count(*)::int as n from wood_lots`))[0]!.n, 1);
+    assert.equal((await q<{ n: number }>(`select count(*)::int as n from export_pack_sizes`))[0]!.n, sizes);
+  });
+
+  it("keeps list entries that an older file does not know", async () => {
+    const dump = await used();
+    const q = await makeDb();
+    await q(`insert into charcoal_grades (code, name_en, name_ar) values ('added_later', 'Later', 'لاحق')`);
+    await restoreBooks(q, dump);
+    const n = await q<{ n: number }>(`select count(*)::int as n from charcoal_grades where code = 'added_later'`);
+    assert.equal(n[0]!.n, 1);
+    const twice = await q(`select code from charcoal_grades group by code having count(*) > 1`);
+    assert.deepEqual(twice, []);
+  });
+
+  it("frees a kiln that has no open run in the restored books", async () => {
+    const dump = await used();
+    const q = await makeDb();
+    await q(`update chambers set status = 'Loading' where id = 3`);
+    const old: Record<string, unknown> = { schemaVersion: 2 };
+    for (const table of MOVEMENT_TABLES) old[table] = dump[table];
+    old.checksum = backupChecksum(old);
+    await restoreBooks(q, old);
+    assert.equal((await q<{ status: string }>(`select status from chambers where id = 3`))[0]!.status, "Available");
+  });
+
+  it("refuses a file whose table list was changed", async () => {
+    const dump = await used();
+    dump.tables = (dump.tables as string[]).filter((t) => t !== "suppliers");
+    const q = await makeDb();
+    await assert.rejects(
+      () => restoreBooks(q, dump),
+      (e: unknown) => e instanceof PlantError && e.code === "BACKUP_CHECKSUM",
+    );
   });
 
   it("refuses a backup from a newer version", async () => {
