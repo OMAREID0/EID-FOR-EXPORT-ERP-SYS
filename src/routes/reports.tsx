@@ -1,4 +1,5 @@
-import { SupplierField, errorText } from "@/components/form-kit";
+import { errorText, isolate } from "@/components/language";
+import { SupplierField } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import { AppShell } from "@/components/shell";
 import { Button, Card, DateInput, Field, Money, PageHead, PageStack, Select, downloadFile, todayISO } from "@/components/ui";
@@ -75,8 +76,8 @@ function Inner() {
     if (typeof cell === "object") return name(cell);
     const value = String(cell);
     if (!isNumber(column) || value === "") return value;
-    if (column.kind === "money") return groupThousands(value);
-    return `${groupThousands(trimTrailingZeros(value))}${column.kind === "percent" ? "%" : ""}`;
+    if (column.kind === "money") return isolate(groupThousands(value));
+    return isolate(`${groupThousands(trimTrailingZeros(value))}${column.kind === "percent" ? "%" : ""}`);
   };
 
   const who =
@@ -84,7 +85,7 @@ function Inner() {
     : info.pick === "customer" ? boot?.customers.find((c) => c.id === partyId)?.name
     : info.pick === "wallet" ? walletName(tr, wallet)
     : undefined;
-  const when = !report ? "" : info.now ? `${tr("asOfToday")} ${todayISO()}` : info.onDay ? report.to : `${report.from} – ${report.to}`;
+  const when = !report ? "" : info.now ? `${tr("asOfToday")} ${isolate(todayISO())}` : info.onDay ? isolate(report.to) : isolate(`${report.from} – ${report.to}`);
   const title = [tr(info.name), who].filter(Boolean).join(" · ");
 
   function excel(r: Report) {
@@ -100,14 +101,20 @@ function Inner() {
     const bold = [0, 2, ...r.strong.map((n) => n + 3), ...(r.total ? [rows.length - 1] : [])];
     downloadFile(
       `${title} ${when}.xlsx`.replace(/[\\/:*?"<>|]/g, " "),
-      xlsxFile({ name: tr(info.name), rows, bold, rtl: lang === "ar" }),
+      xlsxFile({
+        name: tr(info.name),
+        rows,
+        bold,
+        plain: r.columns.flatMap((c, i) => (c.kind === "text" || c.kind === "count" ? [i] : [])),
+        rtl: lang === "ar",
+      }),
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     );
   }
 
   const line = (row: Cell[], columns: Column[]) =>
     row.map((cell, i) => (
-      <td key={i} className={isNumber(columns[i]!) ? "text-end whitespace-nowrap tabular" : columns[i]!.kind === "date" ? "whitespace-nowrap" : ""}>
+      <td key={i} className={isNumber(columns[i]!) ? "text-right whitespace-nowrap tabular" : columns[i]!.kind === "date" ? "whitespace-nowrap" : ""}>
         {shown(cell, columns[i]!)}
       </td>
     ));
@@ -178,12 +185,13 @@ function Inner() {
       <Card className="print-sheet overflow-x-auto">
         <h2 className="font-medium">{title}</h2>
         <p className="mt-1 text-sm text-ink-soft">{report ? `${when} · ${tr("amountsInEgp")}` : "…"}</p>
+        {report?.open ? <p className="mt-1 text-sm text-ink-faint">{tr("openMonthsNote")}</p> : null}
         {report && !report.rows.length ? <p className="mt-4 text-sm text-ink-soft">{tr("nothingToShow")}</p> : null}
         {report?.rows.length ? (
           <table className="report-table mt-4 w-full text-sm">
             <thead className="text-ink-faint">
               <tr>
-                {report.columns.map((c, i) => <th key={i} className={isNumber(c) ? "text-end" : "text-start"}>{tr(c.head)}</th>)}
+                {report.columns.map((c, i) => <th key={i} className={isNumber(c) ? "text-right" : "text-start"}>{tr(c.head)}</th>)}
               </tr>
             </thead>
             <tbody>

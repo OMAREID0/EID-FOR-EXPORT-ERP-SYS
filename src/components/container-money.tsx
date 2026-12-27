@@ -24,7 +24,7 @@ type Invoice = NonNullable<Doc["invoice"]>;
 type Rebate = { id: number; doc_date: string; amount: string; wallet: Wallet; notes: string; replaces_id: number | null };
 type Reload = () => Promise<void>;
 
-const COST_NAME: Record<ContainerCostKind | "Packing", DictKey> = {
+export const COST_NAME: Record<ContainerCostKind | "Packing", DictKey> = {
   LocalShipping: "localShipping",
   Broker: "broker",
   THC: "thc",
@@ -294,7 +294,7 @@ function InvoiceForm({ doc, correct, onBack, onDone }: { doc: Doc; correct: Invo
     >
       <CorrectNote show={correct != null} />
       <Field label={tr("docDate")}>
-        <DateInput name="docDate" defaultValue={correct?.doc_date ?? ship.ship_date ?? todayISO()} />
+        <DateInput name="docDate" defaultValue={correct?.doc_date ?? doc.offer.invoice ?? todayISO()} />
       </Field>
       <Field label={tr("currency")}>
         <Select value={currency} disabled={doc.payments.length > 0} onChange={(e) => setCurrency(e.target.value as Currency)}>

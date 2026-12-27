@@ -118,7 +118,7 @@ async function readCosts(q: Q, where: string, id: number): Promise<ContainerCost
   const rows = await q<{
     id: number; doc_date: string; amount: string; expensed: string; account: string; method: string;
   }>(
-    `select id, doc_date::text as doc_date, amount::text as amount, expensed_piastres::text as expensed,
+    `select id, plant_day_of('ContainerCost', id, doc_date)::text as doc_date, amount::text as amount, expensed_piastres::text as expensed,
             asset_account as account, payment_method as method
        from export_container_costs where ${where} order by id for update`,
     [id],
@@ -183,7 +183,10 @@ export async function changeCost(q: Q, costId: number, change: Cents, doc: { doc
     [costId],
   );
   const kept = charged ? { date: day(charged.date)!, correctsOn: day(charged.corrects_on) } : null;
-  await expenseCost(q, cost, countedSince(box) ?? kept, { ...doc, amount: cost.amount + change });
+  const since = countedSince(box) ?? kept;
+  // A cost that came after the invoice counted on its own day, and so does its change.
+  const on = since && cost.docDate > since.date ? { date: cost.docDate, correctsOn: null } : since;
+  await expenseCost(q, cost, on, { ...doc, amount: cost.amount + change });
   return cost.account;
 }
 
@@ -254,7 +257,8 @@ type Payment = { id: number; docDate: string; amountFc: Cents; cash: Cents; clea
 
 export async function livePayments(q: Q, containerId: number): Promise<Payment[]> {
   const rows = await q<{ id: number; doc_date: string; fc: string; cash: string; cleared: string }>(
-    `select id, doc_date::text as doc_date, amount_fc::text as fc, cash_egp::text as cash, amount::text as cleared
+    `select id, plant_day_of('ExportPayment', id, doc_date)::text as doc_date, amount_fc::text as fc, cash_egp::text as cash,
+            amount::text as cleared
        from export_payments where shipment_id = $1 and reversed_on is null order by doc_date, id for update`,
     [containerId],
   );

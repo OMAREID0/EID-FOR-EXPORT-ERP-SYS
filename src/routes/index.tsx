@@ -1,12 +1,15 @@
+import { errorText, isolate } from "@/components/language";
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { RunningKilns } from "@/components/chamber-board";
 import { Card, CardGrid, Money, PageStack, Select, Stat, WeightPair } from "@/components/ui";
 import { PerformanceBoard } from "@/components/performance-board";
-import { getDashboard, getVisibility } from "@/lib/plant/api";
-import { MONTH_NAMES } from "@/lib/plant/i18n";
+import { BackupLine } from "@/components/backup-panel";
+import { MonthHeadline, monthName } from "@/components/month-result";
+import { getBackupState, getDashboard, getVisibility } from "@/lib/plant/api";
+import { chamberLabel, MONTH_NAMES } from "@/lib/plant/i18n";
 import { weightLabel } from "@/lib/plant/units";
-import { createFileRoute, Navigate } from "@tanstack/react-router";
+import { createFileRoute, Link, Navigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -47,13 +50,15 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
   useEffect(() => {
     void getDashboard({ data: { year, month, seriesYear: year } })
       .then(setData)
-      .catch((e) => toast.error(String(e.message ?? e)));
+      .catch((e) => toast.error(errorText(e)));
   }, [year, month]);
+  const [backup, setBackup] = useState<Awaited<ReturnType<typeof getBackupState>> | null>(null);
   useEffect(() => {
     void getVisibility().then(setWatch).catch(() => setWatch(null));
+    void getBackupState().then(setBackup).catch(() => setBackup(null));
   }, []);
 
-  const slogan = company?.slogan_en;
+  const slogan = lang === "ar" ? company?.slogan_ar : company?.slogan_en;
 
   return (
     <PageStack>
@@ -71,13 +76,40 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
             value={month == null ? "" : String(month)}
             onChange={(e) => setMonth(e.target.value === "" ? null : Number(e.target.value))}
           >
-            <option value="">All time</option>
+            <option value="">{tr("allTime")}</option>
             {MONTH_NAMES[lang].map((name, i) => (
               <option key={name} value={i + 1}>{name}</option>
             ))}
           </Select>
         </div>
       </header>
+
+      {data?.now || data?.waiting.length || backup ? (
+        <Card>
+          {data?.now ? (
+            <>
+              <h2 className="font-medium">{monthName(lang, data.now.code)} · {tr("soFar")}</h2>
+              <div className="mt-3"><MonthHeadline figures={data.now.figures} /></div>
+              <p className="mt-3 text-sm text-ink-faint">{tr("notFinal")}</p>
+            </>
+          ) : null}
+          <div className="mt-4 space-y-1 text-sm">
+            {data?.waiting.length ? (
+              <p className="text-warn">
+                {tr("monthWaits").replace("{month}", monthName(lang, data.waiting[0]!))}{" "}
+                {data.waiting.length > 1 ? `${tr("moreAfterIt").replace("{n}", String(data.waiting.length - 1))} ` : ""}
+                <Link to="/close" className="text-accent underline">{tr("monthClose")}</Link>
+              </p>
+            ) : null}
+            {data?.lastClosed ? (
+              <p className="text-ink-soft">
+                {tr("lastClosed")}: {monthName(lang, data.lastClosed.code)} · {tr("markupLine")} {isolate(`${data.lastClosed.markup.afterTax ?? "—"}%`)}
+              </p>
+            ) : null}
+            {backup ? <BackupLine state={backup} /> : null}
+          </div>
+        </Card>
+      ) : null}
 
       <CardGrid className="sm:grid-cols-3">
         <Card>
@@ -110,7 +142,7 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
         <Card>
           <h2 className="font-medium">{tr("alerts")}</h2>
           {allow("seeMoney") && watch.uninvested ? (
-            <p className="mt-2 text-sm">{tr("uninvested")}: {watch.uninvested} EGP{watch.idleCash ? " · idle" : ""}</p>
+            <p className="mt-2 text-sm">{tr("uninvested")}: <Money value={watch.uninvested} /></p>
           ) : null}
           {watch.lowWood.length === 0 && watch.lowYield.length === 0 ? (
             <p className="mt-2 text-sm text-ink-soft">{tr("noAlerts")}</p>
@@ -119,11 +151,11 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
             <p key={row.code} className="mt-1 text-sm">{tr("lowWood")}: {lang === "ar" ? row.name_ar : row.name_en} {weightLabel(row.tons, "ton", tr("kg"), tr("ton"))}</p>
           ))}
           {watch.lowYield.map((row) => (
-            <p key={row.id} className="mt-1 text-sm">{tr("lowYield")}: kiln {row.chamber_id} · {row.yield_percent}%</p>
+            <p key={row.id} className="mt-1 text-sm">{tr("lowYield")}: {chamberLabel(lang, row.chamber_id)} · {Number(row.yield_percent)}%</p>
           ))}
           {watch.wood.filter((row) => Number(row.tons) > 0).map((row) => (
             <p key={`${row.code}-${row.stage}`} className="mt-1 text-xs text-ink-soft">
-              {lang === "ar" ? row.name_ar : row.name_en} · {row.stage} · {weightLabel(row.tons, "ton", tr("kg"), tr("ton"))}
+              {lang === "ar" ? row.name_ar : row.name_en} · {weightLabel(row.tons, "ton", tr("kg"), tr("ton"))}
             </p>
           ))}
         </Card>

@@ -277,7 +277,13 @@ export async function correctPackingPurchase(
   const source = { docDate: entry.docDate, sourceType: "PackingPurchase", sourceId: id };
   await moveItem(q, source, { itemId: item.id, kind: "Reversal", quantity: -p.quantity, value: -p.total });
   await revalueItem(q, item.id, back);
-  return made;
+  // A count since then found the difference already. With the right number typed it would be there twice.
+  const [counted] = await q(
+    `select 1 from packing_moves c join packing_purchases p on p.id = $2
+      where c.item_id = $1 and c.kind = 'Count' and c.doc_date >= p.doc_date limit 1`,
+    [item.id, id],
+  );
+  return { ...made, countAgain: next.quantity !== p.quantity && counted !== undefined };
 }
 
 async function loadPurchase(q: Q, id: number) {

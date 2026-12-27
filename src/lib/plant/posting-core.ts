@@ -311,10 +311,12 @@ export async function reverseJournal(
  * Settings of the database session that last for one piece of work:
  * app.corrects_on    marks its entries as corrections of that date (see migration 0020)
  * app.defer_wallets  checks the cash boxes once at the end instead of at every payment
+ * app.source_note    the notebook and page that every new document keeps (see migration 0022)
+ * app.fees_before    what the bank took for the payments that are being typed again
  */
 export async function withSetting<T>(
   q: Q,
-  name: "app.corrects_on" | "app.defer_wallets",
+  name: "app.corrects_on" | "app.defer_wallets" | "app.source_note" | "app.fees_before",
   value: string,
   work: () => Promise<T>,
 ): Promise<T> {
@@ -471,7 +473,10 @@ export async function postTreasury(
   const byTransfer = args.direction === "Outflow" && (args.wallet === "Bank" || args.wallet === "Bank2");
   if (byTransfer && !args.noFee && PAYMENT_SOURCES.includes(args.sourceType)) {
     const percent = await rateOn(q, "BankFee", "", args.docDate);
-    const fee = percent ? percentOf(args.amount, percent) : 0n;
+    const before = (JSON.parse((await readSetting(q, "app.fees_before")) || "[]") as FeeBefore[]).find(
+      (p) => p.wallet === args.wallet && money(p.amount) === args.amount,
+    );
+    const fee = before ? money(before.fee) : percent ? percentOf(args.amount, percent) : 0n;
     if (fee > 0n) {
       const deferred = (await readSetting(q, "app.defer_wallets")) === "on";
       if (!deferred && fee > (await walletBalance(q, args.wallet))) {
@@ -483,6 +488,24 @@ export async function postTreasury(
       await postBankFee(q, { ...args, amount: fee });
     }
   }
+}
+
+type FeeBefore = { wallet: Wallet; amount: string; fee: string };
+
+/** Payments of a document from a bank, with what the bank took for each. The same payment typed again keeps it. */
+export async function feesOf(q: Q, docs: { sourceType: string; id: number }[]): Promise<string> {
+  const rows: FeeBefore[] = [];
+  for (const doc of docs) {
+    rows.push(...(await q<FeeBefore>(
+      `select t.wallet, t.amount::text as amount,
+              (select coalesce(sum(f.amount), 0) from bank_fees f
+                where f.source_type = t.source_type and f.source_id = t.source_id and f.reversed_on is null)::text as fee
+         from treasury_ledger t
+        where t.source_type = $1 and t.source_id = $2 and t.direction = 'Outflow' and t.wallet in ('Bank', 'Bank2')`,
+      [doc.sourceType, doc.id],
+    )));
+  }
+  return JSON.stringify(rows);
 }
 
 /** Money paid to somebody. From a bank it goes by transfer, and the bank takes a percent. */

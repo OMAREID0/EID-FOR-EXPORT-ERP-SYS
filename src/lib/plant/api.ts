@@ -7,3 +7,6 @@ export * from "./api-stock";
 export * from "./api-export";
 export * from "./api-cash";
 export * from "./api-report-list";
+export * from "./api-daily";
+export * from "./api-close";
+export * from "./api-backup";

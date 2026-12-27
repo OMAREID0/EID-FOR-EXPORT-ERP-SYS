@@ -1,11 +1,12 @@
+import { displayMoney, errorText, isolate } from "@/components/language";
 import { CorrectNote, PaidFields, RowActions, usePaid, useSave } from "@/components/form-kit";
+import { ListHead } from "@/components/month-choice";
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { Badge, Button, Card, CardGrid, DateInput, EmptyState, Field, Input, Modal, Money, PageHead, PageStack, Price, Select, UnitPrice, WeightPair, nonce, todayISO } from "@/components/ui";
 import { walletName, walletOptions } from "@/components/wallet-options";
 import {
   bagsFromKg,
-  displayMoney,
   divAway,
   formatCents,
   formatPrice,
@@ -20,7 +21,7 @@ import { getBagStock, getSaleInvoice, listDust, saveBagType, saveSale, saveSaleP
 import type { Wallet } from "@/lib/plant/types";
 import { locName } from "@/lib/plant/i18n";
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/dust")({ component: Page });
@@ -44,13 +45,11 @@ function DustInner() {
   const [sheet, setSheet] = useState<Awaited<ReturnType<typeof getSaleInvoice>> | null>(null);
   const [invoice, setInvoice] = useState<Awaited<ReturnType<typeof getSaleInvoice>> | null>(null);
   const rate = String((boot?.company as { sift_percent?: string } | null)?.sift_percent ?? "15.00");
-
-  async function load() {
-    setData(await listDust());
-  }
+  const [month, setMonth] = useState("");
+  const load = useCallback(async () => setData(await listDust({ data: { month: month || undefined } })), [month]);
   useEffect(() => {
-    void load().catch((e) => toast.error(String(e.message ?? e)));
-  }, []);
+    void load().catch((e) => toast.error(errorText(e)));
+  }, [load]);
 
   const bag = data?.bag;
   const bags = data?.bags ?? 0;
@@ -86,7 +85,7 @@ function DustInner() {
           <table className="mt-4 w-full text-sm">
             <thead className="text-start text-ink-faint">
               <tr>
-                <th>Lot</th>
+                <th>{tr("lot")}</th>
                 <th>{tr("weight")}</th>
                 <th>{tr("bags")}</th>
                 <th>{tr("costPerBag")}</th>
@@ -106,12 +105,12 @@ function DustInner() {
         </Card>
       ) : null}
 
-      {!(data?.sales ?? []).length ? (
+      {!(data?.sales ?? []).length && !month ? (
         <EmptyState text={tr("emptyDust")} />
       ) : (
         <Card className="overflow-x-auto">
-          <h2 className="font-medium">{tr("sales")}</h2>
-          <table className="mt-4 w-full text-sm">
+          <ListHead title={tr("sales")} month={month} onMonth={setMonth} />
+          <table className="w-full text-sm">
             <thead className="text-start text-ink-faint">
               <tr>
                 <th>{tr("docDate")}</th>
@@ -239,7 +238,7 @@ function DustPriceForm({
           await reload();
           onDone();
         } catch (err) {
-          toast.error(err instanceof Error ? err.message : "Error");
+          toast.error(errorText(err));
         }
       }}
     >
@@ -383,7 +382,7 @@ function DustSheet({
         <div className="split-row">
           <div>
             <p className="text-sm text-ink-soft">{sale.customer}</p>
-            <p className="text-sm text-ink-faint">{String(sale.doc_date).slice(0, 10)} · {sale.quantity_bags} {tr("bags")}</p>
+            <p className="text-sm text-ink-faint">{isolate(String(sale.doc_date).slice(0, 10))} · {sale.quantity_bags} {tr("bags")}</p>
             <p className="mt-1 text-sm">{tr("invoiceTotal")}: <Money value={formatCents(total)} /></p>
           </div>
           <div className="text-end">
@@ -437,7 +436,7 @@ function DustSheet({
                 toast.success(tr("success"));
                 onPaid();
               } catch (err) {
-                toast.error(err instanceof Error ? err.message : "Error");
+                toast.error(errorText(err));
               } finally {
                 setBusy(false);
               }

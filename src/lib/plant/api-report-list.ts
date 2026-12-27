@@ -7,10 +7,24 @@ import { monthlyMarkup } from "./company-pnl";
 import { formatCents } from "./decimal";
 import { PlantError } from "./errors";
 import { can } from "./rbac";
-import { REPORT_IDS } from "./report-list";
+import { REPORT_IDS, type ReportId } from "./report-list";
 import { REPORT_RUN, wholeRange } from "./report-queries";
-import { getQ } from "./tx";
+import { bookOpenMonths, openMonths } from "./month-close";
+import type { Q } from "./posting-core";
+import { getQ, withTxIf } from "./tx";
 import { WALLETS } from "./types";
+
+/** Profit of months that are not closed yet is shown with their depreciation and tax estimate. */
+const WITH_MONTH_END: readonly ReportId[] = ["profit", "spending", "balanceSheet"];
+const withMonthEnd = <T>(work: (q: Q) => Promise<T>) =>
+  withTxIf(
+    async (q) => {
+      await bookOpenMonths(q);
+      return work(q);
+    },
+    () => false,
+  );
+const anyOpen = async (q: Q, from: string, to: string) => (await openMonths(q, to)).some((m) => m.to >= from);
 
 const dayZ = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable();
 
@@ -35,7 +49,9 @@ export const getReport = createServerFn({ method: "GET" })
       const whole = await wholeRange(q);
       const range = { from: data.from ?? whole.from, to: data.to ?? whole.to };
       if (range.from > range.to) throw new PlantError("VALIDATION", "The first date is after the last one.");
-      return { ...range, ...(await REPORT_RUN[data.id](q, { ...range, partyId: data.partyId, wallet: data.wallet })) };
+      const run = (books: Q) => REPORT_RUN[data.id](books, { ...range, partyId: data.partyId, wallet: data.wallet });
+      const open = WITH_MONTH_END.includes(data.id) && (await anyOpen(q, range.from, range.to));
+      return { ...range, open, ...(open ? await withMonthEnd(run) : await run(q)) };
     } catch (e) {
       fail(e);
     }
@@ -49,7 +65,7 @@ export const getCenterProfit = createServerFn({ method: "GET" })
     try {
       const q = await getQ();
       await actor(q, context.userId, "seeProfit");
-      const c = await centerPnl(q, data);
+      const c = await withMonthEnd((books) => centerPnl(books, data));
       return {
         factory: {
           handOver: formatCents(c.factory.handOver),

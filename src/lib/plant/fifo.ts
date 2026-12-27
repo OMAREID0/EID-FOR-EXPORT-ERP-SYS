@@ -47,11 +47,14 @@ export function sortWoodLotsOldestCut<T extends WoodLotSnap>(lots: T[]): T[] {
   });
 }
 
-export function consumeWoodFifo(lots: WoodLotSnap[], need: Tons4) {
+/** The oldest cut burns first. Wood that came after `day` is taken last: it was not there yet. */
+export function consumeWoodFifo(lots: WoodLotSnap[], need: Tons4, day?: string) {
   if (need <= 0n) {
     throw new PlantError("INVALID_QTY", "Wood consumed tons must be greater than zero.");
   }
-  const remaining = sortWoodLotsOldestCut(lots);
+  const byAge = sortWoodLotsOldestCut(lots);
+  const wasThere = (lot: WoodLotSnap) => !day || lot.docDate <= day;
+  const remaining = [...byAge.filter(wasThere), ...byAge.filter((lot) => !wasThere(lot))];
   const oldestCut = remaining.find((l) => l.tonsRemaining > 0)?.cutDate
     ?? remaining.find((l) => l.tonsRemaining > 0)?.docDate
     ?? null;

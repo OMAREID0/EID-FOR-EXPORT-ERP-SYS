@@ -1,7 +1,8 @@
 import { RebateForm, RebateTable } from "@/components/container-money";
 import { NeedText, PackGrid, type PackDraft, packLines, useNeed } from "@/components/container-packs";
 import { ContainerBadge, ContainerSheet, incotermOptions } from "@/components/container-sheet";
-import { errorText, useSave } from "@/components/form-kit";
+import { errorText } from "@/components/language";
+import { useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import { AppShell } from "@/components/shell";
 import { Button, Card, DateInput, EmptyState, Field, Input, Modal, Money, PageHead, PageStack, Select, WeightPair, nonce, todayISO } from "@/components/ui";
@@ -10,6 +11,7 @@ import { CURRENCIES, type Currency } from "@/lib/plant/types";
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
+import { savedNumber } from "@/lib/plant/units";
 
 export const Route = createFileRoute("/export")({ component: Page });
 
@@ -188,8 +190,8 @@ function NewContainerForm({ onDone }: { onDone: (id: number) => Promise<void> })
         e.preventDefault();
         const fd = new FormData(e.currentTarget);
         const text = (name: string) => String(fd.get(name) ?? "");
-        const packed = packLines(lines);
         void save(async () => {
+          const packed = packLines(lines, savedNumber);
           if (!packed.length) throw new Error(tr("required"));
           if (!customerId) throw new Error(tr("addCustomerFirst"));
           const r = await saveContainer({

@@ -29,6 +29,7 @@ import {
   type Q,
   assertNoWalletBelowZero,
   audit,
+  feesOf,
   findNonceId,
   money,
   one,
@@ -44,7 +45,7 @@ import {
   takeBackExportPayment,
 } from "./posting-export.ts";
 import { type PackingPurchaseArgs, correctPackingPurchase, reversePackingPurchase } from "./posting-packing.ts";
-import { type SaleArgs, dustOfSale, postSale, refreshSalePaid, reverseSale } from "./posting-sales.ts";
+import { type SaleArgs, dustPercentOf, postSale, refreshSalePaid, reverseSale } from "./posting-sales.ts";
 import { reverseSortingOrder } from "./posting-sort.ts";
 
 const TABLES = {
@@ -222,6 +223,16 @@ async function replace<A extends NewArgs, R extends Posted>(
   const heldFor = day.correctsOn ?? (await correctedDate(q, kind, id));
   const reason = args.reason?.trim() || (next ? "Typed wrong" : "Cancelled");
   const entry: Entry = { docDate: day.date, createdBy, reason };
+  const paid = kind === "CharcoalPurchase" || kind === "PackingPurchase" || kind === "Sale"
+    ? await q<{ sourceType: string; id: number }>(
+        kind === "Sale"
+          ? `select 'SaleCost' as "sourceType", id from sale_costs where sale_id = $1`
+          : `select 'SupplierPayment' as "sourceType", id from supplier_payments
+              where ${kind === "CharcoalPurchase" ? "purchase_id" : "packing_purchase_id"} = $1 and reversed_on is null`,
+        [id],
+      )
+    : [{ sourceType: LEDGER_NAME[kind] ?? kind, id }];
+  const feesBefore = await feesOf(q, paid);
   const asCorrection = <T>(post: () => Promise<T>) => withSetting(q, "app.corrects_on", heldFor ?? "", post);
   const made = await withSetting(q, "app.defer_wallets", "on", async () => {
     // Marked first, so balances read while the new one posts leave the old one out.
@@ -232,7 +243,7 @@ async function replace<A extends NewArgs, R extends Posted>(
     const sameDay = next.ownUndo || next.args.docDate === old.doc_date.slice(0, 10);
     const correctsOn = newDay.correctsOn ?? (sameDay ? heldFor : null);
     const posted = await withSetting(q, "app.corrects_on", correctsOn ?? "", () =>
-      next.post(q, { ...next.args, docDate: newDay.date }, entry),
+      withSetting(q, "app.fees_before", feesBefore, () => next.post(q, { ...next.args, docDate: newDay.date }, entry)),
     );
     await q(`update ${table} set replaces_id = $2 where id = $1`, [posted.id, id]);
     return posted;
@@ -321,7 +332,7 @@ export async function correctPacking(q: Q, id: number, args: PackingPurchaseArgs
 export async function correctSale(q: Q, id: number, args: SaleArgs) {
   const later = await laterPayments(q, id);
   return (await replace(q, { kind: "Sale", id, createdBy: args.createdBy }, {
-    args: { ...args, dustWas: await dustOfSale(q, id) },
+    args: { ...args, dustPercent: await dustPercentOf(q, id) },
     post: async (_, a) => {
       const sale = await postSale(q, a);
       if (later === 0n) return sale;

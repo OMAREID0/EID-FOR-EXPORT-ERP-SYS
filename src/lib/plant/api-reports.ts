@@ -1,18 +1,15 @@
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { z } from "zod";
-import { runStructuralChecks } from "./invariants";
+import { CHECK_NAMES, runStructuralChecks } from "./invariants";
 import { can } from "./rbac";
 import { getQ, withTx } from "./tx";
 import { actor, actorAny, boot, fail } from "./api-shared";
 import { isPlantDemo, isPlantDesktop, plantBackupsDir, plantDataDir, plantRootDir } from "./persist";
-import { closePeriod, reopenPeriod } from "./periods";
-import { backupBooks, MOVEMENT_TABLES, restoreBooks } from "./backup-tables";
+import { MOVEMENT_TABLES } from "./backup-tables";
 import { seedDemo, zeroPlantBooks } from "./seed";
 import { patchCompanySettings } from "./company-settings";
 import { PlantError } from "./errors";
-import { mkdirSync, writeFileSync, existsSync } from "node:fs";
-import { join } from "node:path";
 
 export const getInvariants = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
@@ -21,7 +18,7 @@ export const getInvariants = createServerFn({ method: "GET" })
       await boot();
       const q = await getQ();
       await actor(q, context.userId, "settings");
-      return runStructuralChecks(q);
+      return (await runStructuralChecks(q)).map((c) => ({ ...c, name: CHECK_NAMES[c.id as keyof typeof CHECK_NAMES] }));
     } catch (e) {
       fail(e);
     }
@@ -91,61 +88,6 @@ export const getDesktopInfo = createServerFn({ method: "GET" })
     }
   });
 
-export const backupToFolder = createServerFn({ method: "POST" })
-  .middleware([authMiddleware])
-  .handler(async ({ context }) => {
-    try {
-      const q = await getQ();
-      await actor(q, context.userId, "settings");
-      const dump = await backupBooks(q);
-      const dir = plantBackupsDir();
-      mkdirSync(dir, { recursive: true });
-      const z = (n: number) => String(n).padStart(2, "0");
-      const d = new Date();
-      const stamp = `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}`;
-      let file = join(dir, `erp-${stamp}.json`);
-      let n = 1;
-      while (existsSync(file)) {
-        file = join(dir, `erp-${stamp}-${n}.json`);
-        n += 1;
-      }
-      writeFileSync(file, JSON.stringify(dump, null, 2), "utf8");
-      return { file };
-    } catch (e) {
-      fail(e);
-    }
-  });
-
-export const backupJson = createServerFn({ method: "GET" })
-  .middleware([authMiddleware])
-  .handler(async ({ context }) => {
-    try {
-      const q = await getQ();
-      await actor(q, context.userId, "settings");
-      const dump = await backupBooks(q);
-      return dump;
-    } catch (e) {
-      fail(e);
-    }
-  });
-
-export const restoreJson = createServerFn({ method: "POST" })
-  .middleware([authMiddleware])
-  .validator(z.object({ dump: z.record(z.string(), z.any()) }))
-  .handler(async ({ context, data }) => {
-    try {
-      return await withTx(async (q) => {
-        const s = await actor(q, context.userId, "settings");
-        if (s.role !== "Admin") throw new PlantError("FORBIDDEN", "Only Admin can restore books.", 403);
-        await restoreBooks(q, data.dump as Record<string, unknown>);
-        const warnings = Array.isArray(data.dump.containerFileWarnings) ? data.dump.containerFileWarnings : [];
-        return { ok: true, containerFileWarnings: warnings };
-      });
-    } catch (e) {
-      fail(e);
-    }
-  });
-
 export const resetDemoBooks = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
@@ -192,55 +134,6 @@ export const zeroAllBooks = createServerFn({ method: "POST" })
     }
   });
 
-export const listFiscalPeriods = createServerFn({ method: "GET" })
-  .middleware([authMiddleware])
-  .handler(async ({ context }) => {
-    try {
-      await boot();
-      const q = await getQ();
-      const s = await actor(q, context.userId, "settings");
-      if (s.role !== "Admin") throw new PlantError("FORBIDDEN", "Only Admin can manage periods.", 403);
-      return await q<{ id: number; code: string; start_date: string; end_date: string; status: string }>(
-        `select id, code, start_date::text, end_date::text, status
-         from fiscal_periods order by start_date`,
-      );
-    } catch (e) {
-      fail(e);
-    }
-  });
-
-export const closeFiscalPeriod = createServerFn({ method: "POST" })
-  .middleware([authMiddleware])
-  .validator(z.object({ periodId: z.number(), mode: z.enum(["SoftClosed", "HardClosed"]) }))
-  .handler(async ({ context, data }) => {
-    try {
-      return await withTx(async (q) => {
-        const s = await actor(q, context.userId, "settings");
-        if (s.role !== "Admin") throw new PlantError("FORBIDDEN", "Only Admin can close a period.", 403);
-        await closePeriod(q, { periodId: data.periodId, mode: data.mode, closedBy: s.userId });
-        return { ok: true };
-      });
-    } catch (e) {
-      fail(e);
-    }
-  });
-
-export const reopenFiscalPeriod = createServerFn({ method: "POST" })
-  .middleware([authMiddleware])
-  .validator(z.object({ periodId: z.number(), reason: z.string().min(1) }))
-  .handler(async ({ context, data }) => {
-    try {
-      return await withTx(async (q) => {
-        const s = await actor(q, context.userId, "settings");
-        if (s.role !== "Admin") throw new PlantError("FORBIDDEN", "Only Admin can reopen a period.", 403);
-        await reopenPeriod(q, { periodId: data.periodId, reopenedBy: s.userId, reason: data.reason });
-        return { ok: true };
-      });
-    } catch (e) {
-      fail(e);
-    }
-  });
-
 export const getSaleInvoice = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .validator(z.object({ id: z.number() }))
@@ -251,6 +144,7 @@ export const getSaleInvoice = createServerFn({ method: "GET" })
       const sale = (
         await q<{
           id: number;
+          paper_number: number;
           doc_date: string;
           customer: string;
           customer_phone: string;
@@ -264,7 +158,8 @@ export const getSaleInvoice = createServerFn({ method: "GET" })
           revenue: string;
           amount_paid: string;
         }>(
-          `select st.id, st.doc_date, c.name as customer, c.phone as customer_phone,
+          `select st.id, plant_paper_number('Sale', st.id) as paper_number,
+                  plant_day_of('Sale', st.id, st.doc_date)::text as doc_date, c.name as customer, c.phone as customer_phone,
                   g.name_en as grade, g.name_ar as grade_ar, st.bag_weight_kg,
                   st.quantity_bags::float8 as quantity_bags, st.bag_count, st.average_bag_kg::text as average_bag_kg,
                   trim_scale(st.unit_price)::text as unit_price, st.revenue, st.amount_paid
@@ -300,55 +195,6 @@ export const getSaleInvoice = createServerFn({ method: "GET" })
         }>(`select legal_name, slogan_en, slogan_ar, address, tax_id, phones from company_settings where id=1`)
       )[0] ?? null;
       return { sale, company, payments: payments.map((p) => ({ ...p, doc_date: String(p.doc_date).slice(0, 10) })) };
-    } catch (e) {
-      fail(e);
-    }
-  });
-
-export const getAttendanceDay = createServerFn({ method: "GET" })
-  .middleware([authMiddleware])
-  .validator(z.object({ docDate: z.string() }))
-  .handler(async ({ context, data }) => {
-    try {
-      const q = await getQ();
-      const s = await actor(q, context.userId, "attendance");
-      const workers = await q<{
-        id: number;
-        name: string;
-        job_title: string;
-        base_daily_rate: string;
-        attendance: string | null;
-        bonus: string | null;
-        deduction: string | null;
-        computed_pay: string | null;
-        batch_id: number | null;
-        chamber_id: number | null;
-        notes: string | null;
-      }>(
-        `select w.id, w.name, w.job_title, w.base_daily_rate,
-                l.attendance, l.bonus, l.deduction, l.computed_pay, l.batch_id, l.chamber_id, l.notes
-         from workers w
-         left join daily_labor_logs l on l.worker_id = w.id and l.doc_date = $1
-         where w.is_active
-         order by w.name`,
-        [data.docDate],
-      );
-      const openBatches = await q<{ id: number; chamber_id: number; chamber: string }>(
-        `select b.id, b.chamber_id, ch.name_en as chamber
-         from production_batches b join chambers ch on ch.id=b.chamber_id
-         where b.status <> 'Closed' order by b.chamber_id`,
-      );
-      const hide = !can(s.role, "seeMoney");
-      return {
-        workers: workers.map((w) => ({
-          ...w,
-          base_daily_rate: hide ? null : w.base_daily_rate,
-          bonus: hide ? null : w.bonus,
-          deduction: hide ? null : w.deduction,
-          computed_pay: hide ? null : w.computed_pay,
-        })),
-        openBatches,
-      };
     } catch (e) {
       fail(e);
     }

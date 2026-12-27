@@ -1,17 +1,20 @@
-import { CorrectNote, PayField, RowActions, SupplierField, errorText, useSave } from "@/components/form-kit";
+import { displayMoney, errorText } from "@/components/language";
+import { CorrectNote, PayField, RowActions, SupplierField, useSave } from "@/components/form-kit";
+import { stepName } from "@/components/kiln-forms";
+import { ListHead } from "@/components/month-choice";
 import { PackingPanel } from "@/components/packing-panel";
 import { usePlant } from "@/components/plant-state";
 import { AppShell } from "@/components/shell";
 import { Button, Card, CardGrid, DateInput, DropItem, DropMenu, Field, Input, Modal, Money, PageHead, PageStack, Price, Select, WeightInput, WeightPair, confirmAction, nonce, todayISO } from "@/components/ui";
 import { methodName, type PayMethod } from "@/components/wallet-options";
 import { getBagStock, listInventory, listPacking, removeBagType, saveBagType, saveCharcoalCount, saveCharcoalPurchase, saveLotToPacking, savePurchaseCost } from "@/lib/plant/api";
-import { displayMoney, formatCents, parsePrice, timesPrice } from "@/lib/plant/decimal";
-import { locName } from "@/lib/plant/i18n";
+import { formatCents, parsePrice, timesPrice } from "@/lib/plant/decimal";
+import { chamberLabel, locName } from "@/lib/plant/i18n";
 import { KILO_BAG, SORTED_GRADES, isSortedGrade } from "@/lib/plant/types";
-import { kgInputToKg, typedNumber, weightLabel } from "@/lib/plant/units";
+import { bagLabel, kgInputToKg, savedNumber, typedNumber } from "@/lib/plant/units";
 import { cn } from "@/lib/utils";
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/inventory")({ component: Page });
@@ -49,12 +52,11 @@ function Inv() {
   const [packingRefresh, setPackingRefresh] = useState(0);
   const [more, setMore] = useState(false);
   const [filter, setFilter] = useState<LotFilter>(null);
-  async function load() {
-    setData(await listInventory());
-  }
+  const [month, setMonth] = useState("");
+  const load = useCallback(async () => setData(await listInventory({ data: { month: month || undefined } })), [month]);
   useEffect(() => {
-    void load().catch((e) => toast.error(String(e.message ?? e)));
-  }, []);
+    void load().catch((e) => toast.error(errorText(e)));
+  }, [load]);
 
   const costed = (data?.purchases ?? []).find((p) => p.id === costing);
   const bagTypes = ((data?.bagTypes ?? boot?.bagTypes ?? []) as BagTypeRow[]).filter((b) => b.code !== "small_dust");
@@ -94,7 +96,7 @@ function Inv() {
       await load();
       return true;
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Error");
+      toast.error(errorText(err));
       return false;
     }
   }
@@ -239,10 +241,10 @@ function Inv() {
         </table>
       </Card>
 
-      {(data?.purchases ?? []).length ? (
+      {(data?.purchases ?? []).length || month ? (
         <Card className="overflow-x-auto">
-          <h2 className="font-medium">{tr("buyCharcoal")}</h2>
-          <table className="mt-4 w-full text-sm">
+          <ListHead title={tr("buyCharcoal")} month={month} onMonth={setMonth} />
+          <table className="w-full text-sm">
             <thead className="text-start text-ink-faint">
               <tr>
                 <th>{tr("docDate")}</th>
@@ -282,11 +284,11 @@ function Inv() {
       <PackingPanel refresh={packingRefresh} />
 
       <Card className="overflow-x-auto">
-        <h2 className="font-medium">{tr("chambers")}</h2>
-        <table className="mt-4 w-full text-sm">
+        <ListHead title={tr("chambers")} month={month} onMonth={setMonth} />
+        <table className="w-full text-sm">
           <thead className="text-start text-ink-faint">
             <tr>
-              <th>B</th>
+              <th>{tr("kilnRun")}</th>
               <th>{tr("chamber")}</th>
               <th>{tr("bags")}</th>
               {allow("seeCost") ? <th>{tr("totalBatchCost")}</th> : null}
@@ -296,7 +298,7 @@ function Inv() {
             {(data?.batches ?? []).map((b) => (
               <tr key={b.id as number} className="border-t border-line">
                 <td>{String(b.id)}</td>
-                <td>{String(b.chamber)} · {String(b.status)}</td>
+                <td>{chamberLabel(lang, b.chamber_id)} · {stepName(tr, b.status)}</td>
                 <td className="tabular">{b.total_bags_produced ?? "—"}</td>
                 {allow("seeCost") ? <td><Money value={b.total_batch_cost ? String(b.total_batch_cost) : null} /></td> : null}
               </tr>
@@ -402,7 +404,7 @@ function BagTypeForm({
           toast.success(tr("success"));
           onDone();
         } catch (err) {
-          toast.error(err instanceof Error ? err.message : "Error");
+          toast.error(errorText(err));
         }
       }}
     >
@@ -455,13 +457,13 @@ function BuyCharcoalForm({ correct, onDone }: { correct?: Purchase; onDone: () =
         e.preventDefault();
         const fd = new FormData(e.currentTarget);
         void save(async () => {
-          await saveCharcoalPurchase({
+          const saved = await saveCharcoalPurchase({
             data: {
               docDate: String(fd.get("docDate")),
               supplierId: Number(supplierId),
               gradeId: Number(gradeId),
               bagWeightKg: byKilo ? KILO_BAG : kgInputToKg(trimKgInput(String(bag?.weight_kg ?? "20"))),
-              bags: typedNumber(quantity),
+              bags: savedNumber(quantity),
               pricePerBag: price,
               paymentMethod: String(fd.get("paymentMethod")) as PayMethod,
               notes: String(fd.get("notes") ?? ""),
@@ -470,6 +472,7 @@ function BuyCharcoalForm({ correct, onDone }: { correct?: Purchase; onDone: () =
             },
           });
           toast.success(tr("success"));
+          if ("countAgain" in saved && saved.countAgain) toast.warning(tr("countStoreAgain"));
           onDone();
         });
       }}
@@ -482,7 +485,7 @@ function BuyCharcoalForm({ correct, onDone }: { correct?: Purchase; onDone: () =
         <Field label={tr("bagType")}>
           <Select value={bagTypeId} onChange={(e) => setBagTypeId(e.target.value)}>
             {bagTypes.map((b) => (
-              <option key={b.id} value={b.id}>{locName(lang, b)} · {weightLabel(b.weight_kg, "kg", tr("kg"), tr("ton"))}</option>
+              <option key={b.id} value={b.id}>{bagLabel(locName(lang, b), b.weight_kg, tr("kg"), tr("ton"))}</option>
             ))}
           </Select>
         </Field>

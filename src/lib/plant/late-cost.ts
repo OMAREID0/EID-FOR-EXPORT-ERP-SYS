@@ -56,8 +56,9 @@ export type CountedOn = { date: string; correctsOn: string | null };
  */
 export async function matchDay(q: Q, docDate: string, sold: CountedOn): Promise<CountedOn> {
   const day = await correctionDay(q, sold.date);
-  const later = docDate > day.date;
   const old = (await correctsOn(q)) !== null;
+  // A sale that was put right already sits on the first open day. What counts is the day it stands for.
+  const later = docDate > day.date || (!old && sold.correctsOn !== null && docDate === day.date && docDate > sold.correctsOn);
   return {
     date: later ? docDate : day.date,
     correctsOn: old ? (sold.correctsOn ?? day.correctsOn) : later ? null : sold.correctsOn,
@@ -289,11 +290,25 @@ export async function spreadOverBags(
         orderId: taker.preparation_id, lotId: args.lotId, amount: taker.amount, fromFactory: args.fromFactory,
       });
     } else {
-      await chargeTaker(q, source, args.lotId, taker, taker.amount, args.fromFactory ? taker.amount : 0n);
+      // A part of these bags was cut as dust. It lies on the dust, or went on with it.
+      const cut = await dustOf(q, taker);
+      const dust = cut ? divAway(taker.amount * cut.dust, cut.yard) : 0n;
+      if (cut && dust !== 0n) waits += await spreadOverBags(q, source, { lotId: cut.lotId, total: dust, fromFactory: false });
+      await chargeTaker(q, source, args.lotId, taker, taker.amount - dust, args.fromFactory ? taker.amount : 0n);
       if (taker.held) waits += taker.amount;
     }
   }
   return waits;
+}
+
+/** The dust lot that was cut from a sale of raw bags, or from a container of the old program. */
+async function dustOf(q: Q, taker: { sale_id: number | null; shipment_id: number | null }) {
+  const [cut] = await q<{ lot: number; yard: string; dust: string }>(
+    `select dust_lot_id as lot, yard_bags::text as yard, dust_bags::text as dust from auto_sift_events
+      where source_type = $1 and source_id = $2 and dust_lot_id is not null and dust_bags > 0 and yard_bags > 0`,
+    [taker.sale_id ? "Sale" : "Shipment", taker.sale_id ?? taker.shipment_id],
+  );
+  return cut ? { lotId: cut.lot, yard: parseScaled(cut.yard, 3), dust: parseScaled(cut.dust, 3) } : null;
 }
 
 /** Where a change of cost lies after spreadOverBags. */

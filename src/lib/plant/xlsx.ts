@@ -3,7 +3,15 @@
  * a comma, and Excel can lose the Arabic letters in it. This file opens the same everywhere.
  */
 export type SheetCell = string | number | null;
-export type Sheet = { name: string; rows: SheetCell[][]; /** Row numbers shown in bold, from 0. */ bold: number[]; rtl: boolean };
+export type Sheet = {
+  name: string;
+  rows: SheetCell[][];
+  /** Row numbers shown in bold, from 0. */
+  bold: number[];
+  /** Columns whose numbers are shown as they are, such as an invoice number. */
+  plain: number[];
+  rtl: boolean;
+};
 
 const escapeXml = (text: string) =>
   text
@@ -31,7 +39,7 @@ function sheetXml(sheet: Sheet): string {
       widths[c] = Math.max(widths[c] ?? 10, Math.min(String(cell).length + 4, 45));
       const at = `${columnName(c)}${r + 1}`;
       return typeof cell === "number"
-        ? `<c r="${at}" s="${2 + bold}"><v>${cell}</v></c>`
+        ? `<c r="${at}" s="${(sheet.plain.includes(c) ? 0 : 2) + bold}"><v>${cell}</v></c>`
         : `<c r="${at}" s="${bold}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(cell)}</t></is></c>`;
     });
     return `<row r="${r + 1}">${cells.join("")}</row>`;

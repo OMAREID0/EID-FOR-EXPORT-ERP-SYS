@@ -1,3 +1,4 @@
+import { errorText } from "@/components/language";
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { Card, PageHead, PageStack } from "@/components/ui";
@@ -22,7 +23,7 @@ function Inner() {
   useEffect(() => {
     void listStaff()
       .then(setRows)
-      .catch((e) => toast.error(String(e.message ?? e)));
+      .catch((e) => toast.error(errorText(e)));
   }, []);
   const active = rows.filter((s) => s.is_active);
   return (

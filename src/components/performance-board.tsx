@@ -1,12 +1,12 @@
+import { displayPounds } from "@/components/language";
+import { usePlant } from "@/components/plant-state";
 import type { PerformanceMonth, PerformanceSeries } from "@/lib/plant/dashboard";
 import { parseCents, roundAway } from "@/lib/plant/decimal";
+import { type Lang, MONTH_NAMES } from "@/lib/plant/i18n";
 import { useEffect, useRef, useState } from "react";
 
-const FULL = [
-  "January", "February", "March", "April", "May", "June",
-  "July", "August", "September", "October", "November", "December",
-] as const;
-const SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+/** English months are cut to three letters. Arabic ones are short enough as they are. */
+const shortMonths = (lang: Lang) => MONTH_NAMES[lang].map((name) => (lang === "en" ? name.slice(0, 3) : name));
 
 const GUTTER = 64;
 const TOP = 16;
@@ -14,22 +14,6 @@ const BOTTOM = 32;
 const BAR_GAP = 3;
 const BAR_MAX = 18;
 const DOT_R = 4.5;
-
-/** en-US currency, no decimals. Swap `currency` here if the ledger currency changes. */
-export function chartMoney(value: string | null | undefined): string {
-  if (value == null || value === "" || value === "—") return "—";
-  try {
-    const whole = roundAway(parseCents(value), 2, 0);
-    return new Intl.NumberFormat("en-US", {
-      style: "currency",
-      currency: "EGP",
-      maximumFractionDigits: 0,
-      minimumFractionDigits: 0,
-    }).format(Number(whole));
-  } catch {
-    return "—";
-  }
-}
 
 /** Four ticks. Ceiling is a clean step so an empty year cannot collapse to 0–4. */
 export function axisTop(max: number): number {
@@ -97,6 +81,7 @@ function YearColumns({
 }) {
   // Measured plot size is painted. The compiler drops that state without this opt-out.
   "use no memo";
+  const { tr, lang } = usePlant();
   const ref = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ w: 0, h: 0 });
   const [hover, setHover] = useState<number | null>(null);
@@ -204,7 +189,7 @@ function YearColumns({
               opacity={dimmed(point.index) ? 0.35 : 1}
             />
           ))}
-          {SHORT.map((name, index) => (
+          {shortMonths(lang).map((name, index) => (
             <text
               key={name}
               x={centerOf(index)}
@@ -230,7 +215,7 @@ function YearColumns({
             type="button"
             className={month === row.month ? "is-on" : undefined}
             aria-pressed={month === row.month}
-            aria-label={`${FULL[index]} ${year}`}
+            aria-label={`${MONTH_NAMES[lang][index]} ${year}`}
             onMouseEnter={() => setHover(index)}
             onFocus={() => setHover(index)}
             onBlur={() => setHover((current) => (current === index ? null : current))}
@@ -240,17 +225,17 @@ function YearColumns({
       </div>
       {hoverRow && hover != null ? (
         <div className="perf-tip" style={{ left: tipLeft, top: 8 }} role="tooltip">
-          <p className="perf-tip-title">{FULL[hover]} {year}</p>
-          <p><span>Revenue</span><span>{hoverLive ? chartMoney(hoverRow.revenue) : "—"}</span></p>
-          <p><span>Spend</span><span>{hoverLive ? chartMoney(hoverRow.spend) : "—"}</span></p>
-          <p><span>Net profit</span><span>{hoverLive && hoverRow.net != null ? chartMoney(hoverRow.net) : "—"}</span></p>
+          <p className="perf-tip-title">{MONTH_NAMES[lang][hover]} {year}</p>
+          <p><span>{tr("revenue")}</span><span>{hoverLive ? displayPounds(hoverRow.revenue) : "—"}</span></p>
+          <p><span>{tr("totalCost")}</span><span>{hoverLive ? displayPounds(hoverRow.spend) : "—"}</span></p>
+          <p><span>{tr("netProfit")}</span><span>{hoverLive && hoverRow.net != null ? displayPounds(hoverRow.net) : "—"}</span></p>
         </div>
       ) : null}
     </div>
   );
 }
 
-const EMPTY: PerformanceMonth[] = FULL.map((_, index) => ({
+const EMPTY: PerformanceMonth[] = MONTH_NAMES.en.map((_, index) => ({
   month: index + 1,
   revenue: "0.00",
   spend: "0.00",
@@ -270,40 +255,41 @@ export function PerformanceBoard({
   series: PerformanceSeries | null | undefined;
   seeProfit: boolean;
 }) {
+  const { tr, lang } = usePlant();
   const ready = series?.year === year && series.months.length === 12;
   const rows = (ready ? series.months : EMPTY).map((row) => (seeProfit ? row : { ...row, net: null }));
   const totals = ready ? (seeProfit ? series.allTime : { ...series.allTime, net: null }) : null;
   const picked = month != null ? rows[month - 1] : null;
   const scoped = month == null ? totals : picked ? { revenue: picked.revenue, spend: picked.spend, net: picked.net } : null;
-  const scopeLine = month == null ? "Every closed period" : `${FULL[month - 1]} ${year}`;
+  const scopeLine = month == null ? tr("allTime") : `${MONTH_NAMES[lang][month - 1]} ${year}`;
 
   return (
-    <section className="perf" aria-label="Main page performance">
+    <section className="perf" aria-label={tr("profit")}>
       <div className="perf-board">
         <div className="perf-panel">
           <div className="perf-chart-head">
             <h3>{year}</h3>
             <ul className="perf-legend">
-              <li><span className="perf-swatch perf-swatch-rev" />Revenue</li>
-              <li><span className="perf-swatch perf-swatch-spend" />Spend</li>
-              <li><span className="perf-swatch perf-swatch-net" />Net profit</li>
+              <li><span className="perf-swatch perf-swatch-rev" />{tr("revenue")}</li>
+              <li><span className="perf-swatch perf-swatch-spend" />{tr("totalCost")}</li>
+              <li><span className="perf-swatch perf-swatch-net" />{tr("netProfit")}</li>
             </ul>
           </div>
           <YearColumns year={year} rows={rows} month={month} onMonth={onMonth} ready={ready} />
         </div>
         <aside className="perf-side">
-          <Kpi label="Revenue" value={scoped ? chartMoney(scoped.revenue) : "…"} sub={scopeLine} />
-          <Kpi label="Spend" value={scoped ? chartMoney(scoped.spend) : "…"} sub="Charcoal sold plus expenses" />
-          <Kpi label="Net profit" value={scoped ? (scoped.net == null ? "—" : chartMoney(scoped.net)) : "…"} sub="Same figure as Reports" />
+          <Kpi label={tr("revenue")} value={scoped ? displayPounds(scoped.revenue) : "…"} sub={scopeLine} />
+          <Kpi label={tr("totalCost")} value={scoped ? displayPounds(scoped.spend) : "…"} sub={tr("soldPlusSpent")} />
+          <Kpi label={tr("netProfit")} value={scoped ? (scoped.net == null ? "—" : displayPounds(scoped.net)) : "…"} sub={tr("sameAsReports")} />
         </aside>
         <div className="perf-panel perf-table-wrap">
           <table className="perf-table">
             <thead>
               <tr>
-                <th>Month</th>
-                <th>Revenue</th>
-                <th>Spend</th>
-                <th>Net profit</th>
+                <th>{tr("month")}</th>
+                <th>{tr("revenue")}</th>
+                <th>{tr("totalCost")}</th>
+                <th>{tr("netProfit")}</th>
               </tr>
             </thead>
             <tbody>
@@ -312,10 +298,10 @@ export function PerformanceBoard({
                 const on = month === row.month;
                 return (
                   <tr key={row.month} className={on ? "is-on" : undefined}>
-                    <th scope="row">{SHORT[index]}</th>
-                    <td>{empty ? "—" : chartMoney(row.revenue)}</td>
-                    <td>{empty ? "—" : chartMoney(row.spend)}</td>
-                    <td>{empty || row.net == null ? "—" : chartMoney(row.net)}</td>
+                    <th scope="row">{shortMonths(lang)[index]}</th>
+                    <td>{empty ? "—" : displayPounds(row.revenue)}</td>
+                    <td>{empty ? "—" : displayPounds(row.spend)}</td>
+                    <td>{empty || row.net == null ? "—" : displayPounds(row.net)}</td>
                   </tr>
                 );
               })}

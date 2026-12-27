@@ -26,7 +26,7 @@ import { assertDocumentDate, localTodayISO } from "./dates.ts";
 import { PlantError } from "./errors.ts";
 import { consumeWoodFifo } from "./fifo.ts";
 import { marketKey, type RateKind, rateOn, saveRate, timesRate } from "./rates.ts";
-import { ageDaysNow, formatCalendarAge } from "./wood-age.ts";
+import { ageDaysNow } from "./wood-age.ts";
 import {
   ACCOUNTS,
   BATCH_FLOW,
@@ -99,9 +99,9 @@ export async function previewWoodConsume(
   const need = parseTons(args.woodConsumedTons);
   const lots = await loadWoodLots(q, args.woodTypeId);
   const snaps = lots.map((l) => ({ ...l }));
-  const today = (args.asOfDate ?? new Date().toISOString().slice(0, 10)).slice(0, 10);
+  const today = (args.asOfDate ?? localTodayISO()).slice(0, 10);
   try {
-    const { takes, fifoWoodCost } = consumeWoodFifo(snaps, need);
+    const { takes, fifoWoodCost } = consumeWoodFifo(snaps, need, today);
     return {
       ok: true as const,
       fifoWoodCost: formatCents(fifoWoodCost),
@@ -113,7 +113,6 @@ export async function previewWoodConsume(
           takeTons: formatTons(t.takeTons),
           cutDate: cut,
           ageDaysNow: ageDaysNow(cut, today),
-          ageLabel: formatCalendarAge(cut, today),
           remainingAfter: lot ? formatTons(lot.tonsRemaining - t.takeTons) : "0",
         };
       }),
@@ -156,9 +155,14 @@ export async function startBatch(
     throw new PlantError("CHAMBER_BUSY", "Chamber is not available.");
   }
   const loads = [];
+  let tooEarly = false;
   for (const load of checkLoads(args.species)) {
     const lots = await loadWoodLots(q, load.woodTypeId, { lock: true });
-    loads.push({ ...load, ...consumeWoodFifo(lots, load.need) });
+    const arrived = new Map(lots.map((lot) => [lot.id, lot.docDate]));
+    const taken = consumeWoodFifo(lots, load.need, args.startDocDate);
+    // Taken last, so the wood of this day was not enough.
+    tooEarly ||= taken.takes.some((t) => arrived.get(t.lotId)! > args.startDocDate);
+    loads.push({ ...load, ...taken });
   }
   const total = loads.reduce((sum, l) => sum + l.need, 0n);
   const fifoWoodCost = loads.reduce((sum, l) => sum + l.fifoWoodCost, 0n);
@@ -238,7 +242,7 @@ export async function startBatch(
     );
     if (count.toLoad < tons(loaded.t)) countAgain = true;
   }
-  return { id: batch.id, fifoWoodCost: formatCents(fifoWoodCost), countAgain };
+  return { id: batch.id, fifoWoodCost: formatCents(fifoWoodCost), countAgain, tooEarly };
 }
 
 /** Start several kilns together, each with the same load. All of them start, or none does. */
@@ -250,7 +254,11 @@ export async function startLine(
   const runs = [];
   for (const chamberId of args.chamberIds) runs.push(await startBatch(q, { ...args, chamberId }));
   await shareLineWages(q, { from: args.startDocDate, createdBy: args.createdBy });
-  return { ids: runs.map((r) => r.id), countAgain: runs.some((r) => r.countAgain) };
+  return {
+    ids: runs.map((r) => r.id),
+    countAgain: runs.some((r) => r.countAgain),
+    tooEarly: runs.some((r) => r.tooEarly),
+  };
 }
 
 /** The day a step began. Going back to a step keeps its first day. */
@@ -394,28 +402,6 @@ export async function cancelLoad(q: Q, args: { batchId: number; userId: string }
   return { countAgain };
 }
 
-export async function setChamberMaintenance(
-  q: Q,
-  args: { chamberId: number; on: boolean; userId: string },
-) {
-  const c = await one<{ status: string }>(q, `select status from chambers where id = $1`, [
-    args.chamberId,
-  ]);
-  if (args.on) {
-    if (c.status !== "Available") {
-      throw new PlantError(
-        "BAD_TRANSITION",
-        "Maintenance can start only from Available (or after a batch is closed).",
-      );
-    }
-    await q(`update chambers set status = 'Maintenance' where id = $1`, [args.chamberId]);
-  } else {
-    if (c.status !== "Maintenance") {
-      throw new PlantError("BAD_TRANSITION", "Chamber is not in maintenance.");
-    }
-    await q(`update chambers set status = 'Available' where id = $1`, [args.chamberId]);
-  }
-}
 
 export async function addBatchDirectCost(
   q: Q,

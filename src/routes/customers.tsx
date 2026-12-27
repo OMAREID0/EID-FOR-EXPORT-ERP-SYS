@@ -1,7 +1,9 @@
+import { errorText, isolate } from "@/components/language";
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, Field, Input, Modal, Money, PageHead, PageStack, Select } from "@/components/ui";
-import { createCustomer, getCustomerMovements, listSales } from "@/lib/plant/api";
+import { createCustomer, getCustomerMovements, listCustomers } from "@/lib/plant/api";
+import { docName } from "@/lib/plant/doc-names";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -17,18 +19,16 @@ function Page() {
 }
 
 function Inner() {
-  const { tr, boot, reload } = usePlant();
+  const { tr, lang, reload } = usePlant();
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [picked, setPicked] = useState<number | null>(null);
   const [moves, setMoves] = useState<Awaited<ReturnType<typeof getCustomerMovements>> | null>(null);
-  const [balances, setBalances] = useState<
-    { id: number; name: string; balance: string; customer_type?: string; phone?: string }[]
-  >([]);
+  const [balances, setBalances] = useState<Awaited<ReturnType<typeof listCustomers>>>([]);
   useEffect(() => {
-    void listSales()
-      .then((d) => setBalances(d.balances as typeof balances))
-      .catch((e) => toast.error(String(e.message ?? e)));
+    void listCustomers()
+      .then(setBalances)
+      .catch((e) => toast.error(errorText(e)));
   }, []);
   const filtered = useMemo(() => {
     const n = q.trim().toLowerCase();
@@ -36,8 +36,8 @@ function Inner() {
     return balances.filter(
       (c) =>
         c.name.toLowerCase().includes(n) ||
-        (c.phone ?? "").includes(n) ||
-        (c.customer_type ?? "").toLowerCase().includes(n),
+        c.phone.includes(n) ||
+        c.customer_type.toLowerCase().includes(n),
     );
   }, [balances, q]);
 
@@ -48,7 +48,7 @@ function Inner() {
     }
     void getCustomerMovements({ data: { customerId: picked } })
       .then(setMoves)
-      .catch((e) => toast.error(String(e.message ?? e)));
+      .catch((e) => toast.error(errorText(e)));
   }, [picked]);
 
   return (
@@ -90,7 +90,7 @@ function Inner() {
                     {moves.sales.map((m) => (
                       <tr key={`${m.kind}-${m.id}`} className="border-t border-line">
                         <td>{String(m.doc_date).slice(0, 10)}</td>
-                        <td>{m.kind}</td>
+                        <td>{docName(m.kind)[lang]} {isolate(`#${m.number}`)}</td>
                         <td><Money value={m.amount} /></td>
                       </tr>
                     ))}
@@ -126,10 +126,9 @@ function Inner() {
               else toast.success(tr("success"));
               setOpen(false);
               await reload();
-              const d = await listSales();
-              setBalances(d.balances as typeof balances);
+              setBalances(await listCustomers());
             } catch (err) {
-              toast.error(err instanceof Error ? err.message : "Error");
+              toast.error(errorText(err));
             }
           }}
         >

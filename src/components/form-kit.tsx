@@ -1,15 +1,14 @@
 /** Small parts shared by the entry forms. */
+import { errorText } from "@/components/language";
 import { usePlant } from "@/components/plant-state";
 import { Button, Field, Input, Select, confirmAction, nonce } from "@/components/ui";
 import { methodOptions, type PayMethod, walletOptions } from "@/components/wallet-options";
 import { listPacking, saveCancelDocument } from "@/lib/plant/api";
 import type { PaymentMethod, Wallet } from "@/lib/plant/types";
-import { typedNumber } from "@/lib/plant/units";
+import { savedNumber } from "@/lib/plant/units";
 import { History, Pencil, Trash2 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-
-export const errorText = (err: unknown) => (err instanceof Error ? err.message : "Error");
 
 /** Runs one save at a time. A second click while it runs does nothing, however fast it comes. */
 export function useSave() {
@@ -199,8 +198,8 @@ export const packingRows = (uses: { itemId: number; quantity: number }[] | null 
 
 export const packingUses = (rows: PackingRow[]) =>
   rows
-    .filter((r) => r.itemId && typedNumber(r.quantity) > 0)
-    .map((r) => ({ itemId: Number(r.itemId), quantity: typedNumber(r.quantity) }));
+    .map((r) => ({ itemId: Number(r.itemId), quantity: savedNumber(r.quantity) }))
+    .filter((r) => r.itemId && r.quantity > 0);
 
 /** Empty bags taken from their stock by a kiln, a sale or a container. */
 export function PackingPicker({ rows, onChange }: { rows: PackingRow[]; onChange: (rows: PackingRow[]) => void }) {

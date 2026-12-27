@@ -13,7 +13,6 @@ import {
   displayMoney,
   displayPrice,
   displayPriceOrDash,
-  dustLike,
   formatCents,
   formatKg,
   formatPct4,
@@ -46,6 +45,7 @@ import {
   kgInputToTons,
   kgPriceToPerTon,
   kgToTons,
+  savedNumber,
   tonsToKg,
   typedNumber,
 } from "./units.ts";
@@ -152,12 +152,19 @@ describe("demo formulas T13-T16", () => {
     assert.equal(parseCents("\u0661\u0662\u066b\u0665"), 12_50n);
     assert.equal(parseCents("\u0661\u066c\u0662\u0665\u0660"), 1_250_00n);
     assert.equal(typedNumber("\u0663\u0660\u0660"), 300);
-    // Read as 1250 and 198 before.
-    for (const text of ["12,50", "19,8", "1234,567", "1,25", ",5", "1.2.3", "12a", ""]) {
+    // Read as 1250, 198 and 500 before.
+    for (const text of ["12,50", "19,8", "0,500", "00,500", "\u0660,\u0665\u0660\u0660", "1234,567", "1,25", ",5", "1.2.3", "12a", ""]) {
       assert.throws(() => parseCents(text), PlantError, text);
     }
     assert.ok(Number.isNaN(typedNumber("12,50")));
     assert.equal(typedNumber(""), 0);
+  });
+
+  it("stops a save when a typed number is not clear, and takes an empty one as nothing", () => {
+    assert.equal(savedNumber(" 1,250.5 "), 1250.5);
+    assert.equal(savedNumber(""), 0);
+    // The line was left out without a word before.
+    for (const text of ["2,5", "12,50", "0,500", "4o"]) assert.throws(() => savedNumber(text), PlantError, text);
   });
 
   it("keeps five decimals of a price, and shows them when it has them", () => {
@@ -167,13 +174,6 @@ describe("demo formulas T13-T16", () => {
     assert.equal(displayPrice("22.12500"), "22.125 EGP");
     assert.equal(displayPrice("1200"), "1,200.00 EGP");
     assert.equal(displayPrice(null), "—");
-  });
-
-  it("cuts the dust of a corrected sale the way the sale did", () => {
-    assert.equal(dustLike(40, { yard: 40, dust: 6 }), 6);
-    assert.equal(dustLike(41, { yard: 41, dust: 6 }), 6);
-    assert.equal(dustLike(100, { yard: 40, dust: 6 }), 15);
-    assert.equal(dustLike(100, { yard: 40, dust: 0 }), 0);
   });
 
   it("dust and bag count stay on integer piastres", () => {

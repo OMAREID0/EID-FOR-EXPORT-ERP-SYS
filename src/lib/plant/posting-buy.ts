@@ -25,7 +25,6 @@ import {
   type CostSource,
   addWoodCostToRun,
   matchDay,
-  refreshLotRate,
   signedLine,
   spreadOverBags,
   stockLines,
@@ -896,7 +895,9 @@ export async function correctUsedPurchase(
   const source: CostSource = {
     sourceType: "PurchaseCorrection", sourceId: newId, docDate: entry.docDate, createdBy: args.createdBy,
   };
-  const result = { id: newId, totalAmount: formatCents(p.total) };
+  // A count found the difference already. With the right number typed it would be there twice.
+  const [counted] = await q(`select 1 from inventory_adjustments where lot_id = $1 and reversed_on is null limit 1`, [lot.id]);
+  const result = { id: newId, totalAmount: formatCents(p.total), countAgain: p.bags !== made && counted !== undefined };
   // Bags that were empty ones all along went to the stock of empty bags.
   if (await movedToPacking(q, lot.id)) {
     if (p.bags !== made) {

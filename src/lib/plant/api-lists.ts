@@ -1,7 +1,9 @@
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { z } from "zod";
-import { actor, actorAny, fail } from "./api-shared";
+import { actor, actorAny, fail, monthZ } from "./api-shared";
+import { inMonth, newestOnly } from "./month-list";
+import { localTodayISO } from "./dates";
 import { getQ } from "./tx";
 import { can } from "./rbac";
 import { customerBalances, customerMoves, supplierBalances } from "./party-balance";
@@ -10,11 +12,12 @@ import { accountBalance, lastWoodCount, settledCostPerBag, tonsSinceSettled } fr
 import { costPerBag6, formatCents, formatRate6, formatScaled, formatTons, parseBags3, parseTons } from "./decimal";
 import { sumDustOnHand } from "./units";
 import { ACCOUNTS, type PaymentMethod, type SaleChannel, type SaleCostKind, type Wallet } from "./types";
-import { AGE_BUCKETS, ageBucket, ageDaysNow, formatCalendarAge } from "./wood-age";
+import { AGE_BUCKETS, ageBucket, ageDaysNow } from "./wood-age";
 
 export const listWood = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
-  .handler(async ({ context }) => {
+  .validator(monthZ)
+  .handler(async ({ context, data }) => {
     try {
       const q = await getQ();
       await actor(q, context.userId, "wood");
@@ -45,8 +48,9 @@ export const listWood = createServerFn({ method: "GET" })
          from wood_deliveries d
          join suppliers s on s.id = d.supplier_id
          join wood_types t on t.id = d.wood_type_id
-         where d.reversed_on is null
-         order by d.doc_date desc, d.id desc`,
+         where d.reversed_on is null and ${inMonth("d.doc_date")}
+         order by d.doc_date desc, d.id desc ${newestOnly()}`,
+        [data?.month ?? null],
       );
       const payments = await q<{
         id: number;
@@ -64,14 +68,9 @@ export const listWood = createServerFn({ method: "GET" })
                 (p.purchase_id is not null or p.packing_purchase_id is not null) as part_of_purchase
          from supplier_payments p
          join suppliers s on s.id = p.supplier_id
-         where p.reversed_on is null
-         order by p.doc_date desc, p.id desc`,
-      );
-      const lots = await q(
-        `select l.*, t.code as wood_code, t.name_en as wood_type, t.name_ar as wood_type_ar from wood_lots l
-         join wood_types t on t.id = l.wood_type_id
-         where l.cancelled_on is null
-         order by l.cut_date, l.received_at, l.id`,
+         where p.reversed_on is null and ${inMonth("p.doc_date")}
+         order by p.doc_date desc, p.id desc ${newestOnly()}`,
+        [data?.month ?? null],
       );
       const balances = await supplierBalances(q);
       const types = await q<{
@@ -99,7 +98,7 @@ export const listWood = createServerFn({ method: "GET" })
           tonsSince: formatTons(await tonsSinceSettled(q, type.id)),
         });
       }
-      return { deliveries, payments, lots, balances, types, counts, piles };
+      return { deliveries, payments, balances, types, counts, piles };
     } catch (e) {
       fail(e);
     }
@@ -107,7 +106,7 @@ export const listWood = createServerFn({ method: "GET" })
 
 export const listWoodType = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
-  .validator(z.object({ code: z.string() }))
+  .validator(z.object({ code: z.string(), month: z.string().optional() }))
   .handler(async ({ context, data }) => {
     try {
       const q = await getQ();
@@ -139,7 +138,7 @@ export const listWoodType = createServerFn({ method: "GET" })
                 cut_date::text as cut_date, age_input_unit, age_input_value,
                 age_days_at_receipt, age_assumed
            from wood_lots
-          where wood_type_id = $1 and cancelled_on is null
+          where wood_type_id = $1 and tons_remaining > 0
           order by cut_date, received_at, id`,
         [type.id],
       );
@@ -153,8 +152,9 @@ export const listWoodType = createServerFn({ method: "GET" })
       }>(
         `select d.id, d.doc_date, s.name as supplier, d.weight_tons, d.total_amount, d.unloading_cost
          from wood_deliveries d join suppliers s on s.id = d.supplier_id
-         where d.wood_type_id = $1 and d.reversed_on is null order by d.doc_date desc, d.id desc`,
-        [type.id],
+         where d.wood_type_id = $1 and d.reversed_on is null and ${inMonth("d.doc_date", 2)}
+         order by d.doc_date desc, d.id desc ${newestOnly(2)}`,
+        [type.id, data.month ?? null],
       );
       const totals = (await q<{ incoming_tons: string; remaining_tons: string }>(
         `select coalesce(sum(tons_original) filter (where origin <> 'Count' and cancelled_on is null),0)::text as incoming_tons,
@@ -163,7 +163,7 @@ export const listWoodType = createServerFn({ method: "GET" })
         [type.id],
       ))[0]!;
       const hide = !can(s.role, "seeCost");
-      const today = new Date().toISOString().slice(0, 10);
+      const today = localTodayISO();
       const lotsOut = lots.map((l) => {
         const cut = String(l.cut_date).slice(0, 10);
         const days = ageDaysNow(cut, today);
@@ -172,7 +172,6 @@ export const listWoodType = createServerFn({ method: "GET" })
           cost_per_ton: hide ? null : l.cost_per_ton,
           cut_date: cut,
           age_days_now: days,
-          age_label: formatCalendarAge(cut, today),
           age_bucket: ageBucket(days),
         };
       });
@@ -199,12 +198,15 @@ export const listWoodType = createServerFn({ method: "GET" })
 
 export const listSales = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
-  .handler(async ({ context }) => {
+  .validator(z.object({ month: z.string().optional(), unpaid: z.boolean().optional() }).optional())
+  .handler(async ({ context, data }) => {
     try {
       const q = await getQ();
       const s = await actor(q, context.userId, "sales");
       const sales = await q<{
         id: number;
+        /** The number on the paper the customer holds. A correction keeps it. */
+        paper_number: number;
         doc_date: string;
         customer_id: number;
         customer: string;
@@ -216,6 +218,7 @@ export const listSales = createServerFn({ method: "GET" })
         quantity_bags: number;
         /** Raw bags that left the store, with the ones that were cut as dust. */
         yard_bags: number;
+        dust_percent: string | null;
         bag_count: number | null;
         average_bag_kg: string | null;
         bag_type_id: number | null;
@@ -237,10 +240,10 @@ export const listSales = createServerFn({ method: "GET" })
         `select x.*, case when $1::boolean then x.charcoal_cost end as cost,
                 case when $2::boolean then (x.revenue - x.charcoal_cost - x.selling)::numeric(18,2)::text end as profit
            from (
-            select st.id, st.doc_date::text as doc_date, st.customer_id, c.name as customer, st.grade_id,
+            select st.id, plant_paper_number('Sale', st.id) as paper_number, st.doc_date::text as doc_date, st.customer_id, c.name as customer, st.grade_id,
                    g.name_en as grade, g.name_ar as grade_ar, g.code as grade_code,
                    st.bag_weight_kg::text as bag_weight_kg, st.quantity_bags::float8 as quantity_bags,
-                   coalesce(st.yard_bags, st.quantity_bags)::float8 as yard_bags, st.bag_count, st.average_bag_kg::text as average_bag_kg, st.bag_type_id, st.channel,
+                   coalesce(st.yard_bags, st.quantity_bags)::float8 as yard_bags, st.dust_percent::text as dust_percent, st.bag_count, st.average_bag_kg::text as average_bag_kg, st.bag_type_id, st.channel,
                    st.total_weight_tons::text as total_weight_tons, trim_scale(st.unit_price)::text as unit_price,
                    st.revenue, st.amount_paid::text as amount_paid, coalesce(p.amount, 0)::text as paid_with_sale,
                    p.wallet as paid_wallet, st.payment_method, st.notes, st.replaces_id,
@@ -256,9 +259,10 @@ export const listSales = createServerFn({ method: "GET" })
               join customers c on c.id = st.customer_id
               join charcoal_grades g on g.id = st.grade_id
               left join sale_payments p on p.sale_id = st.id and p.with_sale and p.reversed_on is null
-             where st.reversed_on is null) x
+             where st.reversed_on is null and ${inMonth("st.doc_date", 3)} and (not $4::boolean or st.amount_paid < st.revenue)
+             order by st.doc_date desc, st.id desc ${data?.unpaid ? "" : newestOnly(3)}) x
           order by x.doc_date desc, x.id desc`,
-        [can(s.role, "seeCost"), can(s.role, "seeProfit")],
+        [can(s.role, "seeCost"), can(s.role, "seeProfit"), data?.month ?? null, data?.unpaid ?? false],
       );
       const payments = await q<{
         id: number;
@@ -272,8 +276,9 @@ export const listSales = createServerFn({ method: "GET" })
         `select p.id, p.doc_date::text as doc_date, p.customer_id, c.name as customer, p.amount::text as amount,
                 p.payment_method, p.notes
            from customer_payments p join customers c on c.id = p.customer_id
-          where p.reversed_on is null
-          order by p.doc_date desc, p.id desc`,
+          where p.reversed_on is null and ${inMonth("p.doc_date")}
+          order by p.doc_date desc, p.id desc ${newestOnly()}`,
+        [data?.month ?? null],
       );
       return { sales, payments, balances: await customerBalances(q), seeCost: can(s.role, "seeCost") };
     } catch (e) {
@@ -281,65 +286,14 @@ export const listSales = createServerFn({ method: "GET" })
     }
   });
 
-export const listLabor = createServerFn({ method: "GET" })
+/** Every customer with what he owes. */
+export const listCustomers = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
     try {
       const q = await getQ();
-      const s = await actor(q, context.userId, "attendance");
-      const logs = await q<{
-        id: number;
-        doc_date: string;
-        worker: string;
-        attendance: string;
-        earned_rate: string;
-        bonus: string;
-        deduction: string;
-        computed_pay: string;
-        batch_id: number | null;
-      }>(
-        `select l.id, l.doc_date, w.name as worker, l.attendance, l.earned_rate, l.bonus, l.deduction,
-                l.computed_pay, l.batch_id
-         from daily_labor_logs l
-         join workers w on w.id = l.worker_id
-         order by l.doc_date desc, l.id desc limit 200`,
-      );
-      const payouts = await q<{
-        id: number;
-        doc_date: string;
-        worker: string;
-        amount: string;
-      }>(
-        `select p.id, p.doc_date, w.name as worker, p.amount from payroll_payouts p
-         join workers w on w.id = p.worker_id
-         where p.reversed_on is null
-         order by p.doc_date desc, p.id desc`,
-      );
-      const balances = await q<{ id: number; name: string; balance: string; rate: string }>(
-        `select w.id, w.name, w.base_daily_rate as rate,
-           (coalesce((select sum(case when direction='Credit' then amount else -amount end)
-                      from opening_balances o where o.party_type='Worker' and o.party_id=w.id),0)
-            + coalesce((select sum(computed_pay) from daily_labor_logs l where l.worker_id=w.id),0)
-            - coalesce((select sum(amount) from payroll_payouts p where p.worker_id=w.id and p.reversed_on is null),0)
-           )::text as balance
-         from workers w order by w.name`,
-      );
-      const hideMoney = !can(s.role, "seeMoney");
-      return {
-        logs: logs.map((r) => ({
-          ...r,
-          earned_rate: hideMoney ? null : r.earned_rate,
-          bonus: hideMoney ? null : r.bonus,
-          deduction: hideMoney ? null : r.deduction,
-          computed_pay: hideMoney ? null : r.computed_pay,
-        })),
-        payouts: hideMoney ? [] : payouts,
-        balances: balances.map((b) => ({
-          ...b,
-          balance: hideMoney ? null : b.balance,
-          rate: hideMoney ? null : b.rate,
-        })),
-      };
+      await actor(q, context.userId, "sales");
+      return customerBalances(q);
     } catch (e) {
       fail(e);
     }
@@ -347,7 +301,8 @@ export const listLabor = createServerFn({ method: "GET" })
 
 export const listExpenses = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
-  .handler(async ({ context }) => {
+  .validator(monthZ)
+  .handler(async ({ context, data }) => {
     try {
       const q = await getQ();
       await actor(q, context.userId, "expenses");
@@ -372,8 +327,9 @@ export const listExpenses = createServerFn({ method: "GET" })
          from expenses_ledger e
          join expense_categories c on c.id = e.category_id
          left join suppliers s on s.id = e.supplier_id
-         where e.reversed_on is null
-         order by e.doc_date desc, e.id desc`,
+         where e.reversed_on is null and ${inMonth("e.doc_date")}
+         order by e.doc_date desc, e.id desc ${newestOnly()}`,
+        [data?.month ?? null],
       );
     } catch (e) {
       fail(e);
@@ -382,7 +338,8 @@ export const listExpenses = createServerFn({ method: "GET" })
 
 export const listInventory = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
-  .handler(async ({ context }) => {
+  .validator(monthZ)
+  .handler(async ({ context, data }) => {
     try {
       const q = await getQ();
       const s = await actorAny(q, context.userId, ["chambers", "wood", "sales"]);
@@ -451,12 +408,13 @@ export const listInventory = createServerFn({ method: "GET" })
          from charcoal_purchases p
          join suppliers s on s.id = p.supplier_id
          join charcoal_grades g on g.id = p.grade_id
-         where p.reversed_on is null
-         order by p.doc_date desc, p.id desc`,
+         where p.reversed_on is null and ${inMonth("p.doc_date")}
+         order by p.doc_date desc, p.id desc ${newestOnly()}`,
+        [data?.month ?? null],
       );
       const batches = await q<{
         id: number;
-        chamber: string;
+        chamber_id: number;
         status: string;
         total_bags_produced: number | null;
         total_batch_cost: string | null;
@@ -464,11 +422,11 @@ export const listInventory = createServerFn({ method: "GET" })
         total_direct_cost: string | null;
         cost_per_bag: string | null;
       }>(
-        `select b.id, ch.name_en as chamber, b.status, b.total_bags_produced, b.total_batch_cost,
+        `select b.id, b.chamber_id, b.status, b.total_bags_produced, b.total_batch_cost,
                 b.fifo_wood_cost, b.total_direct_cost, b.cost_per_bag
          from production_batches b
-         join chambers ch on ch.id = b.chamber_id
-         order by b.id desc`,
+         where ${inMonth("coalesce(b.end_doc_date, b.start_doc_date)")} order by b.id desc ${newestOnly()}`,
+        [data?.month ?? null],
       );
       const hide = !can(s.role, "seeCost");
       return {
@@ -506,37 +464,10 @@ export const listInventory = createServerFn({ method: "GET" })
     }
   });
 
-export const listLedgers = createServerFn({ method: "GET" })
-  .middleware([authMiddleware])
-  .handler(async ({ context }) => {
-    try {
-      const q = await getQ();
-      await actor(q, context.userId, "ledgers");
-      const entries = await q<{
-        id: number;
-        doc_date: string;
-        source_type: string;
-        source_id: number;
-        memo: string;
-        lines: { account: string; debit: string; credit: string; memo: string }[] | null;
-      }>(
-        `select e.id, e.doc_date, e.source_type, e.source_id, e.memo, (
-            select json_agg(json_build_object('account', l.account_code, 'debit', l.debit, 'credit', l.credit, 'memo', l.memo) order by l.id)
-            from journal_lines l where l.entry_id = e.id
-          ) as lines
-         from journal_entries e
-         order by e.doc_date desc, e.id desc
-         limit 200`,
-      );
-      return { entries, accounts: ACCOUNTS };
-    } catch (e) {
-      fail(e);
-    }
-  });
-
 export const listDust = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
-  .handler(async ({ context }) => {
+  .validator(monthZ)
+  .handler(async ({ context, data }) => {
     try {
       const q = await getQ();
       const s = await actorAny(q, context.userId, ["chambers", "wood", "sales"]);
@@ -581,8 +512,9 @@ export const listDust = createServerFn({ method: "GET" })
            join customers c on c.id = st.customer_id
            join charcoal_grades g on g.id = st.grade_id
            left join sale_payments p on p.sale_id = st.id and p.with_sale and p.reversed_on is null
-          where g.code = 'fines' and st.reversed_on is null
-          order by st.doc_date desc, st.id desc`,
+          where g.code = 'fines' and st.reversed_on is null and ${inMonth("st.doc_date")}
+          order by st.doc_date desc, st.id desc ${newestOnly()}`,
+        [data?.month ?? null],
       );
       const hide = !can(s.role, "seeCost");
       const hideMoney = !can(s.role, "seeMoney");
@@ -642,11 +574,10 @@ export const getCustomerMovements = createServerFn({ method: "GET" })
       await actor(q, context.userId, "sales");
       const sales = (await customerMoves(q, data.customerId)).map((m) => ({
         id: m.id,
+        number: m.number,
         doc_date: m.docDate,
         kind: m.kind,
-        bags: m.bags,
         amount: m.amount,
-        paid: m.amount.startsWith("-") ? m.amount.slice(1) : "0.00",
       }));
       const customer = (
         await q<{ id: number; name: string; customer_type: string; phone: string }>(

@@ -1,3 +1,4 @@
+import { chooseLang, errorText, useLang } from "@/components/language";
 import { Button, Field, Input } from "@/components/ui";
 import { authClient, authEnabled, rememberBearer } from "@/lib/auth/client";
 import { SignInGate } from "@/lib/auth/gates";
@@ -18,20 +19,14 @@ export function AuthFrame({ children }: { children: ReactNode }) {
   );
 }
 
-export function KilnMark({ subtitle, title }: { subtitle?: string; title?: string }) {
-  const heading = title ?? "eid erp";
+function KilnMark({ subtitle }: { subtitle?: string }) {
+  const lang = useLang();
   return (
     <div>
-      <p className="nk-hero-title font-display text-4xl text-bone">
-        {heading === "eid erp" ? (
-          <>
-            eid <em>erp</em>
-          </>
-        ) : (
-          heading
-        )}
+      <p dir="ltr" className="nk-hero-title font-display text-4xl text-bone rtl:text-right">
+        eid <em>erp</em>
       </p>
-      <p className="nk-hero-sub mt-3 max-w-[62ch] text-base text-clay">{t("en", "tagline")}</p>
+      <p className="nk-hero-sub mt-3 max-w-[62ch] text-base text-clay">{t(lang, "tagline")}</p>
       {subtitle ? <p className="mt-3 text-sm text-mist">{subtitle}</p> : null}
     </div>
   );
@@ -39,9 +34,10 @@ export function KilnMark({ subtitle, title }: { subtitle?: string; title?: strin
 
 /** First paint while the session resolves — always contains visible title text. */
 export function AuthSplash() {
+  const lang = useLang();
   return (
     <AuthFrame>
-      <KilnMark subtitle="Opening the kiln books…" />
+      <KilnMark subtitle={t(lang, "openingBooks")} />
       <div className="mt-6 h-1 overflow-hidden rounded-[2px] bg-ash">
         <div className="nk-splash-bar h-full w-1/3 rounded-[2px] bg-ember" />
       </div>
@@ -70,12 +66,16 @@ function SignedInNote({ lang }: { lang: Lang }) {
 }
 
 function LoginCard() {
+  const lang = useLang();
   return (
     <>
-      <KilnMark title={t("en", "app")} />
-      <SignInGate fallback={<LoginForm lang="en" />}>
-        <SignedInNote lang="en" />
+      <KilnMark />
+      <SignInGate fallback={<LoginForm lang={lang} />}>
+        <SignedInNote lang={lang} />
       </SignInGate>
+      <button type="button" className="mt-6 text-sm text-clay hover:text-bone" onClick={() => chooseLang(lang === "ar" ? "en" : "ar")}>
+        {lang === "ar" ? "English" : "العربية"}
+      </button>
     </>
   );
 }
@@ -130,7 +130,7 @@ function LoginForm({ lang }: { lang: Lang }) {
       nav({ to: "/" });
     } catch (ex) {
       const raw = ex instanceof Error ? ex.message : "";
-      setErr(raw && raw !== "HTTPError" ? raw : "Sign-in did not reach the books. Try again.");
+      setErr(errorText(raw && raw !== "HTTPError" ? raw : "Sign-in did not reach the books. Try again."));
     } finally {
       setBusy(false);
     }
@@ -138,7 +138,7 @@ function LoginForm({ lang }: { lang: Lang }) {
 
   return (
     <div className="form-stack mt-6">
-      {!authEnabled ? <p className="text-sm text-rail-muted">Sign-in is disabled.</p> : null}
+      {!authEnabled ? <p className="text-sm text-rail-muted">{errorText("Sign-in is disabled")}</p> : null}
       <form onSubmit={submit} className="form-stack">
         <Field label={t(lang, "username")} tone="rail" error={userErr}>
           <Input

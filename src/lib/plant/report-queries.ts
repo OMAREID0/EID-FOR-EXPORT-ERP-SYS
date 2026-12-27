@@ -50,6 +50,17 @@ function table(columns: Column[], lines: Cell[][], last: Record<number, Cell> | 
   return { columns, rows, strong: [], total: last && rows.length > 1 ? total : null };
 }
 
+/** Adds the notebook and page of every line, when he typed any. */
+function withNotebook(report: ReportTable, notes: string[]): ReportTable {
+  if (!notes.some(Boolean)) return report;
+  return {
+    ...report,
+    columns: [...report.columns, text("notebook")],
+    rows: report.rows.map((row, i) => [...row, notes[i] || null]),
+    total: report.total && [...report.total, null],
+  };
+}
+
 /** part ÷ whole as a percent with one decimal. */
 function percent(part: bigint, whole: bigint): string | null {
   return whole === 0n ? null : formatScaled(divAway(part * 1000n, whole), 1);
@@ -77,18 +88,20 @@ const profit: Run = async (q, range) => {
   const rows: Cell[][] = [];
   for (const month of monthsOf(range.from, range.to)) {
     const c = await centerPnl(q, month);
-    if (c.pnl.revenue === 0n && c.pnl.totalCost === 0n && c.pnl.netProfit === 0n) continue;
+    const figures = [c.pnl.revenue, c.pnl.totalCost, c.pnl.netProfit, c.factory.profit, c.trading.profit, c.internalChange];
+    if (figures.every((v) => v === 0n)) continue;
     rows.push([
       month.from.slice(0, 7),
       formatCents(c.pnl.revenue),
       formatCents(c.factory.profit),
       formatCents(c.trading.profit),
-      formatCents(c.admin),
-      formatCents(c.internalChange),
+      // What is taken off has a minus, so a line adds up from left to right.
+      formatCents(-c.admin),
+      formatCents(-c.internalChange),
       formatCents(c.company),
       monthlyMarkup(c.pnl).afterTax,
       formatCents(c.pnl.corrections + c.pnl.separate),
-      formatCents(c.pnl.incomeTax),
+      formatCents(-c.pnl.incomeTax),
       formatCents(c.pnl.netProfit),
     ]);
   }
@@ -116,7 +129,7 @@ const ACCOUNT_EN: Record<string, string> = {
   "5500": "Factory assets, their monthly part", "5510": "Trading assets, their monthly part",
   "5600": "Office expenses", "5610": "Manager salaries", "5700": "Charcoal count differences", "5710": "Selling costs",
 };
-const accountName = (code: string, ar: string): Name => ({ en: ACCOUNT_EN[code] ?? code, ar });
+export const accountName = (code: string, ar: string): Name => ({ en: ACCOUNT_EN[code] ?? code, ar });
 const CENTER: Record<string, DictKey> = { Factory: "theFactory", Trading: "theTrading", Admin: "adminCosts" };
 
 /** What the period cost, by kind. The sum is the cost in the markup of the month. */
@@ -190,8 +203,10 @@ const cashFlow: Run = async (q, { from, to }) => {
     `select kind,
             sum(case when direction = 'Inflow' and not undone then amount when direction = 'Outflow' and undone then -amount else 0 end)::text as came,
             sum(case when direction = 'Outflow' and not undone then amount when direction = 'Inflow' and undone then -amount else 0 end)::text as went
-       from (select *, source_type ~ 'Revers(al|e)$' as undone, regexp_replace(source_type, 'Revers(al|e)$', '') as kind
-               from treasury_ledger where doc_date between $1 and $2) t
+       from (select r.*, source_type ~ 'Revers(al|e)$' as undone,
+                    case when exists (select 1 from owner_moves o where o.id = r.source_id and o.direction = 'Tax' and r.source_type ~ '^OwnerMove')
+                         then 'TaxPaid' else regexp_replace(source_type, 'Revers(al|e)$', '') end as kind
+               from treasury_ledger r where doc_date between $1 and $2) t
       where kind <> 'Transfer' group by kind order by kind`,
     [from, to],
   );
@@ -239,29 +254,27 @@ const suppliers: Run = async (q, args) =>
   );
 
 function statement(moves: PartyMove[], { from, to }: ReportArgs): ReportTable {
-  let balance = 0n;
-  const rows: Cell[][] = [];
-  for (const m of moves) {
-    if (m.docDate > to) continue;
-    if (m.docDate >= from && !rows.length) rows.push([from, word("balanceBefore"), null, null, null, formatCents(balance)]);
+  const before = moves.filter((m) => m.docDate < from);
+  const shown = moves.filter((m) => m.docDate >= from && m.docDate <= to);
+  let balance = before.reduce((sum, m) => sum + parseCents(m.amount), 0n);
+  const rows: Cell[][] = [[from, word("balanceBefore"), null, null, null, formatCents(balance)]];
+  for (const m of shown) {
     const amount = parseCents(m.amount);
     balance += amount;
-    if (m.docDate < from) continue;
     rows.push([
       m.docDate,
       docName(m.kind),
-      m.id,
+      m.number,
       amount > 0n ? formatCents(amount) : null,
       amount < 0n ? formatCents(-amount) : null,
       formatCents(balance),
     ]);
   }
-  if (!rows.length) rows.push([from, word("balanceBefore"), null, null, null, formatCents(balance)]);
   const columns = [
     { head: "docDate", kind: "date" } as const, text("description"), text("numberShort"), cash("added"), cash("taken"),
     noSum(cash("balance")),
   ];
-  return table(columns, rows, { 5: formatCents(balance) });
+  return withNotebook(table(columns, rows, { 5: formatCents(balance) }), ["", ...shown.map((m) => m.notebook)]);
 }
 
 const needParty = (args: ReportArgs) => args.partyId ?? 0;
@@ -269,7 +282,7 @@ const supplierStatement: Run = async (q, args) => statement(await supplierMoves(
 const customerStatement: Run = async (q, args) => statement(await customerMoves(q, needParty(args)), args);
 
 /** Money paid on an invoice is taken off that invoice. Money paid on account goes to the oldest one. */
-export function ageDebts(moves: PartyMove[], day: string) {
+export function ageDebts(moves: PartyMove[], day: string, today = day) {
   const people = new Map<number, { name: string; invoices: Map<string, { date: string; left: Cents }>; spare: Cents }>();
   for (const m of moves) {
     if (m.docDate > day) continue;
@@ -285,7 +298,7 @@ export function ageDebts(moves: PartyMove[], day: string) {
     // An advance can come before its invoice. The debt is as old as the invoice.
     const isInvoice = m.kind === "Sale" || m.kind === "Export" || key === "Opening";
     person.invoices.set(key, {
-      date: isInvoice ? m.docDate : (held?.date ?? m.docDate),
+      date: isInvoice ? m.since : (held?.date ?? m.since),
       left: (held?.left ?? 0n) + amount,
     });
   }
@@ -299,7 +312,7 @@ export function ageDebts(moves: PartyMove[], day: string) {
       if (invoice.left <= 0n) continue;
       const covered = spare > invoice.left ? invoice.left : spare > 0n ? spare : 0n;
       spare -= covered;
-      const age = dayNumber(day) - dayNumber(invoice.date);
+      const age = dayNumber(today < day ? today : day) - dayNumber(invoice.date);
       buckets[age <= 30 ? 0 : age <= 60 ? 1 : age <= 90 ? 2 : 3]! += invoice.left - covered;
     }
     return { name: person.name, buckets, advance: spare };
@@ -309,7 +322,7 @@ export function ageDebts(moves: PartyMove[], day: string) {
 const customers: Run = async (q, { to }) =>
   table(
     [text("customer"), cash("days30"), cash("days60"), cash("days90"), cash("daysMore"), cash("paidAhead"), cash("balance")],
-    ageDebts(await customerMoves(q), to)
+    ageDebts(await customerMoves(q), to, localTodayISO())
       .map((p) => ({ ...p, balance: p.buckets.reduce((sum, b) => sum + b, 0n) - p.advance }))
       .filter((p) => p.balance !== 0n || p.advance !== 0n)
       .sort((a, b) => (b.balance > a.balance ? 1 : -1))
@@ -320,10 +333,10 @@ const customers: Run = async (q, { to }) =>
 
 const woodPrices: Run = async (q, { from, to }) => {
   const rows = await q<{ month: string; supplier: string; en: string; ar: string; tons: string; wood: string; unloading: string }>(
-    `select to_char(d.doc_date, 'YYYY-MM') as month, s.name as supplier, t.name_en as en, t.name_ar as ar,
+    `select to_char(plant_day_of('WoodDelivery', d.id, d.doc_date), 'YYYY-MM') as month, s.name as supplier, t.name_en as en, t.name_ar as ar,
             sum(d.weight_tons)::text as tons, sum(d.total_amount)::text as wood, sum(d.unloading_cost)::text as unloading
        from wood_deliveries d join suppliers s on s.id = d.supplier_id join wood_types t on t.id = d.wood_type_id
-      where d.reversed_on is null and d.doc_date between $1 and $2
+      where d.reversed_on is null and plant_day_of('WoodDelivery', d.id, d.doc_date) between $1 and $2
       group by 1, 2, 3, 4 order by 3, 1, 2`,
     [from, to],
   );
@@ -444,7 +457,8 @@ const kilns: Run = async (q, args) => {
   const runs = await closedRuns(q, args);
   const repairs = await q<{ kiln: number; v: string }>(
     `select chamber_id as kiln, sum(amount)::text as v from expenses_ledger
-      where chamber_id is not null and batch_id is null and reversed_on is null and doc_date between $1 and $2 group by 1`,
+      where chamber_id is not null and batch_id is null and reversed_on is null
+        and plant_day_of('Expense', id, doc_date) between $1 and $2 group by 1`,
     [args.from, args.to],
   );
   const chambers = await q<{ id: number; en: string; ar: string }>(`select id, name_en as en, name_ar as ar from chambers order by id`);
@@ -478,13 +492,15 @@ const paySheet: Run = async (q, { from, to }) => {
   }>(
     `select w.name, coalesce(l.days, 0)::text as days, coalesce(l.nights, 0)::int as nights, coalesce(l.earned, 0)::text as earned,
             coalesce(l.bonus, 0)::text as bonus, coalesce(l.deduction, 0)::text as deduction, coalesce(l.pay, 0)::text as pay,
-            (select coalesce(sum(p.amount), 0) from payroll_payouts p
-              where p.worker_id = w.id and p.reversed_on is null and p.doc_date between $1 and $2)::text as paid,
+            -- A payout that was taken back counts until that day, as in the ledger.
+            (select coalesce(sum(case when p.doc_date between $1 and $2 then p.amount else 0 end
+                               - case when p.reversed_on between $1 and $2 then p.amount else 0 end), 0)
+               from payroll_payouts p where p.worker_id = w.id)::text as paid,
             ((select coalesce(sum(case direction when 'Credit' then amount else -amount end), 0) from opening_balances
                where party_type = 'Worker' and party_id = w.id and doc_date <= $2)
            + (select coalesce(sum(computed_pay), 0) from daily_labor_logs where worker_id = w.id and doc_date <= $2)
            - (select coalesce(sum(amount), 0) from payroll_payouts
-               where worker_id = w.id and reversed_on is null and doc_date <= $2))::text as owed
+               where worker_id = w.id and doc_date <= $2 and (reversed_on is null or reversed_on > $2)))::text as owed
        from workers w
        left join lateral (select sum(case attendance when 'Full' then 1 when 'Half' then 0.5 else 0 end) as days,
                                  count(*) filter (where night_shift) as nights, sum(earned_rate) as earned, sum(bonus) as bonus,
@@ -604,41 +620,49 @@ const sortingRatios: Run = async (q, { from, to }) => {
 /* ─────────────── sales and containers ─────────────── */
 
 type Sold = {
-  id: number; container: boolean; date: string; customer: string; grade: Cell; channel: Cell; tons: bigint;
-  revenue: Cents; goods: Cents; costs: Cents;
+  number: number; container: boolean; date: string; customer: string; grade: Cell; channel: Cell; tons: bigint;
+  revenue: Cents; goods: Cents; costs: Cents; notebook: string;
 };
+/** Containers by the day of their invoice. */
+const invoicedBoxes = (q: Q, { from, to }: { from: string; to: string }) =>
+  q<{ id: number; number: string; paper: number; date: string; customer: string; kg: string; notebook: string }>(
+    `select e.id, e.container_number as number, plant_paper_number('ExportInvoice', i.id) as paper, i.source_note as notebook, d.day::text as date, c.name as customer,
+            (select coalesce(sum(p.line_net_kg), 0) from export_pack_lines p where p.shipment_id = e.id)::text as kg
+       from export_invoices i join export_shipments e on e.id = i.shipment_id join customers c on c.id = e.customer_id
+       cross join lateral (select plant_day_of('ExportInvoice', i.id, i.doc_date) as day) d
+      where i.reversed_on is null and d.day between $1 and $2 order by d.day, i.id`,
+    [from, to],
+  );
+
 const CHANNEL: Record<SaleChannel, DictKey> = { Shop: "channelShop", Local: "channelLocal", Export: "channelExport" };
 
 /** Sales by their day, and containers by the day of their invoice with what came since. */
 async function sold(q: Q, { from, to }: { from: string; to: string }): Promise<Sold[]> {
   const sales = await q<{
-    id: number; date: string; customer: string; en: string; ar: string; channel: SaleChannel; tons: string; revenue: string;
-    charcoal_cost: string; selling: string;
+    paper: number; date: string; customer: string; en: string; ar: string; channel: SaleChannel; tons: string; revenue: string;
+    charcoal_cost: string; selling: string; notebook: string;
   }>(
-    `select st.id, st.doc_date::text as date, c.name as customer, g.name_en as en, g.name_ar as ar, st.channel,
+    `select plant_paper_number('Sale', st.id) as paper, st.source_note as notebook, d.day::text as date, c.name as customer, g.name_en as en, g.name_ar as ar, st.channel,
             st.total_weight_tons::text as tons, st.revenue::text as revenue, f.charcoal_cost::text as charcoal_cost, f.selling::text as selling
        from sales_transactions st join customers c on c.id = st.customer_id join charcoal_grades g on g.id = st.grade_id ${SALE_FIGURES}
-      where st.reversed_on is null and st.doc_date between $1 and $2 order by st.doc_date, st.id`,
+       cross join lateral (select plant_day_of('Sale', st.id, st.doc_date) as day) d
+      where st.reversed_on is null and d.day between $1 and $2 order by d.day, st.id`,
     [from, to],
   );
-  const boxes = await q<{ id: number; date: string; customer: string; kg: string }>(
-    `select e.id, i.doc_date::text as date, c.name as customer,
-            (select coalesce(sum(p.line_net_kg), 0) from export_pack_lines p where p.shipment_id = e.id)::text as kg
-       from export_invoices i join export_shipments e on e.id = i.shipment_id join customers c on c.id = e.customer_id
-      where i.reversed_on is null and i.doc_date between $1 and $2 order by i.doc_date, i.id`,
-    [from, to],
-  );
+  const boxes = await invoicedBoxes(q, { from, to });
   const figures = await containerFigures(q, boxes.map((b) => b.id));
   return [
     ...sales.map((s) => ({
-      id: s.id, container: false, date: s.date, customer: s.customer, grade: { en: s.en, ar: s.ar }, channel: word(CHANNEL[s.channel]),
+      number: s.paper, container: false, date: s.date, customer: s.customer, grade: { en: s.en, ar: s.ar }, channel: word(CHANNEL[s.channel]),
       tons: scaled(s.tons, 4), revenue: money(s.revenue), goods: money(s.charcoal_cost), costs: money(s.selling),
+      notebook: s.notebook,
     })),
     ...boxes.map((b) => {
       const f = figures.get(b.id)!;
       return {
-        id: b.id, container: true, date: b.date, customer: b.customer, grade: word("openContainers"), channel: word("openContainers"),
+        number: b.paper, container: true, date: b.date, customer: b.customer, grade: word("openContainers"), channel: word("openContainers"),
         tons: scaled(b.kg, 3) / 100n, revenue: f.revenue + f.exchange + f.rebates, goods: f.goods, costs: f.costs,
+        notebook: b.notebook,
       };
     }),
   ];
@@ -674,21 +698,16 @@ const soldBy = (head: DictKey, of: (s: Sold) => Cell): Run => async (q, args) =>
 const salesByInvoice: Run = async (q, args) => {
   const list = await sold(q, args);
   list.sort((a, b) => a.date.localeCompare(b.date));
-  return table(
+  const report = table(
     [{ head: "docDate", kind: "date" }, text("numberShort"), text("customer"), text("channel"), text("grade"), ...SOLD_COLUMNS],
-    list.map((s) => [s.date, s.id, s.customer, s.channel, s.container ? null : s.grade, ...soldCells([s])]),
+    list.map((s) => [s.date, s.number, s.customer, s.channel, s.container ? null : s.grade, ...soldCells([s])]),
     { 10: soldCells(list)[5]! },
   );
+  return withNotebook(report, list.map((s) => s.notebook));
 };
 
 const containers: Run = async (q, { from, to }) => {
-  const boxes = await q<{ id: number; number: string; customer: string; date: string; kg: string }>(
-    `select e.id, e.container_number as number, c.name as customer, i.doc_date::text as date,
-            (select coalesce(sum(p.line_net_kg), 0) from export_pack_lines p where p.shipment_id = e.id)::text as kg
-       from export_invoices i join export_shipments e on e.id = i.shipment_id join customers c on c.id = e.customer_id
-      where i.reversed_on is null and i.doc_date between $1 and $2 order by i.doc_date, i.id`,
-    [from, to],
-  );
+  const boxes = await invoicedBoxes(q, { from, to });
   const figures = await containerFigures(q, boxes.map((b) => b.id));
   const cost = (id: number) => figures.get(id)!.goods + figures.get(id)!.costs;
   const all = boxes.reduce((sum, b) => ({ cost: sum.cost + cost(b.id), profit: sum.profit + figures.get(b.id)!.profit }), { cost: 0n, profit: 0n });
@@ -718,7 +737,8 @@ const rebates: Run = async (q, { from, to }) => {
         and (e.expected_rebate > 0 or exists (select 1 from export_rebates r where r.shipment_id = e.id and r.reversed_on is null))
      union all
      select null, null, null, null, '0', sum(r.amount)::text from export_rebates r
-      where r.shipment_id is null and r.reversed_on is null and r.doc_date between $1 and $2 having count(*) > 0
+      where r.shipment_id is null and r.reversed_on is null and plant_day_of('Rebate', r.id, r.doc_date) between $1 and $2
+     having count(*) > 0
       order by 4, 2`,
     [from, to],
   );
@@ -739,9 +759,13 @@ const rebates: Run = async (q, { from, to }) => {
 const assets: Run = async (q, { to }) => {
   const rows = await q<{ name: string; center: string; bought: string; life: number | null; value: string; taken: string }>(
     `select a.name, a.center, a.doc_date::text as bought, a.life_months as life, a.value::text as value,
-            (select coalesce(sum(d.amount), 0) from asset_depreciation d where d.asset_id = a.id and d.month <= $1)::text as taken
+            -- What closed months took moved on to the asset that was typed in its place.
+            (with recursive same(id) as (select a.id union all select n.id from fixed_assets n join same s on n.replaces_id = s.id)
+             select coalesce(sum(d.amount), 0) from asset_depreciation d
+              where d.asset_id in (select id from same) and (d.month + interval '1 month')::date - 1 <= $1)::text as taken
        from fixed_assets a
-      where a.reversed_on is null and a.doc_date <= $1 and (a.disposed_on is null or a.disposed_on > $1) order by a.id`,
+      where a.doc_date <= $1 and (a.reversed_on is null or a.reversed_on > $1) and (a.disposed_on is null or a.disposed_on > $1)
+      order by a.id`,
     [to],
   );
   return table(

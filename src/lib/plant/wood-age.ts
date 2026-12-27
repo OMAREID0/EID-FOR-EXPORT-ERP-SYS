@@ -1,4 +1,5 @@
 import { PlantError } from "./errors.ts";
+import type { Lang } from "./i18n.ts";
 
 export const AGE_INPUT_UNITS = ["NOW", "DAYS", "WEEKS", "MONTHS"] as const;
 export type AgeInputUnit = (typeof AGE_INPUT_UNITS)[number];
@@ -91,10 +92,10 @@ export function ageBucket(days: number): string {
   return b?.id ?? ">365";
 }
 
-/** Display from cut_date → today, calendar parts. Sort keys stay cut_date. */
-export function formatCalendarAge(cutDate: string, today: string): string {
+/** From the cut date to today, as "2 months 5 days" or "شهران و5 أيام". */
+export function formatCalendarAge(cutDate: string, today: string, lang: Lang = "en"): string {
   const days = ageDaysNow(cutDate, today);
-  if (days === 0) return "0 days";
+  if (days === 0) return lang === "ar" ? "اليوم" : "0 days";
   const { y, m, d } = parseIsoDate(today);
   const c = parseIsoDate(cutDate);
   let dd = d - c.d;
@@ -110,11 +111,13 @@ export function formatCalendarAge(cutDate: string, today: string): string {
     yy -= 1;
     mm += 12;
   }
-  const parts: string[] = [];
-  if (yy > 0) parts.push(`${yy} year${yy === 1 ? "" : "s"}`);
-  if (mm > 0) parts.push(`${mm} month${mm === 1 ? "" : "s"}`);
-  if (dd > 0 || parts.length === 0) parts.push(`${dd} day${dd === 1 ? "" : "s"}`);
-  return parts.join(" ");
+  const parts = [
+    { n: yy, en: "year", ar: ["سنة", "سنتان", "سنوات", "سنة"] },
+    { n: mm, en: "month", ar: ["شهر", "شهران", "شهور", "شهرًا"] },
+    { n: dd, en: "day", ar: ["يوم", "يومان", "أيام", "يومًا"] },
+  ].filter((part) => part.n > 0);
+  if (lang === "en") return parts.map(({ n, en }) => `${n} ${en}${n === 1 ? "" : "s"}`).join(" ");
+  return parts.map(({ n, ar }) => (n === 1 ? ar[0] : n === 2 ? ar[1] : `${n} ${n <= 10 ? ar[2] : ar[3]}`)).join(" و");
 }
 
 export function normalizeCutAge(input: CutAgeIn): CutAge {

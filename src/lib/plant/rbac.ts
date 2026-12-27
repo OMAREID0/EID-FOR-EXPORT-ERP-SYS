@@ -21,6 +21,8 @@ export type Permission =
   | "settings"
   | "startBatch"
   | "closeBatch"
+  | "daily"
+  | "monthClose"
   | "dashboard";
 
 const ADMIN: Permission[] = [
@@ -44,6 +46,8 @@ const ADMIN: Permission[] = [
   "settings",
   "startBatch",
   "closeBatch",
+  "daily",
+  "monthClose",
   "dashboard",
 ];
 
@@ -105,6 +109,7 @@ export function primaryNav(role: Role): { to: string; key: string }[] {
 export function navFor(role: Role): { to: string; key: string; child?: boolean }[] {
   const items: { to: string; key: string; need: Permission | Permission[]; child?: boolean }[] = [
     { to: "/", key: "home", need: role === "SiteSupervisor" ? "chambers" : "dashboard" },
+    { to: "/daily", key: "dailyEntry", need: "daily" },
     { to: "/chambers", key: "chambers", need: "chambers" },
     { to: "/attendance", key: "labor", need: "attendance" },
     { to: "/wood", key: "wood", need: "wood" },
@@ -118,6 +123,7 @@ export function navFor(role: Role): { to: string; key: string; child?: boolean }
     { to: "/treasury", key: "treasury", need: "treasury" },
     { to: "/assets", key: "assets", need: "treasury", child: true },
     { to: "/reports", key: "reports", need: "reports" },
+    { to: "/close", key: "monthClose", need: "monthClose" },
     { to: "/staff", key: "staff", need: "users" },
     { to: "/settings", key: "settings", need: "settings" },
   ];

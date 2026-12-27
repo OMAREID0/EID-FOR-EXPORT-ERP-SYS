@@ -32,3 +32,11 @@ export async function insertCustomer(
     warning: dup[0] ? "Another customer already has this name." : null,
   };
 }
+
+/** Shop buyers whose names nobody writes down share one customer. The owner can rename it. */
+export async function ensureWalkIn(q: Q): Promise<void> {
+  await q(
+    `insert into customers (name, customer_type, walk_in)
+     select 'زبائن المحل', 'Local', true where not exists (select 1 from customers where walk_in)`,
+  );
+}

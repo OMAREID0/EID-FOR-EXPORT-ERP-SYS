@@ -9,13 +9,16 @@ import {
   accountBalance,
   addBatchDirectCost,
   addPurchaseCost,
+  buyPacking,
   cancelDocument,
   cancelLoad,
   correctCharcoalPurchase,
+  correctPacking,
   correctPlain,
   correctSale,
   correctWoodDelivery,
   countCharcoal,
+  countPacking,
   createContainer,
   finishBatch,
   postCharcoalPurchase,
@@ -30,6 +33,7 @@ import {
   postWoodDelivery,
   reopenBatch,
   reverseJournal,
+  savePackingItem,
   setBatchStatus,
   setStepDate,
   settleWoodPile,
@@ -70,7 +74,7 @@ async function books() {
     bag: await id(`select id from bag_types where weight_kg = 20 order by id limit 1`),
   };
   const closeMarch = async () =>
-    closePeriod(q, { periodId: await id(`select id from fiscal_periods where code = '2026-03'`), mode: "HardClosed", closedBy: "test" });
+    closePeriod(q, { periodId: await id(`select id from fiscal_periods where code = '2026-03'`), closedBy: "test" });
   const net = async (range: typeof march | typeof all = all) => (await companyPnl(q, range)).netProfit;
   return { ...b, closeMarch, net };
 }
@@ -360,6 +364,67 @@ describe("correcting bought charcoal after some was sold", () => {
   });
 });
 
+describe("a purchase that was counted and then corrected", () => {
+  it("asks for the charcoal to be counted again, and that puts the books right", async () => {
+    const b = await books();
+    const buy = (bags: number, pricePerBag = "100") => ({
+      ...by, docDate: "2026-03-05", supplierId: b.s1, gradeId: b.grade, bagWeightKg: "20", bags, pricePerBag, paymentMethod: "CreditOnAccount" as const,
+    });
+    const count = () => countCharcoal(b.q, { docDate: "2026-03-20", gradeId: b.grade, bagWeightKg: "20", counted: "100", userId: "test", role: "Admin" });
+    const { id } = await postCharcoalPurchase(b.q, buy(90));
+    await count();
+    const priced = await correctCharcoalPurchase(b.q, id, buy(90, "110"));
+    assert.equal("countAgain" in priced && priced.countAgain, false);
+    const made = await correctCharcoalPurchase(b.q, priced.id, buy(100));
+    assert.equal("countAgain" in made && made.countAgain, true);
+    await count();
+    const [store] = await b.q(`select sum(bags_remaining)::float8 as bags, sum(value_piastres)::text as value from charcoal_lots`);
+    assert.deepEqual(store, { bags: 100, value: "1000000" });
+    assert.equal(await b.net(), 0n);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("asks for the empty bags to be counted again", async () => {
+    const b = await books();
+    const { id: itemId } = await savePackingItem(b.q, { name: "sack", bagTypeId: null });
+    const buy = (quantity: number, totalAmount = "4000") => ({
+      ...by, docDate: "2026-03-02", itemId, quantity, totalAmount, paymentMethod: "CreditOnAccount" as const, supplierId: b.s1,
+    });
+    const count = () => countPacking(b.q, { docDate: "2026-03-10", itemId, counted: 400, createdBy: "test" });
+    const { id } = await buyPacking(b.q, buy(500));
+    await count();
+    const priced = await correctPacking(b.q, id, buy(500, "3000"));
+    assert.equal("countAgain" in priced && priced.countAgain, false);
+    const made = await correctPacking(b.q, priced.id, buy(400));
+    assert.equal("countAgain" in made && made.countAgain, true);
+    await count();
+    assert.deepEqual(await b.q(`select quantity, value_piastres::text as value from packing_items`), [{ quantity: 400, value: "400000" }]);
+    assert.equal(await b.net(), 0n);
+    await assertBooksSurviveBackup(b.q);
+  });
+});
+
+describe("goods dated before they came", () => {
+  it("are taken, and the program says that a date looks wrong", async () => {
+    const b = await books();
+    await postCharcoalPurchase(b.q, {
+      ...by, docDate: "2026-03-05", supplierId: b.s1, gradeId: b.grade, bagWeightKg: "20", bags: 100, pricePerBag: "100", paymentMethod: "CreditOnAccount",
+    });
+    assert.equal((await postSale(b.q, sale(b, { docDate: "2026-03-04", quantityBags: 10 }))).tooEarly, true);
+    assert.equal((await postSale(b.q, sale(b, { docDate: "2026-03-05", quantityBags: 10 }))).tooEarly, false);
+    // The wood that was there is burned first, although the wood that came later is older.
+    await postWoodDelivery(b.q, truck(b, { weightTons: "5" }));
+    await postWoodDelivery(b.q, truck(b, { docDate: "2026-03-06", weightTons: "5", ageUnit: "DAYS", ageValue: 60, pricePerTon: "2000" }));
+    const start = (chamberId: number, tons: string) =>
+      startLine(b.q, { chamberIds: [chamberId], species: [{ woodTypeId: b.lemon, tons }], startDocDate: "2026-03-04", createdBy: "test" });
+    assert.equal((await start(1, "3")).tooEarly, false);
+    assert.equal((await start(2, "3")).tooEarly, true);
+    const costs = await b.q<{ v: string }>(`select fifo_wood_cost::text as v from production_batches order by id`);
+    assert.deepEqual(costs, [{ v: "3000.00" }, { v: "4000.00" }]);
+    await assertBooksSurviveBackup(b.q);
+  });
+});
+
 describe("correcting a sale", () => {
   it("keeps the later payments, and gives late costs back with the bags", async () => {
     const b = await books();
@@ -577,6 +642,57 @@ describe("a sale of raw charcoal that lost a part as dust", () => {
     assert.equal(revenue, "3400.00");
     // A sale typed today is not cut.
     assert.equal((await postSale(b.q, sale(b, typed))).revenue, "8000.00");
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("cuts the usual part of the new number of bags", async () => {
+    const b = await books();
+    await b.q(`update company_settings set sift_percent = 15 where id = 1`);
+    await postCharcoalPurchase(b.q, {
+      ...by, docDate: "2026-03-05", supplierId: b.s1, gradeId: b.grade, bagWeightKg: "20", bags: 500, pricePerBag: "100", paymentMethod: "CreditOnAccount",
+    });
+    // 15% of 4 bags is one whole bag, which is not 15% of 40.
+    for (const [typed, right, revenue] of [[4, 40, "6800.00"], [3, 30, "5000.00"], [10, 100, "17000.00"]] as const) {
+      const { id } = await postSale(b.q, sale(b, { quantityBags: typed }));
+      const fixed = await correctSale(b.q, id, sale(b, { quantityBags: right }));
+      assert.equal(fixed.revenue, revenue);
+      await cancelDocument(b.q, { kind: "Sale", id: fixed.id, createdBy: "test", reason: "" });
+    }
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("leaves its dust at the price of the other bags when a cost is put right later", async () => {
+    const fines = async (b: Books) =>
+      b.q<{ bags: string; value: string }>(
+        `select l.bags_remaining::float8::text as bags, l.value_piastres::text as value from charcoal_lots l
+           join charcoal_grades g on g.id = l.grade_id where g.code = 'fines' and l.bags_remaining > 0`,
+      );
+    for (const typed of ["1000", "50"]) {
+      const b = await books();
+      await b.q(`update company_settings set sift_percent = 15 where id = 1`);
+      const buy = (pricePerBag: string) => ({
+        ...by, docDate: "2026-03-05", supplierId: b.s1, gradeId: b.grade, bagWeightKg: "20", bags: 100, pricePerBag, paymentMethod: "CreditOnAccount" as const,
+      });
+      const { id } = await postCharcoalPurchase(b.q, buy(typed));
+      await postSale(b.q, sale(b, { quantityBags: 40 }));
+      await correctCharcoalPurchase(b.q, id, buy("100"));
+      // 34 of the 40 bags are on the invoice, and 6 are dust.
+      const p = await companyPnl(b.q, march);
+      assert.deepEqual([p.revenue, p.cogs], [6_800_00n, 3_400_00n], typed);
+      assert.deepEqual(await fines(b), [{ bags: "6", value: "60000" }]);
+      const dust = await b.id(`select id from charcoal_grades where code = 'fines'`);
+      await postSale(b.q, sale(b, { docDate: "2026-04-05", gradeId: dust, quantityBags: 6, unitPrice: "20" }));
+      assert.equal((await companyPnl(b.q, april)).operatingProfit, -480_00n);
+      await assertBooksSurviveBackup(b.q);
+    }
+    const b = await books();
+    await b.q(`update company_settings set sift_percent = 15 where id = 1`);
+    const { id } = await postWoodDelivery(b.q, truck(b, { pricePerTon: "500" }));
+    await run(b);
+    await postSale(b.q, sale(b, { quantityBags: 100 }));
+    await correctWoodDelivery(b.q, id, truck(b));
+    assert.equal((await companyPnl(b.q, march)).cogs, 8_500_00n);
+    assert.deepEqual(await fines(b), [{ bags: "15", value: "150000" }]);
     await assertBooksSurviveBackup(b.q);
   });
 

@@ -15,8 +15,10 @@ import {
   Flame,
   Home,
   Landmark,
+  LockKeyhole,
   Logs,
   Menu,
+  NotebookPen,
   Settings,
   Ship,
   Truck,
@@ -24,11 +26,13 @@ import {
   Wallet,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { chooseLang } from "./language";
 import { PlantState, useNav, usePlant } from "./plant-state";
 import { Button } from "./ui";
 
 const ICONS: Record<string, typeof Home> = {
   home: Home,
+  dailyEntry: NotebookPen,
   chambers: Flame,
   attendance: Users,
   attendanceLabor: Factory,
@@ -45,9 +49,12 @@ const ICONS: Record<string, typeof Home> = {
   treasury: Wallet,
   assets: Landmark,
   reports: FileSpreadsheet,
+  monthClose: LockKeyhole,
   staff: Users,
   settings: Settings,
 };
+
+const ROLE_NAME = { Admin: "admin", Accountant: "accountant", SiteSupervisor: "supervisor" } as const;
 
 function ShellInner({ children }: { children: ReactNode }) {
   const { user, isPending } = useCurrentUserState();
@@ -61,7 +68,7 @@ function ShellInner({ children }: { children: ReactNode }) {
 }
 
 function LoadedShell({ children }: { children: ReactNode }) {
-  const { tr, boot, loading, error, role } = usePlant();
+  const { tr, lang, boot, loading, error, role } = usePlant();
   const items = useNav();
   const path = useRouterState({ select: (s) => s.location.pathname });
   const [more, setMore] = useState(false);
@@ -82,7 +89,8 @@ function LoadedShell({ children }: { children: ReactNode }) {
       const next = {
         top: active.offsetTop,
         height: active.offsetHeight,
-        left: active.offsetLeft,
+        // The mark sits where the line of text begins.
+        left: getComputedStyle(nav).direction === "rtl" ? active.offsetLeft + active.offsetWidth - 2 : active.offsetLeft,
         on: true,
       };
       setMark((prev) =>
@@ -111,7 +119,7 @@ function LoadedShell({ children }: { children: ReactNode }) {
       <div className="grid min-h-dvh place-items-center bg-bg px-6 text-center">
         <div>
           <p className="font-display text-3xl tracking-tight text-ink">{tr("app")}</p>
-          <p className="mt-1 text-sm text-ink-soft">{tr("demoPinned")}</p>
+          <p className="mt-1 text-sm text-ink-soft">{tr("openingBooks")}</p>
         </div>
       </div>
     );
@@ -161,7 +169,7 @@ function LoadedShell({ children }: { children: ReactNode }) {
           })}
         </nav>
         <div className="plant-aside-foot">
-          {tr("actingAs")} {role}
+          {tr("actingAs")} {tr(ROLE_NAME[role])}
           {demo ? <span className="ms-2 rounded-full bg-ember/20 px-2 py-0.5 text-[10px] text-ember">{tr("demoChip")}</span> : null}
         </div>
       </aside>
@@ -176,7 +184,14 @@ function LoadedShell({ children }: { children: ReactNode }) {
               {tr("demoChip")}
             </span>
           ) : null}
-          <UserButton />
+          <button
+            type="button"
+            className="inline-flex min-h-11 items-center px-3 text-sm text-clay hover:text-bone"
+            onClick={() => chooseLang(lang === "ar" ? "en" : "ar")}
+          >
+            {lang === "ar" ? "English" : "العربية"}
+          </button>
+          <UserButton signOutText={tr("signOut")} />
         </div>
       </header>
 

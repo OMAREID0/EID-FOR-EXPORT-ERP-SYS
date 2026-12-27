@@ -1,3 +1,4 @@
+import { errorText, isolate } from "@/components/language";
 import { AppShell } from "@/components/shell";
 import { CorrectNote, PayField, RowActions, useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
@@ -5,7 +6,7 @@ import { Button, Card, CardGrid, DateInput, Field, Input, Modal, Money, PageHead
 import { methodName } from "@/components/wallet-options";
 import { createWorker, getAttendanceMonth, saveLabor, savePayroll, updateWorker } from "@/lib/plant/api";
 import { formatCents, parseCents } from "@/lib/plant/decimal";
-import type { DictKey } from "@/lib/plant/i18n";
+import { type DictKey, MONTH_NAMES } from "@/lib/plant/i18n";
 import { formatLaborTargets, type LaborTarget, parseLaborTargets } from "@/lib/plant/labor-targets";
 import { ATTENDANCE, type Attendance, type CashMethod } from "@/lib/plant/types";
 import { cn } from "@/lib/utils";
@@ -75,7 +76,7 @@ function daysInMonth(year: number, month: number) {
 }
 
 function LaborSheet() {
-  const { tr, allow, reload } = usePlant();
+  const { tr, lang, allow, reload } = usePlant();
   const now = new Date();
   const [year, setYear] = useState(now.getFullYear());
   const [month, setMonth] = useState(now.getMonth() + 1);
@@ -95,7 +96,7 @@ function LaborSheet() {
   }
 
   useEffect(() => {
-    void load().catch((e) => toast.error(String(e.message ?? e)));
+    void load().catch((e) => toast.error(errorText(e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [year, month]);
 
@@ -123,23 +124,20 @@ function LaborSheet() {
     todayCol.current?.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
   }, [year, month, dayIso, todayIso]);
 
-  const weekday = ["S", "M", "T", "W", "T", "F", "S"];
+  const weekday = lang === "ar" ? ["أحد", "إثنين", "ثلاثاء", "أربعاء", "خميس", "جمعة", "سبت"] : ["S", "M", "T", "W", "T", "F", "S"];
 
   const dayLogs = (data?.logs ?? []).filter((l) => l.doc_date === dayIso);
-  const monthLabel = new Date(Date.UTC(year, month - 1, 1)).toLocaleDateString("en", {
-    month: "long",
-    year: "numeric",
-    timeZone: "UTC",
-  });
+  const monthLabel = `${MONTH_NAMES[lang][month - 1]} ${year}`;
+  const [came, absent] = lang === "ar" ? ["ح", "غ"] : ["F", "A"];
 
   return (
     <PageStack>
       <PageHead title={tr("labor")} sub={monthLabel}>
           <Button type="button" variant="ghost" className="min-h-11 w-11 px-0" onClick={() => shift(-1)}>
-            <ChevronLeft className="size-4" />
+            <ChevronLeft className="size-4 rtl:rotate-180" />
           </Button>
           <Button type="button" variant="ghost" className="min-h-11 w-11 px-0" onClick={() => shift(1)}>
-            <ChevronRight className="size-4" />
+            <ChevronRight className="size-4 rtl:rotate-180" />
           </Button>
           <Button type="button" variant="ghost" onClick={jumpToday}>{tr("today")}</Button>
           {allow("users") || allow("laborPayout") ? (
@@ -205,7 +203,7 @@ function LaborSheet() {
                   {days.map((d) => {
                     const log = logMap.get(`${w.id}|${d.iso}`);
                     const mark =
-                      log?.attendance === "Full" ? "F" : log?.attendance === "Half" ? "½" : log?.attendance === "Absent" ? "A" : "";
+                      log?.attendance === "Full" ? came : log?.attendance === "Half" ? "½" : log?.attendance === "Absent" ? absent : "";
                     const tone =
                       log?.attendance === "Full"
                         ? "text-ok"
@@ -246,7 +244,7 @@ function LaborSheet() {
       </Card>
 
       <Card>
-        <h2 className="font-medium">{tr("dayRoster")} · {dayIso}</h2>
+        <h2 className="font-medium">{tr("dayRoster")} · {isolate(dayIso)}</h2>
         <table className="mt-3 w-full text-sm">
           <thead className="text-start text-ink-faint">
             <tr>
@@ -425,7 +423,7 @@ function DayForm({
           }
           onSaved();
         } catch (err) {
-          toast.error(err instanceof Error ? err.message : "Error");
+          toast.error(errorText(err));
         } finally {
           setBusy(false);
         }
@@ -644,7 +642,7 @@ function WorkerForm({
           toast.success(tr("success"));
           await onSaved();
         } catch (err) {
-          toast.error(err instanceof Error ? err.message : "Error");
+          toast.error(errorText(err));
         }
       }}
     >

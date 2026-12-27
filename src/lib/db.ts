@@ -146,11 +146,26 @@ async function createPgliteSql(): Promise<Sql> {
     .then(() => applyPendingMigrations(pg));
   globalRef.__pgliteMigrateChain__ = pass;
   await pass;
+  await tidy(pg);
 
   return toSql(async <T>(text: string, params: unknown[]) => {
     const result = await pg.query<T>(text, params);
     return result.rows;
   });
+}
+
+/**
+ * A full Postgres clears old rows and counts the new ones in the background. PGLite does not, so
+ * its plans go wrong as the books grow: after six months the profit report took 17 seconds, and
+ * 0.2 after this. It takes a third of a second.
+ */
+async function tidy(pg: import("@electric-sql/pglite").PGlite): Promise<void> {
+  await pg.exec("vacuum analyze").catch((err) => console.error("[db] tidy:", err));
+}
+
+/** Once a day is enough: at the start of the program, and after a backup. */
+export async function tidyBooks(): Promise<void> {
+  if (dbSource === "pglite") await tidy(await getPglite());
 }
 
 let sqlPromise: Promise<Sql> | null = null;

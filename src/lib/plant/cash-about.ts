@@ -1,6 +1,7 @@
 /**
  * SQL for what a cash row is about: the supplier, customer, worker or container of its document,
- * and what was typed on it. Join it after `treasury_ledger r`. a.about is { en, ar }, or empty.
+ * and what was typed on it with its notebook and page. Join it after `treasury_ledger r`.
+ * a.about is { en, ar }, or empty.
  */
 const NAMED = [
   ["SupplierPayment", "supplier_payments d join suppliers p on p.id = d.supplier_id", "p.name", "case when d.notes in ('Bag purchase', 'Empty bags') then '' else d.notes end"],
@@ -18,12 +19,15 @@ const NAMED = [
   ["Asset", "fixed_assets d", "d.name", "''"],
   ["AssetOut", "fixed_assets d", "d.name", "''"],
   ["Rebate", "export_rebates d", "''", "d.notes"],
-  ["OwnerMove", "owner_moves d", "''", "d.notes"],
   ["Transfer", "cash_transfers d", "''", "d.notes"],
 ] as const;
 
 const branch = (kind: string, from: string, en: string, ar: string, typed: string) =>
-  `select ${en} as en, ${ar} as ar, ${typed} as typed from ${from} where k.kind = '${kind}' and d.id = r.source_id`;
+  `select ${en} as en, ${ar} as ar, concat_ws(' · ', nullif(${typed}, ''), nullif(d.source_note, '')) as typed
+     from ${from} where k.kind = '${kind}' and d.id = r.source_id`;
+
+const ownerWord = (tax: string, took: string, putIn: string) =>
+  `case d.direction when 'Tax' then '${tax}' when 'Took' then '${took}' else '${putIn}' end`;
 
 export const CASH_ABOUT = `cross join lateral (select regexp_replace(r.source_type, 'Revers(al|e)$', '') as kind) k
   left join lateral (
@@ -31,5 +35,6 @@ export const CASH_ABOUT = `cross join lateral (select regexp_replace(r.source_ty
                              'ar', concat_ws(' · ', nullif(x.ar, ''), nullif(x.typed, ''))) as about
       from (
         ${NAMED.map(([kind, from, name, typed]) => branch(kind, from, name, name, typed)).join("\n        union all ")}
+        union all ${branch("OwnerMove", "owner_moves d", ownerWord("Income tax", "Took", "Put in"), ownerWord("ضريبة الدخل", "سحب", "إيداع"), "d.notes")}
         union all ${branch("Expense", "expenses_ledger d join expense_categories c on c.id = d.category_id", "c.name_en", "c.name_ar", "d.description")}
       ) x limit 1) a on true`;

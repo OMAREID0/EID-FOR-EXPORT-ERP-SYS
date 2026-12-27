@@ -1,11 +1,12 @@
 /** The stock of empty bags: what is there, buying more, counting them. */
-import { CorrectNote, PayField, RowActions, SupplierField, errorText, useSave } from "@/components/form-kit";
+import { displayMoney, errorText } from "@/components/language";
+import { CorrectNote, PayField, RowActions, SupplierField, useSave } from "@/components/form-kit";
+import { ListHead } from "@/components/month-choice";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, DateInput, Field, Input, Modal, Money, Select, nonce, todayISO } from "@/components/ui";
 import type { PayMethod } from "@/components/wallet-options";
 import { listPacking, savePackingCount, savePackingKind, savePackingPurchase } from "@/lib/plant/api";
-import { displayMoney } from "@/lib/plant/decimal";
-import { typedNumber } from "@/lib/plant/units";
+import { savedNumber, typedNumber } from "@/lib/plant/units";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -18,7 +19,8 @@ export function PackingPanel({ refresh = 0 }: { refresh?: number }) {
   const [data, setData] = useState<Packing | null>(null);
   const [buy, setBuy] = useState<Purchase | "new" | null>(null);
   const [open, setOpen] = useState<"kind" | "count" | null>(null);
-  const load = useCallback(async () => setData(await listPacking()), []);
+  const [month, setMonth] = useState("");
+  const load = useCallback(async () => setData(await listPacking({ data: { month: month || undefined } })), [month]);
   useEffect(() => {
     void load().catch((e) => toast.error(errorText(e)));
   }, [load, refresh]);
@@ -62,31 +64,34 @@ export function PackingPanel({ refresh = 0 }: { refresh?: number }) {
           <Button variant="ghost" onClick={() => setOpen("kind")}>{tr("newEmptyBag")}</Button>
         </div>
       ) : null}
-      {data?.purchases.length ? (
-        <table className="mt-5 w-full text-sm">
-          <thead className="text-start text-ink-faint">
-            <tr>
-              <th>{tr("docDate")}</th>
-              <th>{tr("supplier")}</th>
-              <th>{tr("name")}</th>
-              <th>{tr("howMany")}</th>
-              <th>{tr("amount")}</th>
-              <th />
-            </tr>
-          </thead>
-          <tbody>
-            {data.purchases.map((p) => (
-              <tr key={p.id} className="border-t border-line">
-                <td>{p.doc_date.slice(0, 10)}</td>
-                <td>{p.supplier}</td>
-                <td>{p.item}</td>
-                <td className="tabular">{p.quantity}</td>
-                <td><Money value={p.total_amount} /></td>
-                <td><RowActions kind="PackingPurchase" id={p.id} replaces={p.replaces_id} onCorrect={() => setBuy(p)} onDone={load} /></td>
+      {data?.purchases.length || month ? (
+        <div className="mt-5">
+          <ListHead title={tr("bought")} month={month} onMonth={setMonth} />
+          <table className="w-full text-sm">
+            <thead className="text-start text-ink-faint">
+              <tr>
+                <th>{tr("docDate")}</th>
+                <th>{tr("supplier")}</th>
+                <th>{tr("name")}</th>
+                <th>{tr("howMany")}</th>
+                <th>{tr("amount")}</th>
+                <th />
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {(data?.purchases ?? []).map((p) => (
+                <tr key={p.id} className="border-t border-line">
+                  <td>{p.doc_date.slice(0, 10)}</td>
+                  <td>{p.supplier}</td>
+                  <td>{p.item}</td>
+                  <td className="tabular">{p.quantity}</td>
+                  <td><Money value={p.total_amount} /></td>
+                  <td><RowActions kind="PackingPurchase" id={p.id} replaces={p.replaces_id} onCorrect={() => setBuy(p)} onDone={load} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       ) : null}
       <Modal open={buy != null} onOpenChange={(o) => !o && setBuy(null)} title={tr("buyEmptyBags")}>
         {buy ? <BuyForm items={items} correct={buy === "new" ? undefined : buy} onDone={done} /> : null}
@@ -116,11 +121,11 @@ function BuyForm({ items, correct, onDone }: { items: Item[]; correct?: Purchase
         e.preventDefault();
         const fd = new FormData(e.currentTarget);
         void save(async () => {
-          await savePackingPurchase({
+          const saved = await savePackingPurchase({
             data: {
               docDate: String(fd.get("docDate")),
               itemId: Number(fd.get("itemId")),
-              quantity: typedNumber(quantity),
+              quantity: savedNumber(quantity),
               totalAmount: total,
               paymentMethod: String(fd.get("paymentMethod")) as PayMethod,
               supplierId: supplierId ? Number(supplierId) : null,
@@ -130,6 +135,7 @@ function BuyForm({ items, correct, onDone }: { items: Item[]; correct?: Purchase
             },
           });
           toast.success(tr("success"));
+          if ("countAgain" in saved && saved.countAgain) toast.warning(tr("countStoreAgain"));
           await onDone();
         });
       }}
@@ -169,7 +175,7 @@ function CountForm({ items, onDone }: { items: Item[]; onDone: () => Promise<voi
         const fd = new FormData(e.currentTarget);
         void save(async () => {
           const r = await savePackingCount({
-            data: { docDate: String(fd.get("docDate")), itemId: Number(fd.get("itemId")), counted: typedNumber(String(fd.get("counted"))) },
+            data: { docDate: String(fd.get("docDate")), itemId: Number(fd.get("itemId")), counted: savedNumber(String(fd.get("counted"))) },
           });
           toast.success(`${tr("lossOrGain")}: ${displayMoney(r.valueDifference)}`);
           await onDone();

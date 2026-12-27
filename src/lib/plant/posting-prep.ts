@@ -1,29 +1,6 @@
 import { formatCents } from "./decimal.ts";
-import { assertDocumentDate } from "./dates.ts";
-import { PlantError } from "./errors.ts";
-import { type Q, audit, money, one } from "./posting-core.ts";
-
-export async function moveWoodStage(
-  q: Q,
-  args: { lotId: number; stage: "Stock" | "Drying" | "Ready"; docDate: string; moistureNote?: string; createdBy: string },
-) {
-  assertDocumentDate(args.docDate);
-  if (args.stage !== "Stock" && args.stage !== "Drying" && args.stage !== "Ready") {
-    throw new PlantError("VALIDATION", "Wood stage must be stock, drying, or ready.");
-  }
-  await one(q, `select id from wood_lots where id = $1`, [args.lotId]);
-  await q(
-    `update wood_lots
-        set stage = $2,
-            moisture_note = coalesce($3, moisture_note),
-            drying_started_on = case when $2 = 'Drying' then coalesce(drying_started_on, $4::date) else drying_started_on end,
-            ready_on = case when $2 = 'Ready' then $4::date else ready_on end
-      where id = $1`,
-    [args.lotId, args.stage, args.moistureNote ?? null, args.docDate],
-  );
-  await audit(q, args.createdBy, "WoodLot", args.lotId, "Update", null, { stage: args.stage });
-  return { id: args.lotId, stage: args.stage };
-}
+import { localTodayISO } from "./dates.ts";
+import { type Q, money, one } from "./posting-core.ts";
 
 export async function plantAlerts(q: Q) {
   const settings = await one<{ idle: string; wood: string; yield: string }>(
@@ -53,11 +30,11 @@ export async function plantAlerts(q: Q) {
   const yields = await q<{ id: number; chamber_id: number; yield_percent: string }>(
     `select id, chamber_id, yield_percent::text as yield_percent
        from production_batches
-      where status = 'Closed' and yield_percent < $1::numeric
+      where status = 'Closed' and yield_percent < $1::numeric and end_doc_date > $2::date - 30
         and (select count(*) from batch_species s where s.batch_id = production_batches.id) = 1
       order by id desc
       limit 8`,
-    [settings.yield],
+    [settings.yield, localTodayISO()],
   );
   const suppliers = await q<{ name: string; deliveries: number; avg_price: string }>(
     `select s.name, count(d.id)::int as deliveries,

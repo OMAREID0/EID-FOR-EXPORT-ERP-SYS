@@ -23,6 +23,7 @@ import {
   type Kg3,
   type Tons4,
 } from "./decimal.ts";
+import { PlantError } from "./errors.ts";
 
 /** tons scale 4 → kg scale 3: multiply by 100 (1.0000 t = 1000.000 kg). */
 export function tonsToKg(tons: Tons4): Kg3 {
@@ -116,7 +117,6 @@ export function kgInputToKg(value: string): string {
   return formatKg(parseKg(value));
 }
 
-/** Price per kg → price per ton for wood posting. */
 /** What was typed as a plain number. Not a number, or not a clear one, is NaN. */
 export function typedNumber(text: string): number {
   try {
@@ -125,6 +125,16 @@ export function typedNumber(text: string): number {
   } catch {
     return NaN;
   }
+}
+
+/**
+ * A number of a form that is being saved. Left empty it is 0, but a text that is no clear number
+ * stops the save, so a line is never left out because of a comma.
+ */
+export function savedNumber(text: string): number {
+  const number = Number(plainNumber(text));
+  if (!Number.isFinite(number)) throw new PlantError("INVALID_AMOUNT", `${text.trim()} is not a number.`);
+  return number;
 }
 
 /** A price per kilo with five decimals is exactly a price per ton in piastres. */
@@ -146,6 +156,12 @@ export function weightLabel(
 ): string {
   const w = from === "ton" ? formatWeightFromTons(input) : formatWeightFromKg(input);
   return `${w.value} ${w.unit === "ton" ? tonWord : kgWord}`;
+}
+
+/** "Big sack · 25 kg", and only "25 kg" when that is its name already. */
+export function bagLabel(name: string, weightKg: string, kgWord: string, tonWord: string): string {
+  const weight = weightLabel(weightKg, "kg", kgWord, tonWord);
+  return name === weight ? name : `${name} · ${weight}`;
 }
 
 export const SPECIES_CODES = ["casuarina", "lemon", "mango", "guava"] as const;

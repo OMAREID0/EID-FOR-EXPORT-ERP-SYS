@@ -1,5 +1,6 @@
+import { displayMoney, displayPrice, displayPriceOrDash } from "@/components/language";
 import { cn } from "@/lib/utils";
-import { displayMoney, displayPrice, displayPriceOrDash, latinDigits } from "@/lib/plant/decimal";
+import { latinDigits } from "@/lib/plant/decimal";
 import { formatWeightFromKg, formatWeightFromTons } from "@/lib/plant/units";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Branch as DismissableBranch } from "@radix-ui/react-dismissable-layer";
@@ -318,6 +319,7 @@ export function Select({
   disabled,
   name,
   required,
+  "aria-label": says,
 }: SelectHTMLAttributes<HTMLSelectElement>) {
   // Compiler rebuilds the anchor ref and the menu measures before it is set.
   "use no memo";
@@ -358,6 +360,7 @@ export function Select({
         type="button"
         className="nk-select"
         disabled={disabled}
+        aria-label={says ? `${says}: ${label}` : undefined}
         aria-expanded={open}
         onClick={() => setOpen((next) => !next)}
       >
@@ -712,9 +715,4 @@ export function downloadFile(filename: string, content: BlobPart, mime: string) 
   a.remove();
   // Not at once: the browser still needs it to start the download.
   window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
-}
-
-export function backupFileName(d = new Date()) {
-  const z = (n: number) => String(n).padStart(2, "0");
-  return `plant-${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}.json`;
 }

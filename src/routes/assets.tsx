@@ -1,11 +1,12 @@
-import { CorrectNote, PayField, RowActions, SupplierField, errorText, useSave } from "@/components/form-kit";
+import { errorText } from "@/components/language";
+import { CorrectNote, PayField, RowActions, SupplierField, useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import { AppShell } from "@/components/shell";
 import { Button, Card, DateInput, EmptyState, Field, Input, Modal, Money, PageHead, PageStack, Select, nonce, todayISO } from "@/components/ui";
 import { walletOptions } from "@/components/wallet-options";
 import { listAssets, saveAsset, saveAssetBack, saveAssetOut } from "@/lib/plant/api";
 import type { Wallet } from "@/lib/plant/types";
-import { typedNumber } from "@/lib/plant/units";
+import { savedNumber } from "@/lib/plant/units";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -144,7 +145,7 @@ function AssetForm({ correct, onDone }: { correct?: Asset; onDone: () => Promise
               center: String(fd.get("center")) as Asset["center"],
               value: String(fd.get("value")),
               startMonth: startMonth || docDate.slice(0, 7),
-              lifeMonths: life ? typedNumber(life) : null,
+              lifeMonths: life ? savedNumber(life) : null,
               paymentMethod: pay,
               supplierId: pay === "CreditOnAccount" ? Number(supplierId) : null,
               notes: String(fd.get("notes") ?? ""),

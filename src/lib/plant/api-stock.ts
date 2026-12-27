@@ -1,7 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { z } from "zod";
-import { actor, actorAny, fail } from "./api-shared";
+import { actor, actorAny, fail, monthZ } from "./api-shared";
+import { inMonth, newestOnly } from "./month-list";
 import {
   CORRECT_KINDS,
   addPurchaseCost,
@@ -17,7 +18,6 @@ import {
   savePackingItem,
 } from "./posting";
 import { can } from "./rbac";
-import { rateOn } from "./rates";
 import { getQ, withTx } from "./tx";
 import { CASH_METHODS, SORTED_GRADES } from "./types";
 
@@ -93,7 +93,8 @@ export const saveSortingOrder = createServerFn({ method: "POST" })
 /** Raw lots to sort from, and the orders so far. */
 export const listSorting = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
-  .handler(async ({ context }) => {
+  .validator(monthZ)
+  .handler(async ({ context, data }) => {
     try {
       const q = await getQ();
       const s = await actorAny(q, context.userId, ["chambers", "wood"]);
@@ -150,26 +151,11 @@ export const listSorting = createServerFn({ method: "GET" })
                 coalesce((select string_agg(distinct g.name_ar, '، ') from preparation_inputs i
                             join charcoal_lots l on l.id = i.lot_id join charcoal_grades g on g.id = l.grade_id
                            where i.batch_id = b.id), '') as raw_ar
-           from preparation_batches b order by b.doc_date desc, b.id desc limit 200`,
+           from preparation_batches b where ${inMonth("b.doc_date")} order by b.doc_date desc, b.id desc ${newestOnly()}`,
+        [data?.month ?? null],
       );
       const hide = !can(s.role, "seeCost");
       return { lots, orders: orders.map((o) => ({ ...o, cost: hide ? null : o.cost, labor: hide ? null : o.labor })) };
-    } catch (e) {
-      fail(e);
-    }
-  });
-
-/** The relative value of each grade on a day, for the split shown on the form. */
-export const getGradeValues = createServerFn({ method: "GET" })
-  .middleware([authMiddleware])
-  .validator(z.object({ docDate: z.string() }))
-  .handler(async ({ context, data }) => {
-    try {
-      const q = await getQ();
-      await actorAny(q, context.userId, ["chambers", "wood"]);
-      const values: { code: string; value: string | null }[] = [];
-      for (const code of SORTED_GRADES) values.push({ code, value: await rateOn(q, "GradeValue", code, data.docDate) });
-      return values;
     } catch (e) {
       fail(e);
     }
@@ -195,7 +181,8 @@ export const saveCharcoalCount = createServerFn({ method: "POST" })
 
 export const listPacking = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
-  .handler(async ({ context }) => {
+  .validator(monthZ)
+  .handler(async ({ context, data }) => {
     try {
       const q = await getQ();
       const s = await actorAny(q, context.userId, ["chambers", "wood", "sales", "export"]);
@@ -228,7 +215,8 @@ export const listPacking = createServerFn({ method: "GET" })
            from packing_purchases p
            join packing_items i on i.id = p.item_id
            left join suppliers s on s.id = p.supplier_id
-          where p.reversed_on is null order by p.doc_date desc, p.id desc limit 200`,
+          where p.reversed_on is null and ${inMonth("p.doc_date")} order by p.doc_date desc, p.id desc ${newestOnly()}`,
+        [data?.month ?? null],
       );
       const hide = !can(s.role, "seeCost") && !can(s.role, "seeMoney");
       return {

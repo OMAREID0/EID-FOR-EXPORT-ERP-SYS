@@ -315,7 +315,7 @@ async function play(seed: number, how: { mistake: boolean; closeMarch: boolean }
     if (how.closeMarch && i === firstOfApril) {
       marchAtClose = await centerPnl(w.q, march);
       const [period] = await w.q<{ id: number }>(`select id from fiscal_periods where code = '2026-03'`);
-      await closePeriod(w.q, { periodId: period!.id, mode: "HardClosed", closedBy: "test" });
+      await closePeriod(w.q, { periodId: period!.id, closedBy: "test" });
     }
     await fix(i);
     await w.q("begin");

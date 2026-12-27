@@ -13,7 +13,9 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AssetsRouteImport } from './routes/assets'
 import { Route as AttendanceRouteImport } from './routes/attendance'
 import { Route as ChambersRouteImport } from './routes/chambers'
+import { Route as CloseRouteImport } from './routes/close'
 import { Route as CustomersRouteImport } from './routes/customers'
+import { Route as DailyRouteImport } from './routes/daily'
 import { Route as DustRouteImport } from './routes/dust'
 import { Route as ExpensesRouteImport } from './routes/expenses'
 import { Route as ExportRouteImport } from './routes/export'
@@ -28,6 +30,7 @@ import { Route as SortingRouteImport } from './routes/sorting'
 import { Route as StaffRouteImport } from './routes/staff'
 import { Route as TreasuryRouteImport } from './routes/treasury'
 import { Route as WoodRouteImport } from './routes/wood'
+import { Route as ApiClosingRouteImport } from './routes/api/closing'
 import { Route as WoodsCodeRouteImport } from './routes/woods.$code'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 
@@ -51,9 +54,19 @@ const ChambersRoute = ChambersRouteImport.update({
   path: '/chambers',
   getParentRoute: () => rootRouteImport,
 } as any)
+const CloseRoute = CloseRouteImport.update({
+  id: '/close',
+  path: '/close',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const CustomersRoute = CustomersRouteImport.update({
   id: '/customers',
   path: '/customers',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DailyRoute = DailyRouteImport.update({
+  id: '/daily',
+  path: '/daily',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DustRoute = DustRouteImport.update({
@@ -126,6 +139,11 @@ const WoodRoute = WoodRouteImport.update({
   path: '/wood',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiClosingRoute = ApiClosingRouteImport.update({
+  id: '/api/closing',
+  path: '/api/closing',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const WoodsCodeRoute = WoodsCodeRouteImport.update({
   id: '/woods/$code',
   path: '/woods/$code',
@@ -142,7 +160,9 @@ export interface FileRoutesByFullPath {
   '/assets': typeof AssetsRoute
   '/attendance': typeof AttendanceRoute
   '/chambers': typeof ChambersRoute
+  '/close': typeof CloseRoute
   '/customers': typeof CustomersRoute
+  '/daily': typeof DailyRoute
   '/dust': typeof DustRoute
   '/expenses': typeof ExpensesRoute
   '/export': typeof ExportRoute
@@ -157,6 +177,7 @@ export interface FileRoutesByFullPath {
   '/staff': typeof StaffRoute
   '/treasury': typeof TreasuryRoute
   '/wood': typeof WoodRoute
+  '/api/closing': typeof ApiClosingRoute
   '/woods/$code': typeof WoodsCodeRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
 }
@@ -165,7 +186,9 @@ export interface FileRoutesByTo {
   '/assets': typeof AssetsRoute
   '/attendance': typeof AttendanceRoute
   '/chambers': typeof ChambersRoute
+  '/close': typeof CloseRoute
   '/customers': typeof CustomersRoute
+  '/daily': typeof DailyRoute
   '/dust': typeof DustRoute
   '/expenses': typeof ExpensesRoute
   '/export': typeof ExportRoute
@@ -180,6 +203,7 @@ export interface FileRoutesByTo {
   '/staff': typeof StaffRoute
   '/treasury': typeof TreasuryRoute
   '/wood': typeof WoodRoute
+  '/api/closing': typeof ApiClosingRoute
   '/woods/$code': typeof WoodsCodeRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
 }
@@ -189,7 +213,9 @@ export interface FileRoutesById {
   '/assets': typeof AssetsRoute
   '/attendance': typeof AttendanceRoute
   '/chambers': typeof ChambersRoute
+  '/close': typeof CloseRoute
   '/customers': typeof CustomersRoute
+  '/daily': typeof DailyRoute
   '/dust': typeof DustRoute
   '/expenses': typeof ExpensesRoute
   '/export': typeof ExportRoute
@@ -204,6 +230,7 @@ export interface FileRoutesById {
   '/staff': typeof StaffRoute
   '/treasury': typeof TreasuryRoute
   '/wood': typeof WoodRoute
+  '/api/closing': typeof ApiClosingRoute
   '/woods/$code': typeof WoodsCodeRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
 }
@@ -214,7 +241,9 @@ export interface FileRouteTypes {
     | '/assets'
     | '/attendance'
     | '/chambers'
+    | '/close'
     | '/customers'
+    | '/daily'
     | '/dust'
     | '/expenses'
     | '/export'
@@ -229,6 +258,7 @@ export interface FileRouteTypes {
     | '/staff'
     | '/treasury'
     | '/wood'
+    | '/api/closing'
     | '/woods/$code'
     | '/api/auth/$'
   fileRoutesByTo: FileRoutesByTo
@@ -237,7 +267,9 @@ export interface FileRouteTypes {
     | '/assets'
     | '/attendance'
     | '/chambers'
+    | '/close'
     | '/customers'
+    | '/daily'
     | '/dust'
     | '/expenses'
     | '/export'
@@ -252,6 +284,7 @@ export interface FileRouteTypes {
     | '/staff'
     | '/treasury'
     | '/wood'
+    | '/api/closing'
     | '/woods/$code'
     | '/api/auth/$'
   id:
@@ -260,7 +293,9 @@ export interface FileRouteTypes {
     | '/assets'
     | '/attendance'
     | '/chambers'
+    | '/close'
     | '/customers'
+    | '/daily'
     | '/dust'
     | '/expenses'
     | '/export'
@@ -275,6 +310,7 @@ export interface FileRouteTypes {
     | '/staff'
     | '/treasury'
     | '/wood'
+    | '/api/closing'
     | '/woods/$code'
     | '/api/auth/$'
   fileRoutesById: FileRoutesById
@@ -284,7 +320,9 @@ export interface RootRouteChildren {
   AssetsRoute: typeof AssetsRoute
   AttendanceRoute: typeof AttendanceRoute
   ChambersRoute: typeof ChambersRoute
+  CloseRoute: typeof CloseRoute
   CustomersRoute: typeof CustomersRoute
+  DailyRoute: typeof DailyRoute
   DustRoute: typeof DustRoute
   ExpensesRoute: typeof ExpensesRoute
   ExportRoute: typeof ExportRoute
@@ -299,6 +337,7 @@ export interface RootRouteChildren {
   StaffRoute: typeof StaffRoute
   TreasuryRoute: typeof TreasuryRoute
   WoodRoute: typeof WoodRoute
+  ApiClosingRoute: typeof ApiClosingRoute
   WoodsCodeRoute: typeof WoodsCodeRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
 }
@@ -333,11 +372,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChambersRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/close': {
+      id: '/close'
+      path: '/close'
+      fullPath: '/close'
+      preLoaderRoute: typeof CloseRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/customers': {
       id: '/customers'
       path: '/customers'
       fullPath: '/customers'
       preLoaderRoute: typeof CustomersRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/daily': {
+      id: '/daily'
+      path: '/daily'
+      fullPath: '/daily'
+      preLoaderRoute: typeof DailyRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/dust': {
@@ -438,6 +491,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WoodRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/closing': {
+      id: '/api/closing'
+      path: '/api/closing'
+      fullPath: '/api/closing'
+      preLoaderRoute: typeof ApiClosingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/woods/$code': {
       id: '/woods/$code'
       path: '/woods/$code'
@@ -460,7 +520,9 @@ const rootRouteChildren: RootRouteChildren = {
   AssetsRoute: AssetsRoute,
   AttendanceRoute: AttendanceRoute,
   ChambersRoute: ChambersRoute,
+  CloseRoute: CloseRoute,
   CustomersRoute: CustomersRoute,
+  DailyRoute: DailyRoute,
   DustRoute: DustRoute,
   ExpensesRoute: ExpensesRoute,
   ExportRoute: ExportRoute,
@@ -475,6 +537,7 @@ const rootRouteChildren: RootRouteChildren = {
   StaffRoute: StaffRoute,
   TreasuryRoute: TreasuryRoute,
   WoodRoute: WoodRoute,
+  ApiClosingRoute: ApiClosingRoute,
   WoodsCodeRoute: WoodsCodeRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
 }

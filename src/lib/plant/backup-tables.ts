@@ -84,6 +84,8 @@ export const MOVEMENT_TABLES = [
   "bank_fees",
   "fixed_assets",
   "asset_depreciation",
+  "day_drafts",
+  "month_snapshots",
 ] as const;
 
 /**
@@ -249,6 +251,7 @@ const BACKFILLS = [
   "plant_backfill_0019",
   "plant_backfill_0020",
   "plant_backfill_0021",
+  "plant_backfill_0022",
 ] as const;
 
 /** Lists with a code. The program needs its own entries, such as a grade a later update added. */

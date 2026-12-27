@@ -1,8 +1,10 @@
+import { errorText } from "@/components/language";
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { RatesPanel } from "@/components/rates-panel";
-import { Button, Card, Field, Input, PageHead, PageStack, backupFileName, confirmAction, downloadFile } from "@/components/ui";
-import { backupJson, backupToFolder, closeFiscalPeriod, getDesktopInfo, getInvariants, listFiscalPeriods, reopenFiscalPeriod, resetDemoBooks, restoreJson, saveSettings, zeroAllBooks } from "@/lib/plant/api";
+import { BackupPanel } from "@/components/backup-panel";
+import { Button, Card, Field, Input, PageHead, PageStack, confirmAction } from "@/components/ui";
+import { getDesktopInfo, getInvariants, resetDemoBooks, saveSettings, zeroAllBooks } from "@/lib/plant/api";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -18,28 +20,19 @@ function Page() {
 }
 
 function Inner() {
-  const { tr, boot, reload, role } = usePlant();
+  const { tr, lang, boot, reload } = usePlant();
   const c = boot?.company as Record<string, string> | undefined;
   const demo = Boolean((boot as { demo?: boolean } | null)?.demo);
-  const [periods, setPeriods] = useState<{ id: number; code: string; status: string }[]>([]);
-  const [periodId, setPeriodId] = useState("");
-  const [reopenReason, setReopenReason] = useState("");
-  const [checks, setChecks] = useState<{ id: string; ok: boolean; detail: string }[] | null>(null);
+  const [checks, setChecks] = useState<Awaited<ReturnType<typeof getInvariants>> | null>(null);
   const [busy, setBusy] = useState(false);
   const [desk, setDesk] = useState<Awaited<ReturnType<typeof getDesktopInfo>> | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
   const hasShell = typeof window !== "undefined" && Boolean((window as { plantDesktop?: unknown }).plantDesktop);
 
   useEffect(() => {
     void getInvariants().then(setChecks).catch(() => undefined);
     void getDesktopInfo().then(setDesk).catch(() => undefined);
-    if (role === "Admin") {
-      void listFiscalPeriods()
-        .then((rows) => setPeriods(rows ?? []))
-        .catch(() => undefined);
-    }
-  }, [role]);
+  }, []);
 
   return (
     <PageStack>
@@ -78,7 +71,7 @@ function Inner() {
               toast.success(tr("success"));
               await reload();
             } catch (err) {
-              toast.error(err instanceof Error ? err.message : "Error");
+              toast.error(errorText(err));
             } finally {
               setBusy(false);
             }
@@ -100,41 +93,10 @@ function Inner() {
         </form>
       </Card>
       <RatesPanel />
+      <BackupPanel />
+      {demo ? (
       <Card>
         <div className="page-actions" style={{ justifyContent: "start" }}>
-          <Button
-            variant="ghost"
-            onClick={async () => {
-              const dump = await backupJson();
-              downloadFile(backupFileName(), JSON.stringify(dump, null, 2), "application/json");
-            }}
-          >
-            {tr("backup")}
-          </Button>
-          <Button variant="ghost" onClick={() => fileRef.current?.click()}>
-            {tr("replaceBooks")}
-          </Button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept="application/json"
-            className="hidden"
-            onChange={async (e) => {
-              const file = e.target.files?.[0];
-              e.target.value = "";
-              if (!file) return;
-              if (!confirmAction(tr("confirmRestore"))) return;
-              try {
-                const dump = JSON.parse(await file.text()) as Record<string, unknown>;
-                await restoreJson({ data: { dump } });
-                toast.success(tr("success"));
-                await reload();
-              } catch (err) {
-                toast.error(err instanceof Error ? err.message : "Error");
-              }
-            }}
-          />
-          {demo ? (
           <Button
             variant="danger"
             disabled={busy}
@@ -147,7 +109,7 @@ function Inner() {
                 await reload();
                 void getInvariants().then(setChecks).catch(() => undefined);
               } catch (err) {
-                toast.error(err instanceof Error ? err.message : "Error");
+                toast.error(errorText(err));
               } finally {
                 setBusy(false);
               }
@@ -155,8 +117,6 @@ function Inner() {
           >
             {tr("zeroBooks")}
           </Button>
-          ) : null}
-          {demo ? (
             <Button
               variant="ghost"
               disabled={busy}
@@ -167,21 +127,19 @@ function Inner() {
                   toast.success(tr("success"));
                   await reload();
                 } catch (err) {
-                  toast.error(err instanceof Error ? err.message : "Error");
+                  toast.error(errorText(err));
                 }
               }}
             >
               {tr("demoReset")}
             </Button>
-          ) : null}
         </div>
-        <p className="mt-3 text-sm text-ink-soft">{tr("backupHint")}</p>
       </Card>
+      ) : null}
       <Card>
         <h2 className="font-medium">{tr("aboutApp")}</h2>
         <p className="mt-2 text-sm text-ink-soft">
           {tr("desktopVersion")}: {desk?.version ?? "—"}
-          {desk?.desktop ? " · desktop" : ""}
         </p>
         <p className="mt-1 break-all text-sm">{tr("dataFolder")}: {desk?.root ?? "—"}</p>
         <div className="page-actions mt-3" style={{ justifyContent: "start" }}>
@@ -197,83 +155,18 @@ function Inner() {
               {tr("openDataFolder")}
             </Button>
           ) : null}
-          <Button
-            variant="ghost"
-            type="button"
-            onClick={async () => {
-              try {
-                const r = await backupToFolder();
-                toast.success(r.file);
-              } catch (err) {
-                toast.error(err instanceof Error ? err.message : "Error");
-              }
-            }}
-          >
-            {tr("backupNow")}
-          </Button>
         </div>
       </Card>
-      {role === "Admin" ? (
-      <Card>
-        <h2 className="font-medium">{tr("periods")}</h2>
-        <div className="form-stack mt-3">
-          <Field label={tr("periods")}>
-            <select className="input" value={periodId} onChange={(e) => setPeriodId(e.target.value)}>
-              <option value="">—</option>
-              {periods.map((p) => (
-                <option key={p.id} value={String(p.id)}>{p.code} · {p.status}</option>
-              ))}
-            </select>
-          </Field>
-          <div className="page-actions" style={{ justifyContent: "start" }}>
-            <Button variant="ghost" disabled={busy || !periodId} onClick={async () => {
-              setBusy(true);
-              try {
-                await closeFiscalPeriod({ data: { periodId: Number(periodId), mode: "SoftClosed" } });
-                toast.success(tr("success"));
-                setPeriods((await listFiscalPeriods()) ?? []);
-              } catch (err) {
-                toast.error(err instanceof Error ? err.message : "Error");
-              } finally { setBusy(false); }
-            }}>{tr("softClose")}</Button>
-            <Button variant="ghost" disabled={busy || !periodId} onClick={async () => {
-              setBusy(true);
-              try {
-                await closeFiscalPeriod({ data: { periodId: Number(periodId), mode: "HardClosed" } });
-                toast.success(tr("success"));
-                setPeriods((await listFiscalPeriods()) ?? []);
-              } catch (err) {
-                toast.error(err instanceof Error ? err.message : "Error");
-              } finally { setBusy(false); }
-            }}>{tr("hardClose")}</Button>
-          </div>
-          <Field label={tr("reopenReason")}>
-            <Input value={reopenReason} onChange={(e) => setReopenReason(e.target.value)} />
-          </Field>
-          <Button variant="ghost" disabled={busy || !periodId || !reopenReason.trim()} onClick={async () => {
-            setBusy(true);
-            try {
-              await reopenFiscalPeriod({ data: { periodId: Number(periodId), reason: reopenReason.trim() } });
-              toast.success(tr("success"));
-              setPeriods((await listFiscalPeriods()) ?? []);
-            } catch (err) {
-              toast.error(err instanceof Error ? err.message : "Error");
-            } finally { setBusy(false); }
-          }}>{tr("reopenPeriod")}</Button>
-        </div>
-      </Card>
-      ) : null}
       <Card>
         <h2 className="font-medium">
           {tr("invariant")}
-          {checks != null && checks.length > 0 && checks.every((row) => row.ok) ? (
-            <span className="ms-2 text-ok">Green</span>
-          ) : null}
+          {checks?.length && checks.every((row) => row.ok) ? <span className="ms-2 text-ok">{tr("allGood")}</span> : null}
         </h2>
-        <ul className="form-stack mt-2 text-sm">
+        <ul className="mt-3 space-y-1 text-sm">
           {(checks ?? []).map((row) => (
-            <li key={row.id} className={row.ok ? "text-ok" : "text-danger"}>
-              {row.id} {row.ok ? "ok" : "FAIL"} — {row.detail}
+            <li key={row.id} className={row.ok ? "text-ink-soft" : "text-danger"}>
+              {row.name[lang]}
+              {row.ok ? null : <span dir="ltr" className="block text-start">{tr("notRight")} · {row.id} · {row.detail}</span>}
             </li>
           ))}
         </ul>

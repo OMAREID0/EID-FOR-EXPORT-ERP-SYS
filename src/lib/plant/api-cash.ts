@@ -14,6 +14,7 @@ import {
   correctPlain,
   disposeAsset,
   postAsset,
+  OWNER_MOVES,
   postOwnerMove,
   postReconciliation,
   postTransfer,
@@ -73,7 +74,7 @@ export const saveOwnerMove = createServerFn({ method: "POST" })
   .validator(
     z.object({
       docDate: z.string(),
-      direction: z.enum(["Took", "PutIn"]),
+      direction: z.enum(OWNER_MOVES),
       wallet: walletZ,
       amount: z.string(),
       notes: z.string().optional(),
@@ -118,7 +119,7 @@ type Movement = {
   about: Name | null;
   /** What this screen can correct. Empty for the documents of other screens, and for lines that were taken back. */
   doc:
-    | { id: number; replaces_id: number | null; from_wallet?: Wallet; to_wallet?: Wallet; direction?: "Took" | "PutIn"; notes?: string }
+    | { id: number; replaces_id: number | null; from_wallet?: Wallet; to_wallet?: Wallet; direction?: (typeof OWNER_MOVES)[number]; notes?: string }
     | null;
 };
 
@@ -148,8 +149,8 @@ export const listTreasury = createServerFn({ method: "GET" })
                 end as doc
            from treasury_ledger r ${CASH_ABOUT}
           where r.doc_date between $1::date and $2::date and ($3::text is null or r.wallet = $3)
-          order by r.doc_date desc, r.id desc limit 300`,
-        [data.from ?? "1900-01-01", data.to ?? "9999-12-31", data.wallet ?? null],
+          order by r.doc_date desc, r.id desc limit case when $4::boolean then 300 end`,
+        [data.from ?? "1900-01-01", data.to ?? "9999-12-31", data.wallet ?? null, !data.from],
       );
       const openingBook = await walletOpeningBook(q, data.countWallet ?? "Vault", data.countDate ?? localTodayISO());
       return { balances, rows, openingBook: formatCents(openingBook) };

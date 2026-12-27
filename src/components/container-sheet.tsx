@@ -1,5 +1,6 @@
 /** One container, from packing to the last payment. */
-import { errorText, useSave } from "@/components/form-kit";
+import { errorText } from "@/components/language";
+import { useSave } from "@/components/form-kit";
 import { CostsCard, type Doc, InvoiceCard, PaymentsCard, ProfitCard, RebatesCard } from "@/components/container-money";
 import { NeedText, PackGrid, draftOf, packLines, useNeed } from "@/components/container-packs";
 import { PrintDocs } from "@/components/container-print";
@@ -18,6 +19,7 @@ import type { DictKey } from "@/lib/plant/i18n";
 import { CONTAINER_FILE_TYPES, CURRENCIES, type ContainerFileType, type Currency, INCOTERMS } from "@/lib/plant/types";
 import { type FormEvent, useRef, useState } from "react";
 import { toast } from "sonner";
+import { savedNumber } from "@/lib/plant/units";
 
 /** What a container waits for next. */
 export function ContainerBadge({ status, invoiced, open }: { status: string; invoiced: boolean; open: string | null }) {
@@ -65,14 +67,14 @@ export function ContainerSheet({ doc, onBack, onReload }: { doc: Doc; onBack: ()
         ...(paid || doc.invoiced ? {} : { currency: text("currency") as Currency }),
         ...(fd.has("expectedRebate") ? { expectedRebate: text("expectedRebate") } : {}),
         laborNotes: text("laborNotes"),
-        ...(preparing ? { customerId: Number(text("customerId")) || undefined, lines: packed } : {}),
+        ...(preparing ? { customerId: Number(text("customerId")) || undefined, lines: packLines(lines, savedNumber) } : {}),
       },
     });
   }
   const submit = (e: FormEvent) => {
     e.preventDefault();
     void save(async () => {
-      if (preparing && !packed.length) throw new Error(tr("required"));
+      if (preparing && !packLines(lines, savedNumber).length) throw new Error(tr("required"));
       await saveDetails();
       toast.success(tr("success"));
       await onReload();
@@ -156,13 +158,14 @@ export function ContainerSheet({ doc, onBack, onReload }: { doc: Doc; onBack: ()
               const shipDate = String(new FormData(e.currentTarget).get("shipDate"));
               void save(async () => {
                 await saveDetails();
-                await saveShipContainer({ data: { shipmentId: ship.id, shipDate } });
+                const shipped = await saveShipContainer({ data: { shipmentId: ship.id, shipDate } });
                 toast.success(tr("success"));
+                if (shipped.tooEarly) toast.warning(tr("tooEarly"));
                 await onReload();
               });
             }}
           >
-            <Field label={tr("shipDate")}><DateInput name="shipDate" defaultValue={todayISO()} /></Field>
+            <Field label={tr("shipDate")}><DateInput name="shipDate" defaultValue={doc.offer.ship ?? todayISO()} /></Field>
             <div className="form-align-end">
               <Button type="submit" disabled={busy || !packed.length || Boolean(need?.short)}>{tr("shipNow")}</Button>
             </div>

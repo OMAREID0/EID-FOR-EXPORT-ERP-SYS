@@ -1,3 +1,4 @@
+import { displayMoney } from "@/components/language";
 import {
   CorrectNote,
   PackingPicker,
@@ -13,16 +14,7 @@ import { usePlant } from "@/components/plant-state";
 import { Button, DateInput, Field, Input, Select, nonce, onEnterNext, todayISO } from "@/components/ui";
 import type { PayMethod } from "@/components/wallet-options";
 import { getBagStock, type listSales, saveSale } from "@/lib/plant/api";
-import {
-  displayMoney,
-  dustBagsFor,
-  dustLike,
-  formatCents,
-  formatKg,
-  parseKg,
-  parsePrice,
-  timesPrice,
-} from "@/lib/plant/decimal";
+import { dustBagsFor, formatCents, formatKg, parseKg, parsePrice, timesPrice } from "@/lib/plant/decimal";
 import { locName, type DictKey } from "@/lib/plant/i18n";
 import {
   KILO_BAG,
@@ -33,7 +25,8 @@ import {
   isSortedGrade,
   paymentWallet,
 } from "@/lib/plant/types";
-import { typedNumber, weightLabel } from "@/lib/plant/units";
+import { saleAmounts } from "@/lib/plant/sale-math";
+import { bagLabel, savedNumber, typedNumber, weightLabel } from "@/lib/plant/units";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
@@ -102,15 +95,11 @@ export function SaleForm({ correct, onDone }: { correct?: SaleRow; onDone: () =>
   const count = typedNumber(bags) || 0;
   const siftRate = String((boot?.company as { sift_percent?: string } | null)?.sift_percent ?? "0");
   // Raw charcoal still loses a fixed part as dust, until the go-live date sets it to zero.
-  const rawBefore = correct && !isSortedGrade(correct.grade_code);
-  const dust = sorted
-    ? 0
-    : rawBefore
-      ? dustLike(count, { yard: correct.yard_bags, dust: correct.yard_bags - correct.quantity_bags })
-      : dustBagsFor(count, siftRate);
-  const kilos = attempt(() => (sorted ? BigInt(count) * parseKg(averageKg) : 0n), 0n);
-  const quantity = sorted ? Number(formatKg(kilos)) : count;
-  const total = attempt(() => timesPrice(quantity - dust, parsePrice(price || "0")), 0n);
+  const dust = sorted ? 0 : dustBagsFor(count, correct?.dust_percent ?? siftRate);
+  const { kilos, quantity, total } = attempt(
+    () => saleAmounts({ sorted, bags: count, averageKg, price, dust }),
+    { kilos: 0n, quantity: sorted ? 0 : count, total: 0n },
+  );
   const priceOfBag = attempt(() => timesPrice(Number(formatKg(parseKg(averageKg))), parsePrice(price || "0")), 0n);
 
   useEffect(() => {
@@ -130,6 +119,7 @@ export function SaleForm({ correct, onDone }: { correct?: SaleRow; onDone: () =>
       onSubmit={(e) => {
         e.preventDefault();
         void save(async () => {
+          savedNumber(bags);
           const r = await saveSale({
             data: {
               docDate,
@@ -158,6 +148,7 @@ export function SaleForm({ correct, onDone }: { correct?: SaleRow; onDone: () =>
             },
           });
           toast.success(`${tr("success")} ${displayMoney(r.revenue)}`);
+          if (r.tooEarly) toast.warning(tr("tooEarly"));
           onDone();
         });
       }}
@@ -179,6 +170,8 @@ export function SaleForm({ correct, onDone }: { correct?: SaleRow; onDone: () =>
             // The shop is paid at once, into its own cash box.
             paid.setHow(next === "Shop" ? "full" : "none");
             paid.setWallet(next === "Shop" ? "Shop" : "Vault");
+            const walkIn = boot?.customers.find((c) => c.walk_in);
+            if (next === "Shop" && walkIn) setCustomerId(String(walkIn.id));
           }}
         >
           {SALE_CHANNELS.map((c) => <option key={c} value={c}>{tr(CHANNEL_NAME[c])}</option>)}
@@ -197,7 +190,7 @@ export function SaleForm({ correct, onDone }: { correct?: SaleRow; onDone: () =>
         <Select value={bagTypeId} onChange={(e) => setBagTypeId(e.target.value)}>
           {bagTypes.map((b) => (
             <option key={b.id} value={b.id}>
-              {locName(lang, b)} · {weightLabel(b.weight_kg, "kg", tr("kg"), tr("ton"))}
+              {bagLabel(locName(lang, b), b.weight_kg, tr("kg"), tr("ton"))}
             </option>
           ))}
         </Select>

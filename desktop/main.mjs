@@ -4,6 +4,7 @@
  */
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { createConnection } from "node:net";
 import {
   closeSync,
@@ -47,6 +48,8 @@ mkdirSync(paths.logs, { recursive: true });
 let child = null;
 let mainWindow = null;
 let lockFd = null;
+/** Only this window may ask the server for the last backup. */
+const CLOSE_TOKEN = randomBytes(24).toString("hex");
 
 function takeFileLock() {
   const fd = acquirePlantLock(paths.lock);
@@ -119,6 +122,7 @@ async function startApi() {
     PLANT_ROOT: paths.root,
     PLANT_FILES_DIR: paths.files,
     PLANT_EXE_DIR: exeDir(),
+    PLANT_CLOSE_TOKEN: CLOSE_TOKEN,
     HOST: host,
     PORT: port,
     NITRO_HOST: host,
@@ -148,9 +152,60 @@ async function startApi() {
   return `http://${host}:${port}`;
 }
 
+const TITLE = `${PRODUCT_NAME} ${VERSION}`;
+
+/** What went wrong, or null. The server makes no new file when the books did not change. */
+async function lastBackup(url) {
+  // The day page keeps what was typed in the last moment.
+  await mainWindow.webContents.executeJavaScript(`window.dispatchEvent(new Event("plant-closing"))`).catch(() => undefined);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  const response = await fetch(`${url}/api/closing`, {
+    method: "POST",
+    headers: { "x-close-token": CLOSE_TOKEN },
+    signal: AbortSignal.timeout(180_000),
+  });
+  if (!response.ok) return `Server answer ${response.status}`;
+  return (await response.json()).error;
+}
+
+/** The window waits for the backup before it goes, and says so when it failed. */
+function backupBeforeClosing(url) {
+  let saving = false;
+  let done = false;
+  mainWindow.on("close", (event) => {
+    if (done || !child || child.exitCode != null) return;
+    event.preventDefault();
+    if (saving) return;
+    saving = true;
+    mainWindow.setTitle(`${TITLE} — جاري حفظ نسخة احتياطية… Saving a backup…`);
+    lastBackup(url)
+      .catch((err) => (err instanceof Error ? err.message : String(err)))
+      .then((error) => {
+        saving = false;
+        if (error) {
+          const choice = dialog.showMessageBoxSync(mainWindow, {
+            type: "warning",
+            title: PRODUCT_NAME,
+            message: "لم تُحفظ النسخة الاحتياطية.\nThe backup was not saved.",
+            detail: error,
+            buttons: ["رجوع · Go back", "إغلاق بدون نسخة · Close without it"],
+            defaultId: 0,
+            cancelId: 0,
+          });
+          if (choice === 0) {
+            mainWindow.setTitle(TITLE);
+            return;
+          }
+        }
+        done = true;
+        mainWindow.close();
+      });
+  });
+}
+
 function createWindow(url) {
   mainWindow = new BrowserWindow({
-    title: `${PRODUCT_NAME} ${VERSION}`,
+    title: TITLE,
     width: 1280,
     height: 800,
     minWidth: 1100,
@@ -165,6 +220,7 @@ function createWindow(url) {
     },
   });
   mainWindow.once("ready-to-show", () => mainWindow?.show());
+  backupBeforeClosing(url);
   mainWindow.on("closed", () => {
     mainWindow = null;
   });
@@ -198,6 +254,14 @@ ipcMain.handle("open-backups-folder", () => {
   mkdirSync(paths.backups, { recursive: true });
   return shell.openPath(paths.backups);
 });
+
+ipcMain.handle("choose-folder", async () => {
+  const picked = await dialog.showOpenDialog(mainWindow, { properties: ["openDirectory", "createDirectory"] });
+  return picked.canceled ? null : (picked.filePaths[0] ?? null);
+});
+
+// Days as 27/12/2026 in the date boxes, with the digits 0-9, whatever language Windows has.
+app.commandLine.appendSwitch("lang", "en-GB");
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {

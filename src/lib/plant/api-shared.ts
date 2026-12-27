@@ -1,9 +1,13 @@
+import { z } from "zod";
 import { PlantError } from "./errors";
 import { ensureStaff, requireRole, type Q } from "./posting";
 import { ensureCurrentMonths } from "./periods";
 import { can, type Permission } from "./rbac";
 import { seedDemoIfNeeded } from "./seed";
 import { withTx } from "./tx";
+
+/** What a list shows: the newest lines, or every line of a month. See month-list.ts. */
+export const monthZ = z.object({ month: z.string().regex(/^\d{4}-\d{2}$/).optional() }).optional();
 
 export function fail(e: unknown): never {
   if (e instanceof PlantError) throw new Error(e.message);

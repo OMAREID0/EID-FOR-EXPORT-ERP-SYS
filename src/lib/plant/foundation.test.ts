@@ -157,7 +157,7 @@ describe("months after 2026", () => {
     assert.equal(n[0]!.n, 12);
     const jan = (await findPeriodForDate(q, "2027-01-15"))!;
     assert.equal(jan.end_date, "2027-01-31");
-    await closePeriod(q, { periodId: jan.id, mode: "HardClosed", closedBy: "test" });
+    await closePeriod(q, { periodId: jan.id, closedBy: "test" });
     await assert.rejects(
       () => assertPeriodOpen(q, "2027-01-20"),
       (e: unknown) => e instanceof PlantError && e.code === "PERIOD_HARD_CLOSED",

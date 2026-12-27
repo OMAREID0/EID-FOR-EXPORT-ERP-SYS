@@ -383,12 +383,21 @@ export async function postReconciliation(
   return { openingBook: formatCents(opening), variance: formatCents(variance) };
 }
 
-/** Money the owner takes out or puts in. It is never profit or loss. */
+export const OWNER_MOVES = ["Took", "PutIn", "Tax"] as const;
+
+/** What each move is called, and the account on the other side of the cash. */
+const OWNER_MOVE = {
+  Took: { memo: "Owner took money", account: ACCOUNTS.OwnerDrawings },
+  PutIn: { memo: "Owner put money in", account: ACCOUNTS.OwnerCapital },
+  Tax: { memo: "Income tax paid", account: ACCOUNTS.IncomeTaxPayable },
+} as const;
+
+/** Money the owner takes out or puts in, and the income tax he pays. It is never profit or loss. */
 export async function postOwnerMove(
   q: Q,
   args: {
     docDate: string;
-    direction: "Took" | "PutIn";
+    direction: (typeof OWNER_MOVES)[number];
     wallet: Wallet;
     amount: string;
     notes: string;
@@ -404,35 +413,30 @@ export async function postOwnerMove(
   assertDocumentDate(args.docDate);
   const amt = parseCents(args.amount);
   if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
-  const took = args.direction === "Took";
+  const { memo, account } = OWNER_MOVE[args.direction];
+  const goesOut = args.direction !== "PutIn";
   const cash = walletAccount(args.wallet);
-  if (took) await assertWalletCovers(q, args.wallet, amt);
+  if (goesOut) await assertWalletCovers(q, args.wallet, amt);
   const row = await one<{ id: number }>(
     q,
     `insert into owner_moves (doc_date, direction, wallet, amount, notes, client_nonce, created_by)
      values ($1,$2,$3,$4,$5,$6,$7) returning id`,
     [args.docDate, args.direction, args.wallet, formatCents(amt), args.notes, nonce ?? null, args.createdBy],
   );
-  const memo = took ? "Owner took money" : "Owner put money in";
   await postJournal(q, {
     sourceType: "OwnerMove",
     sourceId: row.id,
     docDate: args.docDate,
     createdBy: args.createdBy,
     memo,
-    lines: took
-      ? [
-          { account: ACCOUNTS.OwnerDrawings, debit: amt, credit: 0n },
-          { account: cash, debit: 0n, credit: amt },
-        ]
-      : [
-          { account: cash, debit: amt, credit: 0n },
-          { account: ACCOUNTS.OwnerCapital, debit: 0n, credit: amt },
-        ],
+    lines: [
+      { account: goesOut ? account : cash, debit: amt, credit: 0n },
+      { account: goesOut ? cash : account, debit: 0n, credit: amt },
+    ],
   });
   await postTreasury(q, {
     docDate: args.docDate,
-    direction: took ? "Outflow" : "Inflow",
+    direction: goesOut ? "Outflow" : "Inflow",
     wallet: args.wallet,
     amount: amt,
     sourceType: "OwnerMove",

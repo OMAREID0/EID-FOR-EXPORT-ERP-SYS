@@ -1,3 +1,4 @@
+import { errorText, learnNames, useLang } from "@/components/language";
 import { bootstrapPlant } from "@/lib/plant/api";
 import type { Lang } from "@/lib/plant/i18n";
 import { t, type DictKey } from "@/lib/plant/i18n";
@@ -14,7 +15,6 @@ type Ctx = {
   lang: Lang;
   role: Role;
   reload: () => Promise<void>;
-  setLang: (l: Lang) => void;
   tr: (k: DictKey) => string;
   allow: (p: Permission) => boolean;
 };
@@ -31,9 +31,10 @@ export function PlantState({ children }: { children: ReactNode }) {
     setError(null);
     try {
       const b = await bootstrapPlant();
+      learnNames([...b.woodTypes, ...b.grades, ...b.categories]);
       setBoot(b);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to load plant");
+      setError(errorText(e));
     } finally {
       setLoading(false);
     }
@@ -43,18 +44,8 @@ export function PlantState({ children }: { children: ReactNode }) {
     void reload();
   }, [reload]);
 
-  const lang: Lang = "en";
+  const lang = useLang();
   const role: Role = (boot?.staff.role as Role) ?? "Admin";
-
-  const setLang = useCallback((_l: Lang) => {
-    document.documentElement.lang = "en";
-    document.documentElement.dir = "ltr";
-  }, []);
-
-  useEffect(() => {
-    document.documentElement.lang = "en";
-    document.documentElement.dir = "ltr";
-  }, []);
 
   const value = useMemo<Ctx>(
     () => ({
@@ -64,11 +55,10 @@ export function PlantState({ children }: { children: ReactNode }) {
       lang,
       role,
       reload,
-      setLang,
       tr: (k) => t(lang, k),
       allow: (p) => can(role, p),
     }),
-    [boot, loading, error, lang, role, reload, setLang],
+    [boot, loading, error, lang, role, reload],
   );
 
   return <C.Provider value={value}>{children}</C.Provider>;

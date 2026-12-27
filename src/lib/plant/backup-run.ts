@@ -1,0 +1,69 @@
+/** Makes the backups of the running program, one at a time. */
+import {
+  bringScansBack,
+  type BackupPlace,
+  type BackupState,
+  backupState,
+  readBackupFile,
+  saveBackup,
+  saveBeforeRestore,
+} from "./backup-file";
+import { backupBooks, restoreBooks } from "./backup-tables";
+import { isPlantDemo, plantBackupsDir, plantFilesDir } from "./persist";
+import { ensureCurrentMonths } from "./periods";
+import type { Q } from "./posting-core";
+import { getQ, withTx } from "./tx";
+import { tidyBooks } from "@/lib/db";
+
+let last: Promise<unknown> = Promise.resolve();
+
+async function secondFolder(q: Q): Promise<string> {
+  const rows = await q<{ f: string }>(`select backup_folder_2 as f from company_settings where id = 1`);
+  return rows[0]?.f.trim() ?? "";
+}
+
+export function runBackup(options: { onlyIfChanged?: boolean } = {}): Promise<BackupState> {
+  const next = last.then(async () => {
+    const { dump, second } = await withTx(async (q) => ({ dump: await backupBooks(q), second: await secondFolder(q) }));
+    const state = saveBackup(dump, { folder: plantBackupsDir(), second, scans: plantFilesDir() }, options);
+    await tidyBooks();
+    return state;
+  });
+  last = next.catch(() => undefined);
+  return next;
+}
+
+/** After a posted day and a closed month. The owner does not wait for it, and Home shows how it went. */
+export function backupSoon() {
+  if (isPlantDemo()) return;
+  void runBackup({ onlyIfChanged: true }).catch((e) => console.error("[plant] backup", e));
+}
+
+export async function currentBackup(): Promise<{ state: BackupState; place: BackupPlace }> {
+  const second = await secondFolder(await getQ());
+  const folder = plantBackupsDir();
+  return { state: backupState(folder), place: { folder, second, scans: plantFilesDir() } };
+}
+
+/**
+ * Put the books of a backup file in place of the ones here, which are saved first. The second
+ * folder chosen on this PC stays: the file may come from another one. Returns lost scans.
+ */
+export async function restoreFrom(dump: Record<string, unknown>, folder: string | null): Promise<string[]> {
+  await last;
+  const { place } = await currentBackup();
+  await withTx(async (q) => {
+    saveBeforeRestore(await backupBooks(q), place.folder);
+    await restoreBooks(q, dump);
+    await q(`update company_settings set backup_folder_2 = $1 where id = 1`, [place.second]);
+    // An older file does not have the months since.
+    await ensureCurrentMonths(q);
+  });
+  await tidyBooks();
+  return bringScansBack(dump, folder ?? place.second, place.scans);
+}
+
+export function openBackup(place: BackupPlace, where: "first" | "second", name: string) {
+  const folder = where === "first" ? place.folder : place.second;
+  return { dump: readBackupFile(folder, name), folder };
+}

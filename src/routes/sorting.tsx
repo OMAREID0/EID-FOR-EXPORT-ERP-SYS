@@ -1,13 +1,15 @@
-import { RowActions, errorText, useSave } from "@/components/form-kit";
+import { errorText } from "@/components/language";
+import { RowActions, useSave } from "@/components/form-kit";
+import { ListHead } from "@/components/month-choice";
 import { usePlant } from "@/components/plant-state";
 import { AppShell } from "@/components/shell";
 import { Badge, Button, Card, DateInput, EmptyState, Field, Input, Modal, Money, PageHead, PageStack, WeightPair, confirmAction, nonce, onEnterNext, todayISO } from "@/components/ui";
 import { listSorting, saveSortingOrder } from "@/lib/plant/api";
 import { locName } from "@/lib/plant/i18n";
 import { SORTED_GRADES, type SortedGrade } from "@/lib/plant/types";
-import { typedNumber, weightLabel } from "@/lib/plant/units";
+import { savedNumber, typedNumber, weightLabel } from "@/lib/plant/units";
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/sorting")({ component: Page });
@@ -39,21 +41,21 @@ function Inner() {
   const gradeName = useGradeName();
   const [data, setData] = useState<Data | null>(null);
   const [open, setOpen] = useState(false);
-  async function load() {
-    setData(await listSorting());
-  }
+  const [month, setMonth] = useState("");
+  const load = useCallback(async () => setData(await listSorting({ data: { month: month || undefined } })), [month]);
   useEffect(() => {
     void load().catch((e) => toast.error(errorText(e)));
-  }, []);
+  }, [load]);
   const seeCost = allow("seeCost");
   return (
     <PageStack>
       <PageHead title={tr("sorting")}>
         <Button onClick={() => setOpen(true)}>{tr("sortNew")}</Button>
       </PageHead>
-      {data && !data.orders.length ? <EmptyState text={tr("emptySorting")} /> : null}
-      {data?.orders.length ? (
+      {data && !data.orders.length && !month ? <EmptyState text={tr("emptySorting")} /> : null}
+      {data?.orders.length || month ? (
         <Card className="overflow-x-auto">
+          <ListHead title={tr("sorting")} month={month} onMonth={setMonth} />
           <table className="w-full text-sm">
             <thead className="text-start text-ink-faint">
               <tr>
@@ -66,7 +68,7 @@ function Inner() {
               </tr>
             </thead>
             <tbody>
-              {data.orders.map((o) => {
+              {(data?.orders ?? []).map((o) => {
                 const gone = o.status !== "Closed";
                 const off = Math.abs(Number(o.input_kg) - Number(o.expected_kg)) > Number(o.expected_kg) * 0.05;
                 return (
@@ -137,7 +139,7 @@ function SortForm({ lots, onDone }: { lots: Lot[]; onDone: () => void }) {
           await saveSortingOrder({
             data: {
               docDate,
-              inputs: lots.filter((l) => number(taken[l.id] ?? "") > 0).map((l) => ({ lotId: l.id, bags: number(taken[l.id]!) })),
+              inputs: lots.map((l) => ({ lotId: l.id, bags: savedNumber(taken[l.id] ?? "") })).filter((l) => l.bags > 0),
               kilos,
               notes,
               clientNonce,

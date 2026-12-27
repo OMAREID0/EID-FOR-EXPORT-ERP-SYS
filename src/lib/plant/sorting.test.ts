@@ -169,7 +169,7 @@ describe("sorting raw charcoal into four grades", () => {
     const sort = (docDate: string) => b.sort([{ lotId: raw.id, bags: 5 }], ["100", "0", "0", "0"], docDate);
     await assertRefused(b.q, () => sort("2026-03-01"), "INVALID_DATE", "2026-03-02");
     const [month] = await b.q<{ id: number }>(`select id from fiscal_periods where code = '2026-03'`);
-    await closePeriod(b.q, { periodId: month!.id, mode: "HardClosed", closedBy: "test" });
+    await closePeriod(b.q, { periodId: month!.id, closedBy: "test" });
     await assertRefused(b.q, () => sort("2026-03-20"), "PERIOD_HARD_CLOSED");
     await sort("2026-04-01");
     await assertBooksSurviveBackup(b.q);

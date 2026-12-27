@@ -1,5 +1,7 @@
+import { displayMoney, errorText, isolate } from "@/components/language";
 import { AppShell } from "@/components/shell";
 import { CorrectNote, PayField, RowActions, SupplierField, useSave } from "@/components/form-kit";
+import { ListHead } from "@/components/month-choice";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, CardGrid, DateInput, DropItem, DropMenu, Field, Input, Modal, Money, PageHead, PageStack, Select, WeightInput, WeightPair, nonce, onEnterNext, todayISO } from "@/components/ui";
 import { methodName, type PayMethod } from "@/components/wallet-options";
@@ -7,10 +9,10 @@ import { createSupplier, createWoodType, listWood, saveSupplierPayment, saveWood
 import type { CashMethod } from "@/lib/plant/types";
 import { locName } from "@/lib/plant/i18n";
 import { kgInputToTons, kgPriceToPerTon, perTonToKgPrice } from "@/lib/plant/units";
-import { displayMoney, divAway, formatCents, formatTons, parseCents, parseTons, tonsTimesPrice } from "@/lib/plant/decimal";
+import { divAway, formatCents, formatTons, parseCents, parseTons, tonsTimesPrice } from "@/lib/plant/decimal";
 import { formatCalendarAge, normalizeCutAge, type AgeInputUnit } from "@/lib/plant/wood-age";
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/wood")({ component: Page });
@@ -29,12 +31,11 @@ function WoodInner() {
   const [open, setOpen] = useState<"d" | "c" | "p" | "s" | "t" | "more" | null>(null);
   const [delivery, setDelivery] = useState<DeliveryRow | undefined>(undefined);
   const [payment, setPayment] = useState<PaymentRow | undefined>(undefined);
-  async function load() {
-    setData(await listWood());
-  }
+  const [month, setMonth] = useState("");
+  const load = useCallback(async () => setData(await listWood({ data: { month: month || undefined } })), [month]);
   useEffect(() => {
-    void load().catch((e) => toast.error(String(e.message ?? e)));
-  }, []);
+    void load().catch((e) => toast.error(errorText(e)));
+  }, [load]);
 
   return (
     <PageStack>
@@ -94,7 +95,7 @@ function WoodInner() {
         ))}
       </CardGrid>
       <Card className="overflow-x-auto">
-        <h2 className="mb-3 font-medium">{tr("delivery")}</h2>
+        <ListHead title={tr("delivery")} month={month} onMonth={setMonth} />
         <table className="w-full text-sm">
           <thead className="text-start text-ink-faint">
             <tr>
@@ -133,12 +134,12 @@ function WoodInner() {
           </tbody>
         </table>
       </Card>
-      {data?.payments.length ? (
+      {data?.payments.length || month ? (
         <Card className="overflow-x-auto">
-          <h2 className="mb-3 font-medium">{tr("supplierPayments")}</h2>
+          <ListHead title={tr("supplierPayments")} month={month} onMonth={setMonth} />
           <table className="w-full text-sm">
             <tbody>
-              {data.payments.map((p) => (
+              {(data?.payments ?? []).map((p) => (
                 <tr key={p.id} className="border-t border-line">
                   <td>{p.doc_date.slice(0, 10)}</td>
                   <td>{p.supplier}</td>
@@ -207,7 +208,7 @@ function WoodInner() {
               await reload();
               await load();
             } catch (err) {
-              toast.error(err instanceof Error ? err.message : "Error");
+              toast.error(errorText(err));
             }
           }}
         >
@@ -234,7 +235,7 @@ function WoodInner() {
               await reload();
               await load();
             } catch (err) {
-              toast.error(err instanceof Error ? err.message : "Error");
+              toast.error(errorText(err));
             }
           }}
         >
@@ -340,14 +341,14 @@ export function DeliveryForm({
             value: p.unit === "NOW" ? 0 : Number(p.value || "0"),
           });
           const at = n.ageDaysAtReceipt;
-          preview = `${tr("cutDate")}: ${n.cutDate} · ${tr("ageAtReceipt")}: ${at} ${tr("ageDays")}${
+          preview = `${tr("cutDate")}: ${isolate(n.cutDate)} · ${tr("ageAtReceipt")}: ${at} ${tr("ageDays")}${
             n.coercedToNow ? ` (${tr("coercedNow")})` : ""
           }`;
           if (docDate !== today) {
-            preview += ` · ${tr("currentAge")}: ${formatCalendarAge(n.cutDate, today)}`;
+            preview += ` · ${tr("currentAge")}: ${formatCalendarAge(n.cutDate, today, lang)}`;
           }
         } catch (err) {
-          preview = err instanceof Error ? err.message : "";
+          preview = errorText(err);
         }
         return (
           <div key={i} className="span-all rounded-[var(--radius-md)] border border-line p-3">
@@ -512,7 +513,7 @@ function CountForm({ types, onDone }: { types: WoodData["types"]; onDone: () => 
           if (r.warn) toast.warning(tr("bigDifference"));
           onDone();
         } catch (err) {
-          toast.error(err instanceof Error ? err.message : "Error");
+          toast.error(errorText(err));
         }
       }}
     >

@@ -1,5 +1,6 @@
 import { dbSource, getPglite, getSql } from "@/lib/db";
 import type { Q } from "./posting";
+import { type Books, inOnePiece, unlessRefused } from "./tx-core";
 
 export async function getQ(): Promise<Q> {
   const sql = await getSql();
@@ -7,16 +8,7 @@ export async function getQ(): Promise<Q> {
 }
 
 export async function withTx<T>(fn: (q: Q) => Promise<T>): Promise<T> {
-  if (dbSource === "pglite") {
-    const pg = await getPglite();
-    return pg.transaction(async (tx) => {
-      const q: Q = async <R = Record<string, unknown>>(text: string, params: unknown[] = []) => {
-        const r = await tx.query(text, params);
-        return r.rows as R[];
-      };
-      return fn(q);
-    });
-  }
+  if (dbSource === "pglite") return inOnePiece((await getPglite()) as Books, fn);
 
   const { Pool } = await import("pg");
   const pool = getNeonPool(Pool);
@@ -40,6 +32,11 @@ export async function withTx<T>(fn: (q: Q) => Promise<T>): Promise<T> {
   } finally {
     client.release();
   }
+}
+
+/** Like withTx, but the work is undone when `keep` says no. Its answer comes back all the same. */
+export function withTxIf<T>(fn: (q: Q) => Promise<T>, keep: (result: T) => boolean): Promise<T> {
+  return unlessRefused(withTx<T>, fn, keep);
 }
 
 type PoolCtor = typeof import("pg").Pool;

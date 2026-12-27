@@ -9,16 +9,20 @@ import { closePeriod } from "./periods.ts";
 import {
   type AssetArgs,
   accountBalance,
+  buyPacking,
   cancelDocument,
   correctAsset,
   correctBankFee,
   correctCharcoalPurchase,
   correctExportInvoice,
+  correctPacking,
   correctPlain,
   createContainer,
+  daysToOffer,
   depreciationOf,
   disposeAsset,
   monthShare,
+  packContainerBags,
   postAsset,
   postCharcoalPurchase,
   postContainerCost,
@@ -31,6 +35,8 @@ import {
   postRebate,
   postSupplierPayment,
   postTransfer,
+  replacePackLines,
+  savePackingItem,
   shipContainer,
   undoDisposal,
   unshipContainer,
@@ -79,7 +85,7 @@ async function books() {
     postExportPayment(q, { ...by, shipmentId, docDate, amount, received, wallet: "Bank" });
   const close = async (code: string) => {
     const period = await id(`select id from fiscal_periods where code = '${code}'`);
-    await closePeriod(q, { periodId: period, mode: "HardClosed", closedBy: "test" });
+    await closePeriod(q, { periodId: period, closedBy: "test" });
   };
   const waiting = () => accountBalance(q, A.ContainersNotInvoiced);
   const figures = async (shipmentId: number) => (await containerFigures(q, [shipmentId])).get(shipmentId)!;
@@ -280,7 +286,9 @@ describe("an invoice in foreign currency", () => {
       "2026-03-12 Export 50000.00",
       "2026-03-12 Export taken back -50000.00",
       "2026-03-13 Export 58800.00",
+      "2026-03-14 Exchange difference -1000.00",
       "2026-03-14 Exchange difference 1100.00",
+      "2026-03-14 Exchange difference taken back 1000.00",
       "2026-03-14 Export receipt -49000.00",
       "2026-03-14 Export receipt -55000.00",
       "2026-03-14 Export receipt taken back 49000.00",
@@ -338,6 +346,115 @@ describe("a container of a closed month", () => {
     assert.equal(last.operatingProfit, 400_00n);
     assert.deepEqual(await centerPnl(b.q, month("2026-03")), march);
     await assertBooksSurviveBackup(b.q);
+  });
+});
+
+describe("a container that is taken back after its month closed", () => {
+  const own = async (b: Awaited<ReturnType<typeof books>>, m: string) => {
+    const p = await companyPnl(b.q, month(m));
+    return [p.operatingProfit, p.corrections];
+  };
+
+  it("is this month's own work when it was not invoiced yet", async () => {
+    const b = await books();
+    const box = await b.container();
+    await b.cost(box, "2026-03-20", "2000");
+    await b.ship(box, "2026-03-28");
+    await b.close("2026-03");
+    await unshipContainer(b.q, { shipmentId: box, createdBy: "test" });
+    // The month it left in is closed, so the form offers the first open day.
+    assert.deepEqual(await daysToOffer(b.q, box), { ship: "2026-04-01", invoice: "2026-04-01" });
+    await replacePackLines(b.q, box, [{ packSizeKg: "5", bags: 220, unitPrice: "5" }]);
+    await b.ship(box, "2026-04-10");
+    assert.deepEqual(await daysToOffer(b.q, box), { ship: "2026-04-10", invoice: "2026-04-10" });
+    await b.invoice(box, "2026-04-12", "18");
+    // 1,100 kg: 19,800 − 11,000 of charcoal − 2,000 of freight.
+    assert.deepEqual(await own(b, "2026-04"), [6_800_00n, 0n]);
+    assert.deepEqual(await own(b, "2026-03"), [0n, 0n]);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("stays the work of its old month with the days the forms offer, and moves with other days", async () => {
+    for (const sold of ["then", "now"]) {
+      const b = await books();
+      const box = await b.container();
+      await b.ship(box, "2026-03-20");
+      await b.invoice(box, "2026-03-22", "18");
+      await b.close("2026-03");
+      await unshipContainer(b.q, { shipmentId: box, createdBy: "test" });
+      assert.deepEqual(await own(b, "2026-04"), [0n, -8_000_00n]);
+      const offer = await daysToOffer(b.q, box);
+      assert.deepEqual(offer, { ship: "2026-03-20", invoice: "2026-03-22" });
+      await b.ship(box, sold === "then" ? offer.ship! : "2026-04-10");
+      const next = await daysToOffer(b.q, box);
+      assert.equal(next.invoice, sold === "then" ? "2026-03-22" : "2026-04-10");
+      await b.invoice(box, sold === "then" ? next.invoice! : "2026-04-12", "18");
+      assert.deepEqual(await own(b, "2026-04"), sold === "then" ? [0n, 0n] : [8_000_00n, -8_000_00n]);
+      await assertBooksSurviveBackup(b.q);
+    }
+  });
+
+  it("does not charge its bills a second time when it is cancelled", async () => {
+    // By hand: invoice 18,000, charcoal 10,000, freight 2,000, a wage of 200.
+    for (const [invoiced, keepCosts, april] of [
+      [true, true, [0n, -8_000_00n]],
+      [true, false, [0n, -6_000_00n]],
+      // The wage belongs to the 9th of March, as if the worker had done other work that day.
+      [false, true, [-2_000_00n, -200_00n]],
+      [false, false, [0n, -200_00n]],
+    ] as const) {
+      const b = await books();
+      const box = await b.container();
+      const worker = (await b.q<{ id: number }>(`insert into workers (name, base_daily_rate) values ('W', 200) returning id`))[0]!.id;
+      await b.cost(box, "2026-03-08", "2000");
+      await postLaborLog(b.q, { ...by, docDate: "2026-03-09", workerId: worker, attendance: "Full", targets: [{ kind: "Container", id: box }] });
+      await b.ship(box);
+      if (invoiced) await b.invoice(box, "2026-03-12", "18");
+      await b.close("2026-03");
+      assert.deepEqual(await own(b, "2026-03"), [invoiced ? 5_800_00n : 0n, 0n]);
+      await voidContainer(b.q, { shipmentId: box, docDate: "2026-04-20", createdBy: "test", keepCosts });
+      assert.deepEqual(await own(b, "2026-04"), april, `${invoiced} ${keepCosts}`);
+      await assertBooksSurviveBackup(b.q);
+    }
+  });
+
+  it("keeps what happened on the first day of the next month in that month", async () => {
+    for (const day of ["2026-04-01", "2026-04-02"]) {
+      const b = await books();
+      const box = await b.container();
+      await b.ship(box);
+      const { id } = await b.invoice(box, "2026-03-20", "50");
+      await b.close("2026-03");
+      await b.pay(box, day, "1000", "53000");
+      await b.cost(box, day, "700", "Broker");
+      assert.deepEqual(await own(b, "2026-04"), [2_300_00n, 0n]);
+      // The same total, typed by the ton.
+      await correctExportInvoice(b.q, id, { shipmentId: box, docDate: "2026-03-20", fxRate: "50", pricePerTon: "1000", createdBy: "test" });
+      assert.deepEqual(await own(b, "2026-04"), [2_300_00n, 0n], day);
+      await assertBooksSurviveBackup(b.q);
+    }
+  });
+});
+
+describe("empty bags typed on a container after its invoice", () => {
+  it("cost the month they were used in, also when their price is put right", async () => {
+    for (const closed of [false, true]) {
+      const b = await books();
+      const { id: item } = await savePackingItem(b.q, { name: "sack", bagTypeId: null });
+      const buy = (totalAmount: string) => ({
+        ...by, docDate: "2026-03-02", itemId: item, quantity: 1000, totalAmount, paymentMethod: "CreditOnAccount" as const, supplierId: b.supplier,
+      });
+      const { id } = await buyPacking(b.q, buy("20000"));
+      const box = await b.container();
+      await b.ship(box);
+      await b.invoice(box, "2026-03-20", "18");
+      if (closed) await b.close("2026-03");
+      await packContainerBags(b.q, { ...by, shipmentId: box, docDate: "2026-04-10", uses: [{ itemId: item, quantity: 1000 }] });
+      await correctPacking(b.q, id, buy("2000"));
+      const own = await Promise.all(["2026-03", "2026-04"].map((m) => companyPnl(b.q, month(m))));
+      assert.deepEqual(own.map((p) => [p.operatingProfit, p.corrections]), [[8_000_00n, 0n], [-2_000_00n, 0n]], String(closed));
+      await assertBooksSurviveBackup(b.q);
+    }
   });
 });
 
@@ -425,6 +542,43 @@ describe("rebates, transfers and the bank's fee", () => {
       batchId: null, createdBy: "test",
     });
     assert.equal(await walletBalance(b.q, "Bank"), 99_950_00n);
+    await assertBooksSurviveBackup(b.q);
+  });
+});
+
+describe("a bank fee he put right", () => {
+  const fees = (b: Awaited<ReturnType<typeof books>>) =>
+    b.q<{ a: string }>(`select amount::text as a from bank_fees where reversed_on is null order by id`).then((rows) => rows.map((r) => r.a));
+
+  it("stays when the payment is corrected with the same amount and bank", async () => {
+    for (const real of ["20", null]) {
+      const b = await books();
+      const other = (await b.q<{ id: number }>(`insert into suppliers (name) values ('Second') returning id`))[0]!.id;
+      await postCharcoalPurchase(b.q, { ...b.goods, supplierId: other });
+      const pay = { ...by, docDate: "2026-03-05", supplierId: b.supplier, amount: "50000", paymentMethod: "Bank" as const };
+      const { id } = await postSupplierPayment(b.q, pay);
+      assert.deepEqual(await fees(b), ["500.00"]);
+      const fee = (await b.q<{ id: number }>(`select id from bank_fees`))[0]!.id;
+      if (real) await correctBankFee(b.q, fee, { docDate: "2026-03-05", amount: real, createdBy: "test" });
+      else await cancelDocument(b.q, { kind: "BankFee", id: fee, createdBy: "test", reason: "" });
+      const onStatement = await walletBalance(b.q, "Bank");
+      const moved = await correctPlain(b.q, "SupplierPayment", id, { ...pay, supplierId: other }, postSupplierPayment);
+      assert.deepEqual(await fees(b), real ? ["20.00"] : []);
+      assert.equal(await walletBalance(b.q, "Bank"), onStatement);
+      // Another amount is another transfer, with the usual part again.
+      await correctPlain(b.q, "SupplierPayment", moved.id, { ...pay, amount: "40000" }, postSupplierPayment);
+      assert.deepEqual(await fees(b), ["400.00"]);
+      await assertBooksSurviveBackup(b.q);
+    }
+  });
+
+  it("follows the amount of a purchase paid at once", async () => {
+    const b = await books();
+    const buy = (pricePerBag: string) => ({ ...b.goods, docDate: "2026-03-06", bags: 100, pricePerBag, paymentMethod: "Bank" as const });
+    const { id } = await postCharcoalPurchase(b.q, buy("20"));
+    await correctCharcoalPurchase(b.q, id, buy("30"));
+    assert.deepEqual(await fees(b), ["30.00"]);
+    assert.equal(await walletBalance(b.q, "Bank"), 96_970_00n);
     await assertBooksSurviveBackup(b.q);
   });
 });

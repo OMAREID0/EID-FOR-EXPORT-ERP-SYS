@@ -1,4 +1,5 @@
 import { type Cents, formatCents, parseCents } from "./decimal.ts";
+import { ACCOUNTS } from "./types.ts";
 
 type Q = <T = Record<string, unknown>>(text: string, params?: unknown[]) => Promise<T[]>;
 
@@ -6,23 +7,32 @@ export type PartyMove = {
   partyId: number;
   name: string;
   id: number;
+  /** The number to show. A corrected invoice keeps the one on the paper the customer holds. */
+  number: number;
   docDate: string;
+  /** The day the document is about. It is older than docDate when it puts a closed month right. */
+  since: string;
   kind: string;
   bags: number;
   amount: string;
   /** The invoice this line belongs to. Empty for money paid on account. */
   invoice: string | null;
+  /** The notebook and page it was typed from. */
+  notebook: string;
 };
 
 type Row = {
   party_id: number;
   name: string;
   id: number;
+  number: number;
   doc_date: string;
+  since: string;
   kind: string;
   bags: string | number;
   amount: string;
   invoice: string | null;
+  notebook: string;
 };
 
 function mapRow(r: Row): PartyMove {
@@ -30,11 +40,14 @@ function mapRow(r: Row): PartyMove {
     partyId: Number(r.party_id),
     name: r.name,
     id: Number(r.id),
+    number: Number(r.number),
     docDate: String(r.doc_date).slice(0, 10),
+    since: String(r.since).slice(0, 10),
     kind: r.kind,
     bags: Number(r.bags),
     amount: formatCents(parseCents(String(r.amount))),
     invoice: r.invoice,
+    notebook: r.notebook,
   };
 }
 
@@ -50,57 +63,58 @@ const twice = (doc: string) =>
   `cross join lateral (values (${doc}.doc_date, 1, ''), (${doc}.reversed_on, -1, ' taken back')) t(day, sign, note)`;
 
 const SUPPLIER_LINES = `
-  select party_id, name, id, doc_date::text as doc_date, kind, bags, amount::text as amount, null as invoice from (
+  select party_id, name, id, id as number, doc_date::text as doc_date, doc_date::text as since, kind, bags, amount::text as amount,
+         null as invoice, notebook from (
     select o.party_id, s.name, o.id, o.doc_date, 'Opening' as kind,
            0::numeric as bags,
-           case when o.direction = 'Credit' then o.amount else -o.amount end as amount
+           case when o.direction = 'Credit' then o.amount else -o.amount end as amount, o.source_note as notebook
       from opening_balances o
       join suppliers s on s.id = o.party_id
      where o.party_type = 'Supplier'
     union all
-    select d.supplier_id, s.name, d.id, t.day, 'Delivery' || t.note, 0, t.sign * d.total_amount
+    select d.supplier_id, s.name, d.id, t.day, 'Delivery' || t.note, 0, t.sign * d.total_amount, d.source_note
       from wood_deliveries d join suppliers s on s.id = d.supplier_id ${twice("d")}
     union all
-    select d.supplier_id, s.name, d.id, t.day, 'Unloading' || t.note, 0, t.sign * d.unloading_cost
+    select d.supplier_id, s.name, d.id, t.day, 'Unloading' || t.note, 0, t.sign * d.unloading_cost, d.source_note
       from wood_deliveries d join suppliers s on s.id = d.supplier_id ${twice("d")}
      where d.unloading_method = 'CreditOnAccount'
     union all
-    select cp.supplier_id, s.name, cp.id, t.day, 'Bag purchase' || t.note, t.sign * cp.bags, t.sign * cp.total_amount
+    select cp.supplier_id, s.name, cp.id, t.day, 'Bag purchase' || t.note, t.sign * cp.bags, t.sign * cp.total_amount, cp.source_note
       from charcoal_purchases cp join suppliers s on s.id = cp.supplier_id ${twice("cp")}
     union all
-    select cp.supplier_id, s.name, c.id, t.day, 'Bag purchase cost' || t.note, 0, t.sign * c.amount
+    select cp.supplier_id, s.name, c.id, t.day, 'Bag purchase cost' || t.note, 0, t.sign * c.amount, c.source_note
       from purchase_costs c
       join charcoal_purchases cp on cp.id = c.purchase_id
       join suppliers s on s.id = cp.supplier_id ${twice("c")}
      where c.payment_method = 'CreditOnAccount'
     union all
-    select p.supplier_id, s.name, p.id, t.day, 'Empty bags' || t.note, t.sign * p.quantity, t.sign * p.total_amount
+    select p.supplier_id, s.name, p.id, t.day, 'Empty bags' || t.note, t.sign * p.quantity, t.sign * p.total_amount, p.source_note
       from packing_purchases p join suppliers s on s.id = p.supplier_id ${twice("p")}
     union all
-    select e.supplier_id, s.name, e.id, t.day, 'Expense' || t.note, 0, t.sign * e.amount
+    select e.supplier_id, s.name, e.id, t.day, 'Expense' || t.note, 0, t.sign * e.amount, e.source_note
       from expenses_ledger e join suppliers s on s.id = e.supplier_id ${twice("e")}
      where e.payment_method = 'CreditOnAccount'
     union all
-    select d.supplier_id, s.name, d.id, t.day, 'Direct cost' || t.note, 0, t.sign * d.amount
+    select d.supplier_id, s.name, d.id, t.day, 'Direct cost' || t.note, 0, t.sign * d.amount, d.source_note
       from batch_direct_costs d join suppliers s on s.id = d.supplier_id ${twice("d")}
      where d.payment_method = 'CreditOnAccount' and d.source_type = 'Direct'
     union all
-    select c.supplier_id, s.name, c.id, t.day, 'Sale ' || c.kind || t.note, 0, t.sign * c.amount
+    select c.supplier_id, s.name, c.id, t.day, 'Sale ' || c.kind || t.note, 0, t.sign * c.amount, c.source_note
       from sale_costs c
       join suppliers s on s.id = c.supplier_id
       join sales_transactions st on st.id = c.sale_id
       cross join lateral (values (c.doc_date, 1, ''), (st.reversed_on, -1, ' taken back')) t(day, sign, note)
      where c.payment_method = 'CreditOnAccount'
     union all
-    select c.supplier_id, s.name, c.id, t.day, 'Container ' || c.kind || t.note, 0, t.sign * c.amount
+    select c.supplier_id, s.name, c.id, t.day, 'Container ' || c.kind || t.note, 0, t.sign * c.amount, c.source_note
       from export_container_costs c join suppliers s on s.id = c.supplier_id ${twice("c")}
      where c.payment_method = 'CreditOnAccount'
     union all
-    select a.supplier_id, s.name, a.id, t.day, 'Asset' || t.note, 0, t.sign * a.value
+    select a.supplier_id, s.name, a.id, t.day, 'Asset' || t.note, 0, t.sign * a.value, a.source_note
       from fixed_assets a join suppliers s on s.id = a.supplier_id ${twice("a")}
      where a.payment_method = 'CreditOnAccount'
     union all
-    select p.supplier_id, s.name, p.id, t.day, 'Payment' || t.note, 0, -t.sign * p.amount
+    select p.supplier_id, s.name, p.id, t.day, 'Payment' || t.note, 0, -t.sign * p.amount, p.source_note
       from supplier_payments p join suppliers s on s.id = p.supplier_id ${twice("p")}
   ) x
   where ($1::int is null or party_id = $1) and doc_date is not null and amount <> 0
@@ -108,42 +122,50 @@ const SUPPLIER_LINES = `
 `;
 
 const CUSTOMER_LINES = `
-  select party_id, name, id, doc_date::text as doc_date, kind, bags, amount::text as amount, invoice from (
+  select party_id, name, id, doc_date::text as doc_date, kind, bags, amount::text as amount, invoice, notebook,
+         case when $1::int is null then id when kind like 'Sale%' and kind not like 'Sale receipt%' then plant_paper_number('Sale', id)
+              when kind like 'Export%' and kind not like 'Export receipt%' then plant_paper_number('ExportInvoice', id) else id end as number,
+         case kind when 'Sale' then plant_day_of('Sale', id, doc_date) when 'Export' then plant_day_of('ExportInvoice', id, doc_date)
+              else doc_date end::text as since from (
     select o.party_id, c.name, o.id, o.doc_date, 'Opening' as kind,
            0::numeric as bags,
-           case when o.direction = 'Debit' then o.amount else -o.amount end as amount, null::text as invoice
+           case when o.direction = 'Debit' then o.amount else -o.amount end as amount, null::text as invoice, o.source_note as notebook
       from opening_balances o
       join customers c on c.id = o.party_id
      where o.party_type = 'Customer'
     union all
-    select s.customer_id, c.name, s.id, t.day, 'Sale' || t.note, t.sign * s.quantity_bags, t.sign * s.revenue, 'Sale ' || s.id
+    select s.customer_id, c.name, s.id, t.day, 'Sale' || t.note, t.sign * s.quantity_bags, t.sign * s.revenue, 'Sale ' || s.id, s.source_note
       from sales_transactions s join customers c on c.id = s.customer_id ${twice("s")}
     union all
-    select s.customer_id, c.name, p.id, t.day, 'Sale receipt' || t.note, 0, -t.sign * p.amount, 'Sale ' || s.id
+    select s.customer_id, c.name, p.id, t.day, 'Sale receipt' || t.note, 0, -t.sign * p.amount, 'Sale ' || s.id, p.source_note
       from sale_payments p
       join sales_transactions s on s.id = p.sale_id
       join customers c on c.id = s.customer_id ${twice("p")}
     union all
-    select e.customer_id, c.name, i.id, t.day, 'Export' || t.note, 0, t.sign * i.revenue_egp, 'Container ' || e.id
+    select e.customer_id, c.name, i.id, t.day, 'Export' || t.note, 0, t.sign * i.revenue_egp, 'Container ' || e.id, i.source_note
       from export_invoices i
       join export_shipments e on e.id = i.shipment_id
       join customers c on c.id = e.customer_id ${twice("i")}
     union all
-    select e.customer_id, c.name, p.id, t.day, 'Export receipt' || t.note, 0, -t.sign * p.cash_egp, 'Container ' || e.id
+    select e.customer_id, c.name, p.id, t.day, 'Export receipt' || t.note, 0, -t.sign * p.cash_egp, 'Container ' || e.id, p.source_note
       from export_payments p
       join export_shipments e on e.id = p.shipment_id
       join customers c on c.id = e.customer_id ${twice("p")}
     union all
-    -- The invoice is held at the rate of its own day. The bank paid at another one.
-    select e.customer_id, c.name, p.id, greatest(p.doc_date, i.doc_date), 'Exchange difference', 0, p.cash_egp - p.amount,
-           'Container ' || e.id
-      from export_payments p
+    -- The invoice is held at the rate of its own day. The bank paid at another one. When either is
+    -- corrected the difference is taken back and worked out again, so it comes from the ledger.
+    select e.customer_id, c.name, p.id, je.doc_date,
+           'Exchange difference' || case when je.reversal_of_id is null then '' else ' taken back' end, 0, l.debit - l.credit,
+           'Container ' || e.id, ''
+      from journal_entries fx
+      join journal_entries je on je.id = fx.id or je.reversal_of_id = fx.id
+      join journal_lines l on l.entry_id = je.id and l.account_code = '${ACCOUNTS.AR}'
+      join export_payments p on p.id = fx.source_id
       join export_shipments e on e.id = p.shipment_id
-      join export_invoices i on i.shipment_id = e.id and i.reversed_on is null
       join customers c on c.id = e.customer_id
-     where p.reversed_on is null
+     where fx.source_type = 'ExportFx'
     union all
-    select p.customer_id, c.name, p.id, t.day, 'Receipt' || t.note, 0, -t.sign * p.amount, null
+    select p.customer_id, c.name, p.id, t.day, 'Receipt' || t.note, 0, -t.sign * p.amount, null, p.source_note
       from customer_payments p join customers c on c.id = p.customer_id ${twice("p")}
   ) x
   where ($1::int is null or party_id = $1) and doc_date is not null and amount <> 0

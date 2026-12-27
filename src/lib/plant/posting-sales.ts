@@ -1,12 +1,10 @@
 import {
   type Cents,
-  type DustSeen,
   allocateByWeight,
   bagsToTons,
   charcoalCogsLines,
   costPerBag6,
   dustBagsFor,
-  dustLike,
   formatCents,
   formatKg,
   formatPrice,
@@ -25,6 +23,7 @@ import { PlantError } from "./errors.ts";
 import {
   applyCharcoalGives,
   applyCharcoalTakes,
+  leftTooEarly,
   loadCharcoalLots,
   logCharcoalMoves,
   movesOf,
@@ -232,8 +231,8 @@ export type SaleArgs = {
   notes: string;
   createdBy: string;
   clientNonce?: string;
-  /** Set when this corrects a sale of raw charcoal: the dust that was cut from it. */
-  dustWas?: DustSeen;
+  /** Set when this corrects a sale of raw charcoal: the percent it lost as dust, whatever it is today. */
+  dustPercent?: string;
 };
 
 /** Bags, or kilograms for sorted charcoal, that leave the stock and that the customer pays for. */
@@ -242,13 +241,9 @@ async function readQuantity(q: Q, args: SaleArgs) {
   if (!isSortedGrade(grade.code)) {
     if (!(args.quantityBags > 0)) throw new PlantError("INVALID_QTY", "Quantity must be greater than zero.");
     // Until the go-live date a fixed percent of raw bags is cut as dust.
-    const dust =
-      grade.code === "fines"
-        ? 0
-        : args.dustWas
-          ? dustLike(args.quantityBags, args.dustWas)
-          : dustBagsFor(args.quantityBags, await loadSiftPercent(q));
-    return { sorted: false, bagKg: parseKg(args.bagWeightKg), taken: args.quantityBags, dust, average: null };
+    const percent = grade.code === "fines" ? null : (args.dustPercent ?? (await loadSiftPercent(q)));
+    const dust = percent == null ? 0 : dustBagsFor(args.quantityBags, percent);
+    return { sorted: false, bagKg: parseKg(args.bagWeightKg), taken: args.quantityBags, dust, percent, average: null };
   }
   const average = args.averageBagKg?.trim() ? parseKg(args.averageBagKg) : null;
   const count = args.bagCount ?? null;
@@ -257,7 +252,7 @@ async function readQuantity(q: Q, args: SaleArgs) {
   }
   const kilos = count != null && average != null ? BigInt(count) * average : parseKg(String(args.quantityBags));
   if (kilos <= 0n) throw new PlantError("INVALID_QTY", "Type the bags and their average weight, or the kilograms.");
-  return { sorted: true, bagKg: parseKg(KILO_BAG), taken: Number(formatKg(kilos)), dust: 0, average };
+  return { sorted: true, bagKg: parseKg(KILO_BAG), taken: Number(formatKg(kilos)), dust: 0, percent: null, average };
 }
 
 export async function postSale(q: Q, args: SaleArgs) {
@@ -276,6 +271,7 @@ export async function postSale(q: Q, args: SaleArgs) {
       );
       return {
         id: prev.id,
+        tooEarly: false,
         revenue: String(prev.revenue),
         cogs: cogsRow[0]?.v ?? "0.00",
         weightTons: String(prev.total_weight_tons),
@@ -286,7 +282,7 @@ export async function postSale(q: Q, args: SaleArgs) {
   const price = parsePrice(args.unitPrice);
   if (price < 0n) throw new PlantError("INVALID_AMOUNT", "Price cannot be negative.");
   const paid = parseCents(args.amountPaid);
-  const { sorted, bagKg, taken, dust, average } = await readQuantity(q, args);
+  const { sorted, bagKg, taken, dust, percent, average } = await readQuantity(q, args);
   const invoiced = Number(formatScaled(parseScaled(String(taken), 3) - parseScaled(String(dust), 3), 3));
   if (invoiced < 0) throw new PlantError("INVALID_QTY", "Dust cut cannot exceed yard bags.");
   const revenue = timesPrice(invoiced, price);
@@ -317,8 +313,8 @@ export async function postSale(q: Q, args: SaleArgs) {
     `insert into sales_transactions
       (doc_date, customer_id, grade_id, bag_weight_kg, quantity_bags, total_weight_tons,
        unit_price, revenue, amount_paid, payment_method, notes, client_nonce, created_by, yard_bags,
-       channel, bag_type_id, bag_count, average_bag_kg)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) returning id`,
+       channel, bag_type_id, bag_count, average_bag_kg, dust_percent)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) returning id`,
     [
       args.docDate,
       args.customerId,
@@ -338,6 +334,7 @@ export async function postSale(q: Q, args: SaleArgs) {
       args.bagTypeId ?? null,
       sorted ? (args.bagCount ?? null) : null,
       average == null ? null : formatKg(average),
+      percent,
     ],
   );
   const left = await applyCharcoalTakes(q, fifo.lines);
@@ -432,6 +429,7 @@ export async function postSale(q: Q, args: SaleArgs) {
   }
   return {
     id: sale.id,
+    tooEarly: await leftTooEarly(q, left.map((t) => t.lotId), args.docDate),
     revenue: formatCents(revenue),
     cogs: formatCents(totalCogs),
     weightTons: formatTons(weight),
@@ -500,16 +498,10 @@ export async function postSaleCost(
   return { id: row.id };
 }
 
-/** The dust that was cut from a sale of raw charcoal, for its correction. */
-export async function dustOfSale(q: Q, saleId: number): Promise<DustSeen | undefined> {
-  const [sale] = await q<{ code: string; yard: number; dust: number }>(
-    `select g.code, coalesce(e.yard_bags, s.quantity_bags)::float8 as yard, coalesce(e.dust_bags, 0)::float8 as dust
-       from sales_transactions s join charcoal_grades g on g.id = s.grade_id
-       left join auto_sift_events e on e.source_type = 'Sale' and e.source_id = s.id
-      where s.id = $1`,
-    [saleId],
-  );
-  return sale && !isSortedGrade(sale.code) ? { yard: sale.yard, dust: sale.dust } : undefined;
+/** The percent of dust of a sale. A correction cuts the same part. */
+export async function dustPercentOf(q: Q, saleId: number): Promise<string | undefined> {
+  const [sale] = await q<{ p: string | null }>(`select dust_percent::text as p from sales_transactions where id = $1`, [saleId]);
+  return sale?.p ?? undefined;
 }
 
 /**

@@ -1,4 +1,5 @@
-import { PackingPicker, type PackingRow, PayField, RowActions, SupplierField, errorText, packingRows, packingUses, useSave } from "@/components/form-kit";
+import { displayMoney, errorText, isolate } from "@/components/language";
+import { PackingPicker, type PackingRow, PayField, RowActions, SupplierField, packingRows, packingUses, useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import {
   Button,
@@ -29,10 +30,10 @@ import {
   saveStepDate,
 } from "@/lib/plant/api";
 import type { CostPart } from "@/lib/plant/cost-trace";
-import { displayMoney } from "@/lib/plant/decimal";
 import { chamberLabel, locName, type DictKey } from "@/lib/plant/i18n";
 import { BATCH_FLOW, type BatchStatus } from "@/lib/plant/types";
-import { kgInputToTons, typedNumber, weightLabel } from "@/lib/plant/units";
+import { bagLabel, kgInputToTons, typedNumber } from "@/lib/plant/units";
+import { formatCalendarAge } from "@/lib/plant/wood-age";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
@@ -96,6 +97,7 @@ function StartForm({ kilns, onClose, onSaved }: { kilns: number[]; onClose: () =
           });
           toast.success(tr("success"));
           if (started.countAgain) toast.warning(tr("countAgain"));
+          if (started.tooEarly) toast.warning(tr("tooEarly"));
           onSaved();
         } catch (err) {
           toast.error(errorText(err));
@@ -173,7 +175,7 @@ function StartForm({ kilns, onClose, onSaved }: { kilns: number[]; onClose: () =
 
 /** Which lots the kilns will take, oldest cut first. */
 function TakeLine({ woodTypeId, kg, kilns, date }: { woodTypeId: number; kg: string; kilns: number; date: string }) {
-  const { tr } = usePlant();
+  const { tr, lang } = usePlant();
   const [preview, setPreview] = useState<TakePreview | null>(null);
   const tons = useMemo(() => {
     try {
@@ -196,12 +198,12 @@ function TakeLine({ woodTypeId, kg, kilns, date }: { woodTypeId: number; kg: str
     };
   }, [woodTypeId, tons, date]);
   if (!preview) return null;
-  if (!preview.ok) return <p className="mt-2 text-sm text-danger">{preview.error}</p>;
+  if (!preview.ok) return <p className="mt-2 text-sm text-danger">{errorText(preview.error)}</p>;
   return (
     <ul className="mt-2 space-y-1 text-sm text-ink-soft">
       {preview.takes.map((t) => (
         <li key={t.lotId}>
-          {tr("lot")} {t.lotId} · {tr("cutDate")} {t.cutDate} · {t.ageLabel} ·{" "}
+          {tr("lot")} {t.lotId} · {tr("cutDate")} {isolate(t.cutDate)} · {formatCalendarAge(t.cutDate, todayISO(), lang)} ·{" "}
           <WeightPair tons={t.takeTons} kgLabel={tr("kg")} tonLabel={tr("ton")} />
         </li>
       ))}
@@ -485,7 +487,7 @@ function FinishForm({
   useEffect(() => {
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      void getClosePreview({
+      const ask = async () => getClosePreview({
         data: {
           batchId,
           totalBags: /^\d+$/.test(bags) ? Number(bags) : 0,
@@ -496,7 +498,8 @@ function FinishForm({
           marketPrices: Object.entries(prices).map(([id, price]) => ({ woodTypeId: Number(id), price })),
           packing: packingUses(packing),
         },
-      })
+      });
+      ask()
         .then((p) => {
           if (cancelled) return;
           setPreview(p);
@@ -548,7 +551,7 @@ function FinishForm({
         <Select value={bagTypeId} onChange={(e) => setBagTypeId(e.target.value)}>
           {bagTypes.map((b) => (
             <option key={b.id} value={b.id}>
-              {locName(lang, b)} · {weightLabel(b.weight_kg, "kg", tr("kg"), tr("ton"))}
+              {bagLabel(locName(lang, b), b.weight_kg, tr("kg"), tr("ton"))}
             </option>
           ))}
         </Select>
@@ -712,7 +715,7 @@ function RunCost({ run, onReopened }: { run: KilnRun; onReopened: () => void }) 
   return (
     <div className="form-stack text-sm">
       <p className="text-ink-soft">
-        {run.startDate} → {run.endDate} ·{" "}
+        {isolate(`${run.startDate} – ${run.endDate}`)} ·{" "}
         <WeightPair tons={run.tons} kgLabel={tr("kg")} tonLabel={tr("ton")} /> · {run.bags} {tr("bags")}
       </p>
       <table className="w-full">

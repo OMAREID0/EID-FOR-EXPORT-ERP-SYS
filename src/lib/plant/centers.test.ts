@@ -117,7 +117,7 @@ describe("Factory and Trading profit", () => {
     const b = await books("120");
     const id = await b.run(1, "2026-03-31");
     const period = (await b.q<{ id: number }>(`select id from fiscal_periods where code = '2026-03'`))[0]!.id;
-    await closePeriod(b.q, { periodId: period, mode: "HardClosed", closedBy: "test" });
+    await closePeriod(b.q, { periodId: period, closedBy: "test" });
     const again = async (totalBags: number, endDocDate: string) => {
       await reopenBatch(b.q, { batchId: id, reason: "recount", userId: "test" });
       await finishBatch(b.q, { batchId: id, totalBags, bagTypeId: b.bag, endDocDate, closedBy: "test" });

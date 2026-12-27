@@ -1,4 +1,5 @@
-import { CorrectNote, RowActions, errorText, useSave } from "@/components/form-kit";
+import { errorText, isolate } from "@/components/language";
+import { CorrectNote, RowActions, useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import { AppShell } from "@/components/shell";
 import { Button, Card, CardGrid, DateInput, Field, Input, Modal, Money, nonce, PageHead, PageStack, Select, todayISO } from "@/components/ui";
@@ -103,7 +104,7 @@ function Inner() {
           <div className="form-align-end"><Button type="submit">{tr("save")}</Button></div>
         </form>
         <p className="mt-2 text-xs text-ink-faint">
-          {tr("bookAtStart")} {countDate} ({walletName(tr, countWallet)}):{" "}
+          {tr("bookAtStart")} {isolate(countDate)} ({walletName(tr, countWallet)}):{" "}
           <Money value={data?.openingBook} />
         </p>
       </Card>
@@ -207,7 +208,7 @@ function MoveForm({ kind, row, onDone }: Editing & { onDone: () => void }) {
             });
           } else {
             await saveOwnerMove({
-              data: { ...typed, ...more, direction: text("direction") as "Took" | "PutIn", wallet: text("wallet") as Wallet },
+              data: { ...typed, ...more, direction: text("direction") as "Took" | "PutIn" | "Tax", wallet: text("wallet") as Wallet },
             });
           }
           toast.success(tr("success"));
@@ -224,6 +225,7 @@ function MoveForm({ kind, row, onDone }: Editing & { onDone: () => void }) {
             <Select name="direction" defaultValue={doc?.direction ?? "Took"}>
               <option value="Took">{tr("ownerTook")}</option>
               <option value="PutIn">{tr("ownerPutIn")}</option>
+              <option value="Tax">{tr("taxPaid")}</option>
             </Select>
           </Field>
           <Field label={tr("wallet")}>

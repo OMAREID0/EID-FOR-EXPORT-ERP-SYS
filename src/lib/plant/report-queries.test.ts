@@ -4,13 +4,22 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { localTodayISO } from "./dates.ts";
+import { closePeriod } from "./periods.ts";
 import {
+  correctAsset,
+  correctExportInvoice,
+  correctPlain,
+  correctSale,
+  correctWoodDelivery,
   createContainer,
   finishBatch,
   postAsset,
+  postCharcoalPurchase,
   postCustomerPayment,
   postExpense,
   postExportInvoice,
+  postExportPayment,
   postLaborLog,
   postOpening,
   postPayroll,
@@ -90,7 +99,7 @@ async function twoMonths() {
     const plain = (cell: Cell) => (cell != null && typeof cell === "object" ? ("word" in cell ? cell.word : cell.en) : cell);
     return { rows: r.rows.map((row) => row.map(plain)), total: r.total?.map(plain) };
   };
-  return { q, supplier, nour, euro, worker, grade, old, last, report };
+  return { q, supplier, nour, euro, worker, grade, old, last, burn, report };
 }
 
 describe("reports", () => {
@@ -225,8 +234,94 @@ describe("reports", () => {
     await assertBooksSurviveBackup(b.q);
   });
 
+  it("keeps a corrected document of a closed month in its own month", async () => {
+    const b = await twoMonths();
+    const worked = { ...by, docDate: "2026-03-16", workerId: b.worker, attendance: "Full" as const };
+    await postLaborLog(b.q, worked);
+    const pay = { periodFrom: "2026-03-16", periodTo: "2026-03-16", workerId: b.worker, amount: "200", paymentMethod: "CashVault" as const, docDate: "2026-03-18", createdBy: "test" };
+    const { id: paid } = await postPayroll(b.q, pay);
+    const scale = {
+      ...by, docDate: "2026-03-23", name: "Scale", center: "Trading" as const, value: "2400", startMonth: "2026-04", lifeMonths: 24, paymentMethod: "Bank" as const,
+    };
+    const { id: asset } = await postAsset(b.q, scale);
+    const box = (await createContainer(b.q, {
+      ...by, customerId: b.euro, docDate: "2026-03-20", containerNo: "EU-1", containerType: "", sealNo: "", booking: "", vesselBl: "",
+      loadingPort: "", dischargePort: "", incoterm: "FOB", laborNotes: "", currency: "USD", lines: [{ packSizeKg: "5", bags: 100, unitPrice: "3" }],
+    })).id;
+    await postCharcoalPurchase(b.q, {
+      ...by, docDate: "2026-03-19", supplierId: b.supplier, gradeId: await b.grade("natural"), bagWeightKg: "1", bags: 500, pricePerBag: "10", paymentMethod: "CreditOnAccount",
+    });
+    await shipContainer(b.q, { shipmentId: box, shipDate: "2026-03-21", createdBy: "test" });
+    const { id: invoice } = await postExportInvoice(b.q, { shipmentId: box, docDate: "2026-03-22", fxRate: "50", createdBy: "test" });
+    await postExportPayment(b.q, { ...by, shipmentId: box, docDate: "2026-03-25", amount: "300", received: "14400", wallet: "Bank" });
+    const [march] = await b.q<{ id: number }>(`select id from fiscal_periods where code = '2026-03'`);
+    await closePeriod(b.q, { periodId: march!.id, closedBy: "test" });
+
+    const lists = ["salesByInvoice", "salesByCustomer", "salesByGrade", "salesByChannel", "woodPrices", "containers"] as const;
+    const dates = async (id: (typeof lists)[number], from: string, to: string) => (await b.report(id, from, to)).rows.length;
+    const before = await Promise.all(lists.map((id) => dates(id, "2026-03-01", "2026-03-31")));
+    const [truck] = await b.q<{ id: number; wood: number }>(`select id, wood_type_id as wood from wood_deliveries order by id limit 1`);
+    await correctWoodDelivery(b.q, truck!.id, {
+      ...by, docDate: "2026-03-02", supplierId: b.supplier, woodTypeId: truck!.wood, weightTons: "10", pricePerTon: "1100", ageUnit: "DAYS", ageValue: 45,
+      unloadingCost: "500", unloadingMethod: "CashVault",
+    });
+    await correctSale(b.q, b.old, {
+      ...by, docDate: "2026-03-12", customerId: b.nour, gradeId: await b.grade("lemon"), bagWeightKg: "20", quantityBags: 20, unitPrice: "160", channel: "Local",
+      amountPaid: "0", paymentMethod: "CreditOnAccount",
+    });
+    await correctPlain(b.q, "Payroll", paid, { ...pay, paymentMethod: "Shop" as const }, postPayroll);
+    await correctAsset(b.q, asset, { ...scale, value: "2600" });
+    await correctExportInvoice(b.q, invoice, { shipmentId: box, docDate: "2026-03-22", fxRate: "49", createdBy: "test" });
+
+    assert.deepEqual(await Promise.all(lists.map((id) => dates(id, "2026-03-01", "2026-03-31"))), before);
+    assert.deepEqual(await Promise.all(lists.map((id) => dates(id, "2026-04-01", "2026-04-30"))), lists.map(() => 0));
+    const sold = (await b.report("salesByInvoice", "2026-03-01", "2026-03-31")).rows.find((r) => r[0] === "2026-03-12");
+    assert.equal(sold?.[1], b.old, "the number on the paper of the customer");
+    assert.ok(sold?.includes("3200.00"));
+    // On 31 March the pay was typed on the vault, the scale at its old price, and the customer owed nothing.
+    assert.deepEqual((await b.report("paySheet", "2026-03-01", "2026-03-31")).rows[0]!.slice(-3), ["200.00", "0.00", "0.00"]);
+    assert.equal((await b.report("assets", "2026-01-01", "2026-03-31")).rows[0]![4], "2400.00");
+    assert.equal((await b.report("assets", "2026-01-01", "2026-04-30")).rows[0]![4], "2600.00");
+    const owes = async (day: string) => (await b.report("customers", "2026-01-01", day)).rows.map((r) => [r[0], r[6]]);
+    assert.deepEqual(await owes("2026-03-31"), [["Nour", "5000.00"]]);
+    // 12 March is 95 days before 15 June, although the new invoice was posted on 1 April.
+    const ages = (await b.report("customers", "2026-01-01", "2026-06-15")).rows.find((r) => r[0] === "Nour")!;
+    assert.deepEqual(ages, ["Nour", "1500.00", "0.00", "2000.00", "3200.00", "0.00", "6700.00"]);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("never calls a debt older than it is today", async () => {
+    const b = await twoMonths();
+    const today = localTodayISO();
+    const day = (before: number) => new Date(Date.parse(today) - before * 86_400_000).toISOString().slice(0, 10);
+    const { id } = (await b.q<{ id: number }>(`insert into customers (name, customer_type) values ('New', 'Local') returning id`))[0]!;
+    await postSale(b.q, {
+      ...by, docDate: day(10), customerId: id, gradeId: await b.grade("lemon"), bagWeightKg: "20", quantityBags: 1, unitPrice: "100",
+      amountPaid: "0", paymentMethod: "CreditOnAccount",
+    });
+    // "This year" asks for the last day of the year.
+    const [row] = (await b.report("customers", "2026-01-01", `${Number(today.slice(0, 4)) + 1}-12-31`)).rows.filter((r) => r[0] === "New");
+    assert.deepEqual(row, ["New", "100.00", "0.00", "0.00", "0.00", "0.00", "100.00"]);
+  });
+
+  it("shows a month in which a kiln was finished and nothing was sold", async () => {
+    const b = await twoMonths();
+    const wood = await postWoodDelivery(b.q, {
+      ...by, docDate: "2026-04-02", supplierId: b.supplier, woodTypeId: (await b.q<{ id: number }>(`select id from wood_types where code = 'lemon'`))[0]!.id,
+      weightTons: "10", pricePerTon: "1000", ageUnit: "NOW", ageValue: 0,
+    });
+    assert.ok(wood.id);
+    await b.burn(1, "lemon", 100, "2026-04-03", "2026-04-20");
+    const months = (await b.report("profit", "2026-03-01", "2026-05-31")).rows.map((r) => r[0]);
+    assert.deepEqual(months, ["2026-03", "2026-04", "2026-05"]);
+  });
+
   it("writes an Excel file that is a whole zip", () => {
-    const file = xlsxFile({ name: "Profit", rtl: true, bold: [0], rows: [["الشهر", "A & B"], ["2026-03", 12.5]] });
+    const file = xlsxFile({ name: "Profit", rtl: true, bold: [0], plain: [], rows: [["الشهر", "A & B"], ["2026-03", 12.5]] });
+    // An invoice number is no amount: 14, not 14.00.
+    const numbers = new TextDecoder().decode(xlsxFile({ name: "Sales", rtl: false, bold: [], plain: [0], rows: [[14, 14]] }));
+    assert.match(numbers, /<c r="A1" s="0"><v>14<\/v>/);
+    assert.match(numbers, /<c r="B1" s="2"><v>14<\/v>/);
     const text = new TextDecoder().decode(file);
     assert.equal(text.slice(0, 2), "PK");
     assert.match(text, /rightToLeft="1"/);

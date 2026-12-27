@@ -1,3 +1,4 @@
+import { errorText, isolate } from "@/components/language";
 import { KilnRuns, RunModal, StartModal, stepName } from "@/components/kiln-forms";
 import { usePlant } from "@/components/plant-state";
 import { Badge, Button, Card, CardGrid, PageHead, PageStack, WeightPair } from "@/components/ui";
@@ -18,7 +19,7 @@ export function ChamberBoard() {
     setSnap(await getHomeSnapshot());
   }
   useEffect(() => {
-    void refresh().catch((e) => toast.error(String(e.message ?? e)));
+    void refresh().catch((e) => toast.error(errorText(e)));
   }, []);
   if (!snap) return <p className="text-sm text-ink-soft">…</p>;
   return <Board snap={snap} onRefresh={refresh} />;
@@ -56,7 +57,7 @@ function Board({
     <PageStack>
       <PageHead
         title={tr("chambers")}
-        sub={`${tr("startBatch")} → ${tr("addExpense")} → ${tr("finishChamber")}`}
+        sub={[tr("startBatch"), tr("addExpense"), tr("finishChamber")].join(lang === "ar" ? " ← " : " → ")}
       />
       <KilnLine
         title={tr("line1")}
@@ -77,7 +78,7 @@ function Board({
           <ul className="form-stack mt-3 text-sm">
             {snap.reopened.map((r) => (
               <li key={r.id} className="split-row">
-                <span>{chamberLabel(lang, r.chamber_id)} · {tr("kilnRun")} {r.id} · {r.end_date?.slice(0, 10)}</span>
+                <span>{chamberLabel(lang, r.chamber_id)} · {tr("kilnRun")} {r.id} · {isolate(r.end_date?.slice(0, 10) ?? "—")}</span>
                 <Button type="button" variant="ghost" onClick={() => setRunFor(r.id)}>{tr("open")}</Button>
               </li>
             ))}
@@ -226,7 +227,7 @@ export function RunningKilns() {
   useEffect(() => {
     void getHomeSnapshot()
       .then(setSnap)
-      .catch((e) => toast.error(String(e.message ?? e)));
+      .catch((e) => toast.error(errorText(e)));
   }, []);
   const running = (snap?.chambers ?? []).filter((c) => c.batch_id);
   return (
@@ -236,10 +237,7 @@ export function RunningKilns() {
         <p className="mt-3 text-sm text-ink-soft">…</p>
       ) : running.length === 0 ? (
         <p className="mt-3 text-sm text-ink-soft">
-          {tr("noChambersRunning")}{" "}
-          <Link to="/chambers" className="underline-offset-2 hover:underline">
-            {tr("chambers")}
-          </Link>
+          {tr("noChambersRunning")} · <Link to="/chambers">{tr("chambers")}</Link>
         </p>
       ) : (
         <ul className="form-stack mt-4 text-sm">
@@ -254,7 +252,7 @@ export function RunningKilns() {
                     {wood ? ` · ${wood}` : ""}
                   </span>
                   <span className="text-ink-soft">
-                    {start}
+                    {start ? isolate(start) : ""}
                     {start ? ` · ${daysRunning(start)} ${tr("daysRunning")}` : ""}
                     {` · ${stepName(tr, c.batch_status)}`}
                     {c.step_date ? ` · ${daysRunning(c.step_date)} ${tr("daysInStep")}` : ""}

@@ -46,7 +46,7 @@ export function latinDigits(text: string): string {
 export function plainNumber(text: string): string {
   const latin = latinDigits(text).trim();
   if (!latin.includes(",")) return latin;
-  if (!/^[+-]?\d{1,3}(,\d{3})+(\.\d*)?$/.test(latin)) {
+  if (!/^[+-]?[1-9]\d{0,2}(,\d{3})+(\.\d*)?$/.test(latin)) {
     throw new PlantError("INVALID_AMOUNT", `${latin} is not clear. Write parts with a point, like 12.50. A comma is only for thousands.`);
   }
   return latin.replace(/,/g, "");
@@ -377,15 +377,6 @@ export function dustBagsCut(bagsIn: number, percent: string | number): number {
 /** @deprecated name — same as dustBagsCut (percent, not per-10). */
 export function dustBagsFor(bagsIn: number, percent: string | number): number {
   return dustBagsCut(bagsIn, percent);
-}
-
-/** The dust that was cut from a sale. */
-export type DustSeen = { yard: number; dust: number };
-
-/** A correction cuts the same part as the sale did, whatever the percent is today. */
-export function dustLike(bags: number, was: DustSeen): number {
-  if (bags === was.yard || was.dust === 0) return was.dust;
-  return dustBagsCut(bags, ((100 * was.dust) / was.yard).toFixed(4));
 }
 
 export type DustCut = {

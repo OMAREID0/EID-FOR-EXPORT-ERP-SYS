@@ -2,6 +2,36 @@
 
 Product handbook: [README.md](README.md). Posting math and worked examples: [DOCS.md](DOCS.md).
 
+## 2026-12-28 — the day page, month close, backup, Arabic
+
+- **One page for the whole day.** Each notebook is a small table: wood in, charcoal and empty bags bought, kilns loaded, steps, kilns finished, sorting, wages, shop, sales, containers, spending, money, and what is left. He checks the day, then posts it. All lines go into the books or none does, and a refused line says why. A page that is not posted is kept as a draft. A day without work can be marked.
+- **The notebook and page** of every line follow it to the cash book, the statements and the sales reports.
+- **Close the month.** A list shows what is missing: days, counts, open pages, rates, runs, book checks. Anything missing needs a written reason. The close takes the monthly part of the assets and the income tax, shows sales, cost, profit and the markup, and locks the month for good. Under 10% is an alert, 20% is the target. Months close in order, and there is no "soft" close and no reopening. Months that were closed "for the time being" are open again.
+- **Income tax** is estimated from the year so far, with the percent in Settings, and gives back after a losing month. What he pays to the tax office comes off it.
+- **Home and the profit reports show open months as if they closed today.**
+- **Backups by itself:** after a posted day, after a month is closed, and when the program closes. Into the program's folder and a second one (a USB stick), with the scans of the containers. The last 30 days and the last one of every month are kept. A restore saves the present books first.
+- **Arabic first,** right to left, with a button for English. Every screen, message and report. Export papers stay English. Fonts are inside the program, so nothing is read from the internet.
+- **Fast after years.** The program tidies its database when it starts and after every backup. Lists show the newest 100 lines, or every line of a month.
+- **The number and date on an invoice stay** when it is corrected, on the paper, in the lists and in the reports.
+
+Found by the review of the last step and fixed:
+
+- The dust of a raw sale kept its old price when a cost was corrected.
+- A container of a closed month, taken back and shipped again, was not this month's work.
+- A bank fee that he put right came back when its payment was corrected.
+- A purchase corrected after a count counted the difference twice, and nothing said so.
+- Reports moved a corrected document of a closed month to the next month.
+- A correction of the number of bags cut the wrong dust.
+- A line with "2,5" was left out without a word, and "0,500" was read as 500.
+- A debt looked older than it was in a report up to the end of the month.
+- Cancelling a container of a closed month charged its bills again.
+- Empty bags typed on a container after its invoice went to the wrong month.
+- A payment on the first day of a month was taken for the month before.
+- The profit table left out a month with a finished kiln and no sale.
+- A sale, a container or a kiln load dated before its goods came is taken with a warning. A kiln burns the wood that was there first.
+
+---
+
 ## 2026-12-27 — export, transfers, assets, reports
 
 - **Export invoices in USD, EUR or EGP,** by the ton or by the bag, at the rate of that day. He types the EGP that really arrived, and the difference is an exchange profit or loss. Money before the invoice is an advance.

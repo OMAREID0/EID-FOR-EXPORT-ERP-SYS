@@ -52,7 +52,7 @@ describe("purchase cost and wood stage", () => {
 
   it("does not burn wood that is still drying", async () => {
     const { q } = await makeDb();
-    const { postWoodDelivery, startBatch, moveWoodStage } = await import("./posting.ts");
+    const { postWoodDelivery, startBatch } = await import("./posting.ts");
     const wood = (await q<{ id: number }>(`select id from wood_types where code = 'lemon'`))[0]!;
     const sup = (await q<{ id: number }>(`insert into suppliers (name) values ('Green') returning id`))[0]!;
     await postWoodDelivery(q, {
@@ -78,14 +78,5 @@ describe("purchase cost and wood stage", () => {
         }),
       (e: unknown) => e instanceof PlantError && e.code === "INSUFFICIENT_WOOD",
     );
-    const lot = (await q<{ id: number }>(`select id from wood_lots`))[0]!;
-    await moveWoodStage(q, { lotId: lot.id, stage: "Ready", docDate: "2026-03-05", createdBy: "test" });
-    const started = await startBatch(q, {
-      chamberId: 1,
-      species: [{ woodTypeId: wood.id, tons: "1.0000" }],
-      startDocDate: "2026-03-06",
-      createdBy: "test",
-    });
-    assert.ok(started.id > 0);
   });
 });

@@ -1,3 +1,4 @@
+import { errorText, isolate } from "@/components/language";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, DateInput, Field, Input, Money, Select, confirmAction, todayISO } from "@/components/ui";
 import { listRates, removeRateValue, saveRateValue } from "@/lib/plant/api";
@@ -10,7 +11,6 @@ import { toast } from "sonner";
 type Rate = Awaited<ReturnType<typeof listRates>>[number];
 type Kind = Rate["kind"];
 
-const errorText = (err: unknown) => (err instanceof Error ? err.message : "Error");
 /** Rates are stored with six decimals. */
 const plain = (value: string) => String(Number(value));
 
@@ -147,7 +147,7 @@ function RateSection({
             {rates.map((r) => (
               <tr key={r.id} className="border-t border-line">
                 {name ? <td>{name(r.key)}</td> : null}
-                <td>{tr("fromDate")} {r.from_date}</td>
+                <td>{tr("fromDate")} {isolate(r.from_date)}</td>
                 <td>{plainValue ? plain(r.value) : percent ? `${plain(r.value)}%` : <Money value={r.value} />}</td>
                 <td className="text-end">
                   <Button type="button" variant="ghost" onClick={() => void onRemove(r.id)}>{tr("delete")}</Button>

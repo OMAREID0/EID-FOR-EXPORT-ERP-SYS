@@ -1,12 +1,13 @@
 /** Export containers: packing them, their costs, shipping, the invoice, payments, and taking them back. */
 import {
-  type LotTake,
   applyCharcoalGives,
   applyCharcoalTakes,
+  leftTooEarly,
   loadCharcoalLots,
   logCharcoalMoves,
   logLeftLots,
   logSoldBy,
+  type LotTake,
   movesOf,
 } from "./charcoal-stock.ts";
 import {
@@ -488,7 +489,33 @@ async function stepDay(q: Q, box: Container, date: string) {
     return { date, correctsOn: await correctsOn(q) };
   }
   const day = await correctionDay(q, date);
-  return { date: day.date, correctsOn: day.correctsOn ?? box.correctsOn };
+  // On the day the program itself put it on, it still stands for its old date. Any other open day is real.
+  const putOn = (await correctionDay(q, box.correctsOn)).date;
+  return { date: day.date, correctsOn: day.correctsOn ?? (date === putOn ? box.correctsOn : null) };
+}
+
+/**
+ * The days the forms offer for a container that was taken back. He mostly takes one back to put a
+ * number right, so it keeps its shipping day and its invoice day until he types others.
+ */
+export async function daysToOffer(q: Q, shipmentId: number): Promise<{ ship: string | null; invoice: string | null }> {
+  const old = await one<{ held: boolean; ship: string | null; invoice: string | null }>(
+    q,
+    `select s.corrects_on is not null as held,
+            (select coalesce(e.corrects_on, e.doc_date)::text from journal_entries e
+              where e.source_type = 'Shipment' and e.source_id = s.id and e.reversal_of_id is null
+              order by e.id desc limit 1) as ship,
+            (select plant_day_of('ExportInvoice', i.id, i.doc_date)::text from export_invoices i
+              where i.shipment_id = s.id and i.reversed_on is not null order by i.id desc limit 1) as invoice
+       from export_shipments s where s.id = $1`,
+    [shipmentId],
+  );
+  // stepDay takes a day of a closed month only from a container that was in the profit of that month.
+  const offer = async (date: string | null) =>
+    date == null || old.held ? (date?.slice(0, 10) ?? null) : (await correctionDay(q, date.slice(0, 10))).date;
+  const ship = await offer(old.ship);
+  const invoice = await offer(old.invoice);
+  return { ship, invoice: invoice && ship && invoice < ship ? ship : (invoice ?? ship) };
 }
 
 /** The charcoal leaves the store and waits in the account of containers without an invoice. */
@@ -532,7 +559,8 @@ export async function shipContainer(
     box.id,
     day.date,
   ]);
-  return { id: box.id, netKg: formatKg(netKg), cost: formatCents(cost) };
+  const tooEarly = await leftTooEarly(q, taken.map((t) => t.lotId), args.shipDate);
+  return { id: box.id, netKg: formatKg(netKg), cost: formatCents(cost), tooEarly };
 }
 
 /** The charcoal of a shipped container goes back to its lots, at the cost it left with. */
@@ -568,7 +596,7 @@ async function returnCharcoal(q: Q, box: Container, doc: Omit<TakeBack, "id">): 
       consumed.map((c, i) => ({
         lotId: c.lot_id,
         bags: Number(c.bags),
-        valueCents: money(c.value) > 0n ? money(c.value) : cogs[i]! + dustBack[i]!,
+        valueCents: dust > 0n ? cogs[i]! + dustBack[i]! : money(c.value) > 0n ? money(c.value) : cogs[i]!,
         internalCents: -(sold.find((m) => m.lotId === c.lot_id)?.internalCents ?? 0n),
       })),
     );
@@ -660,7 +688,8 @@ export async function unshipContainer(
     `update export_shipments
         set status = 'Preparing', ship_date = null, cost_held = false, product_cogs = 0, logistics_cogs = 0, corrects_on = $2
       where id = $1`,
-    [box.id, heldFor],
+    // Without an invoice nothing of it was in a profit yet, so there is nothing to put right.
+    [box.id, box.invoice || !box.costHeld || corrects_on ? heldFor : null],
   );
   await audit(q, args.createdBy, "ExportShipment", box.id, "Unship", { shipDate: box.shipDate }, { status: "Preparing" });
   return { id: box.id };
@@ -994,13 +1023,23 @@ export async function voidContainer(
     );
   }
   const doc = { createdBy: args.createdBy, reason: "Container cancelled" };
+  // A cost that a closed month carries already stays there: taken back and charged again, both as corrections.
+  const since = countedSince(box);
+  const charged = new Map<number, { date: string; correctsOn: string | null }>();
+  for (const cost of since ? await liveCosts(q, box.id) : []) {
+    const was = cost.docDate > since!.date ? cost.docDate : since!.date;
+    const at = await correctionDay(q, was);
+    if (cost.expensed !== 0n && (at.correctsOn || since!.correctsOn)) charged.set(cost.id, { date: at.date, correctsOn: at.correctsOn ?? since!.correctsOn });
+  }
   if (box.status === "Shipped") await unshipContainer(q, { shipmentId: box.id, ...doc });
   for (const payment of payments) await takeBackExportPayment(q, { ...doc, id: payment.id, docDate: args.docDate });
 
   for (const cost of await liveCosts(q, box.id)) {
     const day = await correctionDay(q, cost.docDate);
     if (cost.method !== "Wages" && args.keepCosts) {
-      await expenseCost(q, cost, { date: args.docDate, correctsOn: null }, { docDate: args.docDate, createdBy: args.createdBy });
+      const old = charged.get(cost.id);
+      const on = old ?? { date: args.docDate, correctsOn: null };
+      await expenseCost(q, cost, on, { docDate: old ? cost.docDate : args.docDate, createdBy: args.createdBy });
       continue;
     }
     await withSetting(q, "app.corrects_on", day.correctsOn ?? "", async () => {

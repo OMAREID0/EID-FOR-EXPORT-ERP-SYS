@@ -1,4 +1,6 @@
-import { CorrectNote, PayField, RowActions, SupplierField, errorText, useSave } from "@/components/form-kit";
+import { errorText } from "@/components/language";
+import { CorrectNote, PayField, RowActions, SupplierField, useSave } from "@/components/form-kit";
+import { ListHead } from "@/components/month-choice";
 import { usePlant } from "@/components/plant-state";
 import { AppShell } from "@/components/shell";
 import { Button, Card, DateInput, Field, Input, Modal, Money, PageHead, PageStack, Select, nonce, todayISO } from "@/components/ui";
@@ -6,7 +8,7 @@ import { methodName, type PayMethod } from "@/components/wallet-options";
 import { listExpenses, saveExpense } from "@/lib/plant/api";
 import { locName } from "@/lib/plant/i18n";
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/expenses")({ component: Page });
@@ -25,18 +27,18 @@ function Inner() {
   const { tr, lang } = usePlant();
   const [rows, setRows] = useState<Expense[]>([]);
   const [open, setOpen] = useState<Expense | "new" | null>(null);
-  async function load() {
-    setRows(await listExpenses());
-  }
+  const [month, setMonth] = useState("");
+  const load = useCallback(async () => setRows(await listExpenses({ data: { month: month || undefined } })), [month]);
   useEffect(() => {
     void load().catch((e) => toast.error(errorText(e)));
-  }, []);
+  }, [load]);
   return (
     <PageStack>
       <PageHead title={tr("expenses")}>
         <Button onClick={() => setOpen("new")}>{tr("add")}</Button>
       </PageHead>
       <Card className="overflow-x-auto">
+        <ListHead title={tr("expenses")} month={month} onMonth={setMonth} />
         <table className="w-full text-sm">
           <thead className="text-start text-ink-faint">
             <tr>

@@ -28,7 +28,7 @@ export function PrintDocs({ doc, kind, onClose }: { doc: Doc; kind: "pack" | "in
     ["Terms", ship.incoterm],
     ["Shipping date", ship.ship_date ?? ""],
   ];
-  if (priced) facts.unshift(["Invoice no.", String(invoice.id)], ["Invoice date", invoice.doc_date]);
+  if (priced) facts.unshift(["Invoice no.", String(invoice.paper_number)], ["Invoice date", invoice.paper_date]);
   return (
     <Card className="print-sheet">
       <div dir="ltr" lang="en">

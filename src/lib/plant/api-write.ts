@@ -25,7 +25,6 @@ import {
   settleWoodPile,
   reopenBatch,
   setBatchStatus,
-  setChamberMaintenance,
   setStepDate,
   startLine,
 } from "./posting";
@@ -469,21 +468,6 @@ export const saveReopenBatch = createServerFn({ method: "POST" })
     }
   });
 
-export const saveMaintenance = createServerFn({ method: "POST" })
-  .middleware([authMiddleware])
-  .validator(z.object({ chamberId: z.number(), on: z.boolean() }))
-  .handler(async ({ context, data }) => {
-    try {
-      return await withTx(async (q) => {
-        const s = await actor(q, context.userId, "startBatch");
-        await setChamberMaintenance(q, { ...data, userId: s.userId });
-        return { ok: true };
-      });
-    } catch (e) {
-      fail(e);
-    }
-  });
-
 export const saveSale = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator(
@@ -524,8 +508,7 @@ export const saveSale = createServerFn({ method: "POST" })
         const { corrects, ...typed } = data;
         const args = { ...typed, notes: data.notes ?? "", createdBy: s.userId };
         const r = corrects ? await correctSale(q, corrects, args) : await postSale(q, args);
-        if (!can(s.role, "seeCost")) return { id: r.id, revenue: r.revenue, weightTons: r.weightTons, cogs: null };
-        return r;
+        return can(s.role, "seeCost") ? r : { ...r, cogs: null };
       });
     } catch (e) {
       fail(e);

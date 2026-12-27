@@ -9,9 +9,10 @@ import { useEffect, useState } from "react";
 
 export type PackDraft = { packSizeKg: string; bags: string; custom: boolean; gradeId: number | null };
 
-export function packLines(lines: PackDraft[]) {
+/** The lines that say something. To save them, `read` is savedNumber, which refuses an unclear number. */
+export function packLines(lines: PackDraft[], read = typedNumber) {
   return lines
-    .map((l) => ({ packSizeKg: String(typedNumber(l.packSizeKg)), bags: typedNumber(l.bags), gradeId: l.gradeId }))
+    .map((l) => ({ packSizeKg: String(read(l.packSizeKg)), bags: read(l.bags), gradeId: l.gradeId }))
     .filter((l) => l.bags > 0 && Number(l.packSizeKg) > 0);
 }
 

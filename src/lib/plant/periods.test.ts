@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { PGlite } from "@electric-sql/pglite";
-import { assertPeriodOpen, closePeriod, reopenPeriod } from "./periods.ts";
+import { assertPeriodOpen, closePeriod } from "./periods.ts";
 import { PlantError } from "./errors.ts";
 
 async function setup() {
@@ -53,21 +53,16 @@ describe("fiscal periods", () => {
     await assertPeriodOpen(q, "2026-03-15");
   });
 
-  it("rejects posting in a soft-closed period", async () => {
+  it("rejects posting in a closed month, and closing it again", async () => {
     const { q } = await setup();
-    await closePeriod(q, { periodId: 1, mode: "SoftClosed", closedBy: "admin" });
-    await assert.rejects(
-      () => assertPeriodOpen(q, "2026-03-15"),
-      (err: unknown) => err instanceof PlantError && err.code === "PERIOD_SOFT_CLOSED",
-    );
-  });
-
-  it("rejects posting in a hard-closed period", async () => {
-    const { q } = await setup();
-    await closePeriod(q, { periodId: 1, mode: "HardClosed", closedBy: "admin" });
+    await closePeriod(q, { periodId: 1, closedBy: "admin" });
     await assert.rejects(
       () => assertPeriodOpen(q, "2026-03-15"),
       (err: unknown) => err instanceof PlantError && err.code === "PERIOD_HARD_CLOSED",
+    );
+    await assert.rejects(
+      () => closePeriod(q, { periodId: 1, closedBy: "admin" }),
+      (err: unknown) => err instanceof PlantError && err.code === "ALREADY_CLOSED",
     );
   });
 
@@ -84,12 +79,5 @@ describe("fiscal periods", () => {
     await assertPeriodOpen(q, "2027-02-01");
     const n = await q<{ n: number }>(`select count(*)::int as n from fiscal_periods where code like '2027-%'`);
     assert.equal(n[0]!.n, 12);
-  });
-
-  it("reopen restores posting", async () => {
-    const { q } = await setup();
-    await closePeriod(q, { periodId: 1, mode: "SoftClosed", closedBy: "admin" });
-    await reopenPeriod(q, { periodId: 1, reopenedBy: "admin", reason: "Correction needed" });
-    await assertPeriodOpen(q, "2026-03-15");
   });
 });

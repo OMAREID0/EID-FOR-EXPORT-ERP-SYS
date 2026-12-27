@@ -566,7 +566,7 @@ describe("random months", () => {
         if (step === Math.floor(STEPS * 0.7)) {
           const month = (await w.q<{ id: number }>(`select id from fiscal_periods where code = '2026-03'`))[0]!;
           await postDepreciation(w.q, { month: "2026-03-01", periodId: month.id, docDate: "2026-03-31", createdBy: "test" });
-          await closePeriod(w.q, { periodId: month.id, mode: "HardClosed", closedBy: "test" });
+          await closePeriod(w.q, { periodId: month.id, closedBy: "test" });
           closed = await centerPnl(w.q, march);
         }
         const action = r.pick(DIARY);

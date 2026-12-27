@@ -5,10 +5,11 @@ import { dashboardViews } from "./dashboard";
 import { localTodayISO } from "./dates";
 import { audit, ensureStaff, type Json, requireRole } from "./posting";
 import { rateOn } from "./rates";
-import { getQ, withTx } from "./tx";
+import { bookOpenMonths, closedMonths, monthFigures, openMonths } from "./month-close";
+import { getQ, withTx, withTxIf } from "./tx";
 import { formatCents, parseCents } from "./decimal";
 import { PlantError } from "./errors";
-import { insertCustomer } from "./parties";
+import { ensureWalkIn, insertCustomer } from "./parties";
 import { actor, actorAny, boot, fail } from "./api-shared";
 import { isPlantDemo } from "./persist";
 
@@ -26,6 +27,7 @@ export const bootstrapPlant = createServerFn({ method: "GET" })
           "Accountant",
           "SiteSupervisor",
         ]);
+        await ensureWalkIn(q);
         const [woodTypes, grades, bags, bagTypes, categories, chambers, company, suppliers, customers, workers, packSizes] =
           await Promise.all([
             q<{ id: number; code: string; name_en: string; name_ar: string; is_active: boolean }>(
@@ -60,8 +62,8 @@ export const bootstrapPlant = createServerFn({ method: "GET" })
             q<{ id: number; name: string; phone: string; is_active: boolean }>(
               `select id, name, phone, is_active from suppliers order by name`,
             ),
-            q<{ id: number; name: string; customer_type: string; phone: string; is_active: boolean }>(
-              `select id, name, customer_type, phone, is_active from customers order by name`,
+            q<{ id: number; name: string; customer_type: string; phone: string; is_active: boolean; walk_in: boolean }>(
+              `select id, name, customer_type, phone, is_active, walk_in from customers order by walk_in, name`,
             ),
             q<{ id: number; name: string; job_title: string; base_daily_rate: string; night_rate: string; default_bonus: string; is_active: boolean }>(
               `select id, name, job_title, base_daily_rate, night_rate, coalesce(default_bonus,0) as default_bonus, is_active from workers order by name`,
@@ -85,31 +87,10 @@ export const bootstrapPlant = createServerFn({ method: "GET" })
           packSizes,
           /** Percent the bank takes today for a payment by transfer. */
           bankFee: (await rateOn(q, "BankFee", "", localTodayISO())) ?? "0",
+          /** The first month with anything in it, for the choice of months above the lists. */
+          firstMonth: (await q<{ m: string | null }>(`select to_char(min(doc_date), 'YYYY-MM') as m from journal_entries`))[0]?.m ?? localTodayISO().slice(0, 7),
           demo: isPlantDemo(),
         };
-      });
-    } catch (e) {
-      fail(e);
-    }
-  });
-
-export const setLanguage = createServerFn({ method: "POST" })
-  .middleware([authMiddleware])
-  .validator(z.object({ language: z.enum(["en", "ar"]) }))
-  .handler(async ({ context, data }) => {
-    const q = await getQ();
-    await q(`update plant_staff set language = $2 where user_id = $1`, [context.userId, data.language]);
-    return { ok: true };
-  });
-
-export const setStaffRole = createServerFn({ method: "POST" })
-  .middleware([authMiddleware])
-  .validator(z.object({ userId: z.string(), role: z.enum(["Admin", "Accountant", "SiteSupervisor"]) }))
-  .handler(async ({ context }) => {
-    try {
-      return await withTx(async (q) => {
-        await actor(q, context.userId, "users");
-        throw new PlantError("FORBIDDEN", "This plant has one admin. Roles cannot be changed.", 403);
       });
     } catch (e) {
       fail(e);
@@ -139,10 +120,28 @@ export const getDashboard = createServerFn({ method: "GET" })
       await boot();
       const q = await getQ();
       const staff = await actor(q, context.userId, "dashboard");
-      const views = await dashboardViews(q, { year: data.year, month: data.month }, data.seriesYear);
+      const today = localTodayISO();
+      // Open months are shown as if they closed today, with their depreciation and tax. Nothing is saved.
+      const views = await withTxIf(
+        async (trial) => {
+          await bookOpenMonths(trial);
+          const open = await openMonths(trial, today);
+          const now = open.at(-1);
+          const [closed] = await closedMonths(trial);
+          return {
+            ...(await dashboardViews(trial, { year: data.year, month: data.month }, data.seriesYear)),
+            now: now ? { code: now.code, figures: await monthFigures(trial, now) } : null,
+            waiting: open.filter((m) => m.to < today).map((m) => m.code),
+            lastClosed: closed ? { code: closed.code, markup: closed.figures.markup } : null,
+          };
+        },
+        () => false,
+      );
       if (staff.role !== "Admin") {
         return {
           ...views,
+          now: null,
+          lastClosed: null,
           viewB: {
             ...views.viewB,
             cogs: null,
@@ -384,23 +383,3 @@ export const getPublicConfig = createServerFn({ method: "GET" }).handler(async (
   return { demo: isPlantDemo(), signupOpen: false };
 });
 
-export const createStaffUser = createServerFn({ method: "POST" })
-  .middleware([authMiddleware])
-  .validator(
-    z.object({
-      email: z.string(),
-      password: z.string().min(8),
-      displayName: z.string(),
-      role: z.enum(["Admin", "Accountant", "SiteSupervisor"]),
-    }),
-  )
-  .handler(async ({ context }) => {
-    try {
-      await withTx(async (q) => {
-        await actor(q, context.userId, "users");
-      });
-      throw new PlantError("FORBIDDEN", "This plant has one admin. New accounts are closed.", 403);
-    } catch (e) {
-      fail(e);
-    }
-  });

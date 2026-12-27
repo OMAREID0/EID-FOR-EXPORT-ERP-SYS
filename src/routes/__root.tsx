@@ -6,6 +6,8 @@ import { Toaster } from "sonner";
 import appCss from "../styles.css?url";
 
 const APP_NAME = "eid erp";
+/** Runs before the page is drawn, so a PC set to English does not show Arabic first. */
+const SET_LANGUAGE = `try{if(localStorage.getItem("plant-lang")==="en"){document.documentElement.lang="en";document.documentElement.dir="ltr"}}catch(e){}`;
 
 export const Route = createRootRoute({
   head: () => ({
@@ -24,15 +26,12 @@ export const Route = createRootRoute({
       { rel: "stylesheet", href: appCss },
       { rel: "manifest", href: "/__grok/manifest.webmanifest" },
       { rel: "apple-touch-icon", href: "/__grok/icon-180.png" },
-      {
-        rel: "stylesheet",
-        href: "https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,520;0,9..144,600;1,9..144,560&family=IBM+Plex+Mono:wght@400;500&display=swap",
-      },
     ],
   }),
   component: () => (
-    <html lang="en" dir="ltr" suppressHydrationWarning>
+    <html lang="ar" dir="rtl" suppressHydrationWarning>
       <head>
+        <script dangerouslySetInnerHTML={{ __html: SET_LANGUAGE }} />
         <HeadContent />
       </head>
       <body className="nk">

@@ -2,9 +2,10 @@
 
 /* Night Kiln tokens. Spacing is the 8px scale. */
 @theme {
-  --font-display: "Fraunces", "Liberation Serif", serif;
-  --font-sans: "Geist", "Liberation Sans", system-ui, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+  /* Arabic letters come from Plex Arabic in every one of them. */
+  --font-display: "Fraunces", "IBM Plex Sans Arabic", "Liberation Serif", serif;
+  --font-sans: "Geist", "IBM Plex Sans Arabic", "Liberation Sans", system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", "IBM Plex Sans Arabic", ui-monospace, monospace;
 
   --color-soot: #0c0a09;
   --color-chamber: #14110f;
@@ -31,7 +32,7 @@
   --color-accent-fg: #0c0a09;
   --color-ok: #6e8b74;
   --color-warn: #f2b56b;
-  --color-danger: #8c3a2a;
+  --color-danger: #e0705a;
   --color-rail: #14110f;
   --color-rail-fg: #e8dfd2;
   --color-rail-muted: #a79a8c;
@@ -69,25 +70,78 @@
   --field-min: 10rem;
 }
 
+/* The fonts ship with the program. The PC does not need the internet. */
 @font-face {
   font-family: "Geist";
-  src: url("https://cdn.jsdelivr.net/fontsource/fonts/geist@5.2.5/latin-400-normal.woff2") format("woff2");
+  src: url("../node_modules/@fontsource/geist-sans/files/geist-sans-latin-400-normal.woff2") format("woff2");
   font-weight: 400;
   font-style: normal;
   font-display: swap;
 }
 @font-face {
   font-family: "Geist";
-  src: url("https://cdn.jsdelivr.net/fontsource/fonts/geist@5.2.5/latin-500-normal.woff2") format("woff2");
+  src: url("../node_modules/@fontsource/geist-sans/files/geist-sans-latin-500-normal.woff2") format("woff2");
   font-weight: 500;
   font-style: normal;
   font-display: swap;
 }
 @font-face {
   font-family: "Geist";
-  src: url("https://cdn.jsdelivr.net/fontsource/fonts/geist@5.2.5/latin-600-normal.woff2") format("woff2");
+  src: url("../node_modules/@fontsource/geist-sans/files/geist-sans-latin-600-normal.woff2") format("woff2");
   font-weight: 600;
   font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Sans Arabic";
+  src: url("../node_modules/@fontsource/ibm-plex-sans-arabic/files/ibm-plex-sans-arabic-arabic-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+}
+@font-face {
+  font-family: "IBM Plex Sans Arabic";
+  src: url("../node_modules/@fontsource/ibm-plex-sans-arabic/files/ibm-plex-sans-arabic-arabic-500-normal.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+}
+@font-face {
+  font-family: "IBM Plex Sans Arabic";
+  src: url("../node_modules/@fontsource/ibm-plex-sans-arabic/files/ibm-plex-sans-arabic-arabic-600-normal.woff2") format("woff2");
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("../node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("../node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-500-normal.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Fraunces";
+  src: url("../node_modules/@fontsource-variable/fraunces/files/fraunces-latin-opsz-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Fraunces";
+  src: url("../node_modules/@fontsource-variable/fraunces/files/fraunces-latin-opsz-italic.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: italic;
   font-display: swap;
 }
 
@@ -492,6 +546,12 @@
     }
     .print-sheet {
       display: block;
+    }
+    /* A card that was never scrolled to is still hidden on the screen. */
+    .nk-await {
+      opacity: 1 !important;
+      transform: none !important;
+      animation: none !important;
     }
   }
 
@@ -977,7 +1037,7 @@
   gap: 24px;
   background: var(--perf-soot);
   color: var(--perf-bone);
-  font-family: "Geist", "Liberation Sans", system-ui, sans-serif;
+  font-family: var(--font-sans);
 }
 .perf h2, .perf h3, .perf p { margin: 0; }
 .perf-month { width: 192px; max-width: 100%; flex: 0 0 auto; }
@@ -1002,7 +1062,7 @@
   box-shadow: inset 0 1px 0 rgba(242, 181, 107, 0.18);
 }
 .perf-kpi-label {
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: 11px;
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -1010,9 +1070,10 @@
 }
 .perf-kpi-value {
   margin-top: 12px;
-  font-family: "Fraunces", "Liberation Serif", serif;
+  font-family: var(--font-display);
   font-weight: 520;
-  font-size: clamp(24px, 2.4vw, 32px);
+  font-size: clamp(20px, 1.8vw, 28px);
+  white-space: nowrap;
   line-height: 1.02;
   letter-spacing: -0.03em;
   font-variant-numeric: tabular-nums;
@@ -1049,7 +1110,7 @@
   margin-bottom: 24px;
 }
 .perf-chart-head h3 {
-  font-family: "Fraunces", "Liberation Serif", serif;
+  font-family: var(--font-display);
   font-weight: 520;
   font-size: 24px;
   line-height: 1.02;
@@ -1063,7 +1124,7 @@
   margin: 0;
   padding: 0;
   list-style: none;
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   letter-spacing: 0.14em;
   text-transform: uppercase;
@@ -1083,10 +1144,11 @@
   background: transparent;
   box-shadow: inset 0 0 0 2px var(--perf-molten);
 }
-.perf-plot { position: relative; height: 420px; }
+/* Time runs from left to right in both languages. */
+.perf-plot { position: relative; height: 420px; direction: ltr; }
 .perf-plot svg { display: block; }
 .perf-axis {
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   fill: var(--perf-mist);
 }
@@ -1118,12 +1180,12 @@
   display: flex;
   justify-content: space-between;
   gap: 16px;
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   color: var(--perf-bone);
 }
 .perf-tip-title {
-  font-family: "Fraunces", "Liberation Serif", serif;
+  font-family: var(--font-display);
   font-weight: 520;
   font-size: 16px;
   line-height: 1.02;
@@ -1132,7 +1194,7 @@
   width: 100%;
   margin-top: 0;
   border-collapse: collapse;
-  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--perf-bone);
@@ -1173,4 +1235,108 @@
 @media (max-width: 639px) {
   .page-hero-period { flex-wrap: wrap; }
   .perf-plot { height: 340px; }
+}
+
+/* ── the day page: small cells, many lines ── */
+@layer components {
+  :is(main, .nk-card) table.day-table:not(.labor-sheet) :is(th, td) {
+    padding: 0.2rem 0.25rem;
+  }
+  :is(main, .nk-card) table.day-table:not(.labor-sheet) thead th {
+    max-width: 7rem;
+    white-space: normal;
+    vertical-align: bottom;
+    font-size: 0.75rem;
+  }
+  .day-table tr.is-wrong > td:first-child {
+    box-shadow: inset 3px 0 0 var(--color-danger);
+  }
+  [dir="rtl"] .day-table tr.is-wrong > td:first-child {
+    box-shadow: inset -3px 0 0 var(--color-danger);
+  }
+  .day-table .is-wrong-cell :is(input, select) {
+    border-color: var(--color-danger);
+  }
+  :is(main, .nk-card) table.day-table:not(.labor-sheet) .day-said td {
+    white-space: normal;
+    padding-block-end: 0.6rem;
+  }
+}
+.day-cell.day-cell {
+  height: 2.5rem;
+  min-height: 2.5rem;
+  padding-inline: 0.6rem;
+  border-radius: 8px;
+}
+.day-pick {
+  height: 2.5rem;
+  min-width: 5.5rem;
+  max-width: 9.5rem;
+  padding-inline: 0.4rem;
+  border: 1px solid var(--color-ash);
+  border-radius: 8px;
+  background: var(--color-shelf);
+  color: var(--color-bone);
+  color-scheme: dark;
+  font: inherit;
+}
+.day-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 999px;
+  color: var(--color-clay);
+}
+.day-icon:hover {
+  background: var(--color-shelf);
+  color: var(--color-bone);
+}
+.day-chip {
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 1px solid var(--color-ash);
+  border-radius: 8px;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.8125rem;
+  color: var(--color-clay);
+}
+.day-chip.is-posted {
+  border-color: var(--color-ok);
+  color: var(--color-ok);
+}
+.day-chip.is-draft {
+  border-color: var(--color-warn);
+  color: var(--color-warn);
+}
+.day-chip.is-nowork {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+.day-chip.is-chosen {
+  outline: 2px solid var(--color-ember);
+  outline-offset: 1px;
+}
+.day-chip:disabled {
+  opacity: 0.25;
+}
+
+/* ── Arabic ── */
+/* Space between letters would break the words. */
+[lang="ar"] body,
+[lang="ar"] body * {
+  letter-spacing: normal !important;
+}
+[lang="ar"] {
+  --font-display: "IBM Plex Sans Arabic", "Geist", "Liberation Sans", sans-serif;
+}
+[lang="ar"] :is(.font-display, .perf-kpi-value, .perf-chart-head h3, .perf-tip-title, .home-mast-title) {
+  line-height: 1.35;
+}
+[lang="ar"] :is(.nk-label, .perf-kpi-label, .perf-legend) {
+  font-size: 13px;
+}
+[dir="rtl"] .plant-main :is(p, td, li) a {
+  background-position: right bottom;
 }

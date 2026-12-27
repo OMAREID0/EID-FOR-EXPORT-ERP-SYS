@@ -9,49 +9,73 @@ import {
 import { type Q, accountBalance, walletBalance, workerWagesAccrued } from "./posting.ts";
 import { centerPnl, internalCorrected, internalHeld } from "./center-pnl.ts";
 import { companyPnl } from "./company-pnl.ts";
+import type { Name } from "./doc-names.ts";
 import { customerMoves, supplierMoves } from "./party-balance.ts";
 import { balanceSides } from "./report-queries.ts";
 import { WALLETS, walletAccount, ACCOUNTS } from "./types.ts";
 
 export type CheckResult = { id: string; ok: boolean; detail: string };
 
-export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
+/** What each check of the owner's own books says when it is good. */
+export const CHECK_NAMES: Record<(typeof STRUCTURAL_CHECKS)[number], Name> = {
+  T1: { en: "Wood is never below zero", ar: "الخشب لا يقل عن صفر" },
+  T2: { en: "Charcoal is never below zero", ar: "الفحم لا يقل عن صفر" },
+  T3: { en: "One open run in each kiln", ar: "تشغيلة مفتوحة واحدة لكل غرفة" },
+  T8: { en: "Each day's pay is the day rate plus the bonus less the deduction", ar: "أجر كل يوم هو اليومية مع المكافأة بدون الخصم" },
+  T9: { en: "Every entry is balanced", ar: "كل قيد متوازن" },
+  T12: { en: "The wood cost of each run is the wood it took", ar: "تكلفة خشب كل تشغيلة هي الخشب الذي أخذته" },
+  T13: { en: "The cost of each run is the sum of its parts", ar: "تكلفة كل تشغيلة هي مجموع أجزائها" },
+  T14: { en: "The tons of each run are its bags by their weight", ar: "أطنان كل تشغيلة هي أكياسها في وزنها" },
+  T15: { en: "The yield of each run is right", ar: "نسبة إنتاج كل تشغيلة صحيحة" },
+  T18: { en: "What came out of sorting is what went in", ar: "ما خرج من الفرز هو ما دخل" },
+  T19: { en: "Profit is what the company gained", ar: "الربح هو ما زاد في مال الشركة" },
+  T20: { en: "Cash boxes and banks match the ledger", ar: "الخزن والبنوك مطابقة للحسابات" },
+  T21: { en: "Wood, charcoal and open kilns match the ledger", ar: "الخشب والفحم والغرف المفتوحة مطابقة للحسابات" },
+  T22: { en: "Every wage is charged once", ar: "كل أجر محسوب مرة واحدة" },
+  T23: { en: "Factory, Trading and company profit agree", ar: "ربح المصنع والتجارة والشركة متفق" },
+  T24: { en: "Containers without an invoice match the ledger", ar: "الحاويات بلا فاتورة مطابقة للحسابات" },
+  T25: { en: "Empty bags match the ledger", ar: "الأكياس الفارغة مطابقة للحسابات" },
+  T26: { en: "The balance sheet is balanced", ar: "الميزانية متوازنة" },
+  T27: { en: "Statements match the ledger", ar: "كشوف الحساب مطابقة للحسابات" },
+  T28: { en: "Assets match the ledger", ar: "الأصول مطابقة للحسابات" },
+};
+
+export async function runInvariantChecks(q: Q, wanted?: readonly string[]): Promise<CheckResult[]> {
   const out: CheckResult[] = [];
   const push = (id: string, ok: boolean, detail: string) => out.push({ id, ok, detail });
+  const check = async (id: string, run: () => Promise<void>) => {
+    if (wanted && !wanted.includes(id)) return;
+    try {
+      await run();
+    } catch (e) {
+      push(id, false, String(e));
+    }
+  };
 
-  try {
+  await check("T1", async () => {
     const negWood = await q<{ n: number }>(
       `select count(*)::int as n from wood_lots where tons_remaining < 0`,
     );
     push("T1", (negWood[0]?.n ?? 1) === 0, "Wood on hand never negative");
-  } catch (e) {
-    push("T1", false, String(e));
-  }
+  });
 
-  try {
+  await check("T2", async () => {
     const negBags = await q<{ n: number }>(
       `select count(*)::int as n from charcoal_lots where bags_remaining < 0`,
     );
     push("T2", (negBags[0]?.n ?? 1) === 0, "Bags on hand never negative");
-  } catch (e) {
-    push("T2", false, String(e));
-  }
+  });
 
-  try {
+  await check("T3", async () => {
     const dups = await q<{ n: number }>(
       `select count(*)::int as n from (
          select chamber_id from production_batches where status <> 'Closed' and not reopened group by chamber_id having count(*) > 1
        ) x`,
     );
     push("T3", (dups[0]?.n ?? 1) === 0, "At most one non-closed batch per chamber");
-  } catch (e) {
-    push("T3", false, String(e));
-  }
+  });
 
-  push("T4", true, "Closed batch immutability is enforced in posting (status gate)");
-  push("T5", true, "Reopen rejected when bags sold is enforced in posting");
-
-  try {
+  await check("T6", async () => {
     const rows = await q<{
       name: string;
       opening: string;
@@ -74,11 +98,9 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
       if (r.name === "Green Wood Co" && bal !== DEMO.supplierBalanceAfterPay) ok = false;
     }
     push("T6", ok, detail || "supplier balances");
-  } catch (e) {
-    push("T6", false, String(e));
-  }
+  });
 
-  try {
+  await check("T7", async () => {
     const rows = await q<{
       name: string;
       opening: string;
@@ -106,22 +128,18 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
       if (r.name === "Cairo Grill" && bal !== DEMO.ar) ok = false;
     }
     push("T7", ok, detail || "customer balances");
-  } catch (e) {
-    push("T7", false, String(e));
-  }
+  });
 
-  try {
+  await check("T8", async () => {
     const rows = await q<{ n: number }>(
       `select count(*)::int as n from daily_labor_logs
         where computed_pay <> earned_rate + bonus - deduction`,
     );
     const n = rows[0]?.n ?? 1;
     push("T8", n === 0, n === 0 ? "Daily pay equals earned + bonus − deduction" : `${n} labor logs break the pay identity`);
-  } catch (e) {
-    push("T8", false, String(e));
-  }
+  });
 
-  try {
+  await check("T9", async () => {
     const bad = await q<{ n: number }>(
       `select count(*)::int as n from (
          select e.id, sum(l.debit) as dr, sum(l.credit) as cr
@@ -132,11 +150,9 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
        ) x`,
     );
     push("T9", (bad[0]?.n ?? 1) === 0, "Every journal balances Dr=Cr");
-  } catch (e) {
-    push("T9", false, String(e));
-  }
+  });
 
-  try {
+  await check("T10", async () => {
     const vault = await walletBalance(q, "Vault");
     const book = await accountBalance(q, ACCOUNTS.CashVault);
     push(
@@ -144,11 +160,9 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
       vault === book && vault === DEMO.vaultAfterSale,
       `vault treasury=${formatCents(vault)} book=${formatCents(book)} expected=${formatCents(DEMO.vaultAfterSale)}`,
     );
-  } catch (e) {
-    push("T10", false, String(e));
-  }
+  });
 
-  try {
+  await check("T11", async () => {
     const rows = await q<{ sale_id: number; posted: string; summed: string }>(
       `select s.id as sale_id, s.revenue,
               (select coalesce(sum(cogs_amount),0) from sale_lines_consumed c where c.sale_id=s.id) as summed,
@@ -165,11 +179,9 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
       if (parseCents(String(r.summed)) !== DEMO.saleCogsSifted) ok = false;
     }
     push("T11", ok && rows.length > 0, detail || "no sales");
-  } catch (e) {
-    push("T11", false, String(e));
-  }
+  });
 
-  try {
+  await check("T12", async () => {
     const rows = await q<{ id: number; fifo: string; layers: string }>(
       `select b.id, b.fifo_wood_cost as fifo,
               (select coalesce(sum(layer_cost),0) from batch_wood_layers l where l.batch_id=b.id) as layers
@@ -177,11 +189,9 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
     );
     const ok = rows.every((r) => String(r.fifo) === String(r.layers));
     push("T12", ok, rows.map((r) => `B${r.id} fifo=${r.fifo} layers=${r.layers}`).join("; "));
-  } catch (e) {
-    push("T12", false, String(e));
-  }
+  });
 
-  try {
+  await check("T13", async () => {
     const rows = await q<{ id: number; total: string; fifo: string; direct: string }>(
       `select id, total_batch_cost as total, fifo_wood_cost as fifo, total_direct_cost as direct
        from production_batches where status='Closed'`,
@@ -198,11 +208,9 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
       parts.length === 0 &&
       rows.every((r) => parseCents(r.total) === parseCents(r.fifo) + parseCents(r.direct));
     push("T13", ok, rows.length ? rows.map((r) => `B${r.id} total=${r.total}`).join("; ") : "no closed batches");
-  } catch (e) {
-    push("T13", false, String(e));
-  }
+  });
 
-  try {
+  await check("T14", async () => {
     const rows = await q<{
       id: number;
       bags: number;
@@ -220,11 +228,9 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
       if (parseTons(String(r.tons)) !== calc) ok = false;
     }
     push("T14", ok, rows.length ? rows.map((r) => `B${r.id} tons=${r.tons}`).join("; ") : "no closed batches");
-  } catch (e) {
-    push("T14", false, String(e));
-  }
+  });
 
-  try {
+  await check("T15", async () => {
     const rows = await q<{
       id: number;
       y: string;
@@ -239,11 +245,9 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
       (r) => yieldPercent(parseTons(String(r.out)), parseTons(String(r.wood))) === parsePct4(String(r.y)),
     );
     push("T15", ok, rows.length ? rows.map((r) => `B${r.id} yield=${r.y}`).join("; ") : "no closed batches");
-  } catch (e) {
-    push("T15", false, String(e));
-  }
+  });
 
-  try {
+  await check("T16", async () => {
     const rows = await q<{ batch: number; lot_value: string; batch_cost: string }>(
       `select l.batch_id as batch,
               (l.bags_original::numeric * l.cost_per_bag) as lot_value,
@@ -266,11 +270,9 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
     if (charcoal !== DEMO.charcoalAfterSaleSift) ok = false;
     detail += `inventory book=${formatCents(charcoal)}`;
     push("T16", ok, detail);
-  } catch (e) {
-    push("T16", false, String(e));
-  }
+  });
 
-  try {
+  await check("T17", async () => {
     const issues: string[] = [];
     const woodHand = await q<{ t: string }>(
       `select coalesce(sum(tons_remaining),0) as t from wood_lots`,
@@ -354,11 +356,9 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
       issues.length === 0,
       issues.length ? issues.join("; ") : "Demo scenario matches to the piastre",
     );
-  } catch (e) {
-    push("T17", false, String(e));
-  }
+  });
 
-  try {
+  await check("T18", async () => {
     const broken = await q<{ id: number }>(
       `select id from preparation_batches
         where good_kg + turaab_kg + sinn_kg + dars_kg <> input_kg`,
@@ -368,11 +368,9 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
       broken.length === 0,
       broken.length ? `Preparation mass broken on ${broken.map((r) => r.id).join(",")}` : "Preparation mass is conserved",
     );
-  } catch (e) {
-    push("T18", false, String(e));
-  }
+  });
 
-  try {
+  await check("T19", async () => {
     const pnl = await companyPnl(q, { from: null, to: null });
     const rows = await q<{ v: string }>(
       `select coalesce(sum(jl.debit - jl.credit), 0)::text as v
@@ -381,11 +379,9 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
     );
     const net = parseCents(String(rows[0]?.v ?? "0"));
     push("T19", net === pnl.netProfit, `Profit ${formatCents(pnl.netProfit)} equals the change in assets less debts ${formatCents(net)}`);
-  } catch (e) {
-    push("T19", false, String(e));
-  }
+  });
 
-  try {
+  await check("T20", async () => {
     const parts: string[] = [];
     let ok = true;
     for (const wallet of WALLETS) {
@@ -395,11 +391,9 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
       parts.push(`${wallet} screen ${formatCents(screen)} ledger ${formatCents(book)}`);
     }
     push("T20", ok, parts.join("; "));
-  } catch (e) {
-    push("T20", false, String(e));
-  }
+  });
 
-  try {
+  await check("T21", async () => {
     const wood = await q<{ v: string; n: number }>(
       `select coalesce(sum(value_piastres), 0)::text as v,
               (count(*) + (select count(*) from batch_wood_layers))::int as n
@@ -426,11 +420,9 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
       gap <= BigInt(wood[0]?.n ?? 0) && coalStock === coalBook && work === workBook,
       `Wood stock ${formatCents(woodStock)} ledger ${formatCents(woodBook)}; charcoal stock ${formatCents(coalStock)} ledger ${formatCents(coalBook)}; open kilns and containers ${formatCents(work)} ledger ${formatCents(workBook)}`,
     );
-  } catch (e) {
-    push("T21", false, String(e));
-  }
+  });
 
-  try {
+  await check("T22", async () => {
     const rows = await q<{ pay: number; kiln: number; container: number }>(
       `select
          (select count(*) from daily_labor_logs l
@@ -452,11 +444,9 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
         ? `Wages do not match their work on ${pay} days, ${kiln} kiln runs, ${container} containers`
         : "Every wage is charged once to the work that was done",
     );
-  } catch (e) {
-    push("T22", false, String(e));
-  }
+  });
 
-  try {
+  await check("T23", async () => {
     const c = await centerPnl(q, { from: null, to: null });
     const held = await internalHeld(q);
     const corrected = await internalCorrected(q);
@@ -483,11 +473,9 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
       lots.length === 0 && runs.length === 0 && split === c.company,
       runs.length ? `The hand-over of kiln runs ${runs.map((r) => r.id).join(", ")} does not match their price` : `Factory ${formatCents(c.factory.profit)} + Trading ${formatCents(c.trading.profit)} − Admin ${formatCents(c.admin)} − profit on unsold charcoal ${formatCents(held - corrected)} = company ${formatCents(c.company)}`,
     );
-  } catch (e) {
-    push("T23", false, String(e));
-  }
+  });
 
-  try {
+  await check("T24", async () => {
     const [held] = await q<{ costs: string; goods: string }>(
       `with waiting as (
          select e.id from export_shipments e
@@ -508,11 +496,9 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
       costs + goods === book,
       `Containers without an invoice: costs ${formatCents(costs)}, charcoal ${formatCents(goods)}, ledger ${formatCents(book)}`,
     );
-  } catch (e) {
-    push("T24", false, String(e));
-  }
+  });
 
-  try {
+  await check("T25", async () => {
     const [stock] = await q<{ v: string; wrong: number }>(
       `select coalesce(sum(i.value_piastres), 0)::text as v,
               (count(*) filter (where i.quantity <> m.quantity or i.value_piastres <> m.value
@@ -524,11 +510,9 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
     const value = BigInt(stock?.v ?? "0");
     const book = await accountBalance(q, ACCOUNTS.PackingMaterials);
     push("T25", stock?.wrong === 0 && value === book, `Empty bags in stock ${formatCents(value)} ledger ${formatCents(book)}`);
-  } catch (e) {
-    push("T25", false, String(e));
-  }
+  });
 
-  try {
+  await check("T26", async () => {
     const s = await balanceSides(q, "9999-12-31");
     const kinds = await q<{ code: string }>(
       `select code from accounts where report_class = 'balance' and kind not in ('asset', 'liability', 'equity')`,
@@ -538,11 +522,9 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
       s.hasTotal === s.owesTotal && !kinds.length,
       `Balance sheet: he has ${formatCents(s.hasTotal)}, debts and his own money ${formatCents(s.owesTotal)}`,
     );
-  } catch (e) {
-    push("T26", false, String(e));
-  }
+  });
 
-  try {
+  await check("T27", async () => {
     const total = (lines: { amount: string }[]) => lines.reduce((sum, l) => sum + parseCents(l.amount), 0n);
     const owedToSuppliers = total(await supplierMoves(q));
     const owedByCustomers = total(await customerMoves(q));
@@ -559,11 +541,9 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
       owedToSuppliers === books.suppliers && owedByCustomers === books.customers && owedToWorkers === books.workers,
       `Statements and ledger: suppliers ${formatCents(owedToSuppliers)} / ${formatCents(books.suppliers)}, customers ${formatCents(owedByCustomers)} / ${formatCents(books.customers)}, workers ${formatCents(owedToWorkers)} / ${formatCents(books.workers)}`,
     );
-  } catch (e) {
-    push("T27", false, String(e));
-  }
+  });
 
-  try {
+  await check("T28", async () => {
     const [assets] = await q<{ value: string; taken: string }>(
       `select coalesce(sum(a.value), 0)::text as value,
               coalesce(sum((select sum(d.amount) from asset_depreciation d where d.asset_id = a.id)), 0)::text as taken
@@ -580,9 +560,7 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
       value === books.value && taken === books.taken,
       `Asset list ${formatCents(value)} less ${formatCents(taken)}, ledger ${formatCents(books.value)} less ${formatCents(books.taken)}`,
     );
-  } catch (e) {
-    push("T28", false, String(e));
-  }
+  });
 
   return out;
 }
@@ -593,15 +571,5 @@ export const RESTORE_CHECKS = ["T1", "T2", "T3", "T8", "T9", "T12", "T13", "T14"
 /** From T19 on they compare the screens with the ledger. They warn, and never block a restore. */
 export const STRUCTURAL_CHECKS = [...RESTORE_CHECKS, "T19", "T20", "T21", "T22", "T23", "T24", "T25", "T26", "T27", "T28"] as const;
 
-async function runChecks(q: Q, ids: readonly string[]): Promise<CheckResult[]> {
-  const all = await runInvariantChecks(q);
-  return all.filter((check) => ids.includes(check.id));
-}
-
-export async function runStructuralChecks(q: Q): Promise<CheckResult[]> {
-  return runChecks(q, STRUCTURAL_CHECKS);
-}
-
-export async function runRestoreChecks(q: Q): Promise<CheckResult[]> {
-  return runChecks(q, RESTORE_CHECKS);
-}
+export const runStructuralChecks = (q: Q): Promise<CheckResult[]> => runInvariantChecks(q, STRUCTURAL_CHECKS);
+export const runRestoreChecks = (q: Q): Promise<CheckResult[]> => runInvariantChecks(q, RESTORE_CHECKS);

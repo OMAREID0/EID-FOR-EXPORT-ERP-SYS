@@ -10,6 +10,7 @@ import {
   correctExportInvoice,
   correctPlain,
   createContainer,
+  daysToOffer,
   deleteContainerFile,
   postContainerCost,
   postExportInvoice,
@@ -154,7 +155,7 @@ export const saveShipContainer = createServerFn({ method: "POST" })
       return await withTx(async (q) => {
         const s = await moneyActor(q, context.userId);
         const r = await shipContainer(q, { ...data, createdBy: s.userId });
-        return { id: r.id, netKg: r.netKg };
+        return { id: r.id, netKg: r.netKg, tooEarly: r.tooEarly };
       });
     } catch (e) {
       fail(e);
@@ -365,9 +366,13 @@ type InvoiceRow = {
   total_fc: string;
   revenue_egp: string;
   replaces_id: number | null;
+  /** What the customer's paper says, before any correction. */
+  paper_number: number;
+  paper_date: string;
 };
 
-const INVOICES = `select id, shipment_id, doc_date::text as doc_date, currency, fx_rate::text as fx_rate,
+const INVOICES = `select id, plant_paper_number('ExportInvoice', id) as paper_number,
+    plant_day_of('ExportInvoice', id, doc_date)::text as paper_date, shipment_id, doc_date::text as doc_date, currency, fx_rate::text as fx_rate,
     price_per_ton::text as price_per_ton, total_fc::text as total_fc, revenue_egp::text as revenue_egp, replaces_id
   from export_invoices where reversed_on is null`;
 
@@ -588,6 +593,7 @@ export const getContainer = createServerFn({ method: "GET" })
         openFc: seeMoney && invoice ? formatCents(parseCents(invoice.total_fc) - paidFc) : null,
         rebates: seeMoney ? rebates : [],
         figures: can(s.role, "seeProfit") ? shown(figures) : null,
+        offer: await daysToOffer(q, data.id),
         files,
         company,
       };

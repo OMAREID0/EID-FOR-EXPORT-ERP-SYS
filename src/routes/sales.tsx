@@ -1,4 +1,6 @@
+import { errorText, isolate } from "@/components/language";
 import { CorrectNote, RowActions, useSave } from "@/components/form-kit";
+import { ListHead } from "@/components/month-choice";
 import { usePlant } from "@/components/plant-state";
 import { CHANNEL_NAME, SaleForm, type SaleRow } from "@/components/sale-form";
 import { AppShell } from "@/components/shell";
@@ -9,7 +11,7 @@ import { formatCents, parseCents } from "@/lib/plant/decimal";
 import { isSortedGrade, type CashMethod, type Wallet } from "@/lib/plant/types";
 import { cn } from "@/lib/utils";
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/sales")({ component: Page });
@@ -34,18 +36,16 @@ function SalesInner() {
   const [invoice, setInvoice] = useState<Awaited<ReturnType<typeof getSaleInvoice>> | null>(null);
   const [sheet, setSheet] = useState<Awaited<ReturnType<typeof getSaleInvoice>> | null>(null);
   const seeProfit = allow("seeProfit");
-  async function load() {
-    setData(await listSales());
-  }
+  const [month, setMonth] = useState("");
+  const load = useCallback(
+    async () => setData(await listSales({ data: { month: month || undefined, unpaid: unpaidOnly } })),
+    [month, unpaidOnly],
+  );
   useEffect(() => {
-    void load().catch((e) => toast.error(String(e.message ?? e)));
-  }, []);
+    void load().catch((e) => toast.error(errorText(e)));
+  }, [load]);
 
-  const rows = (data?.sales ?? []).filter((s) => {
-    if (s.grade_code === "fines") return false;
-    if (!unpaidOnly) return true;
-    return Number(s.amount_paid) < Number(s.revenue);
-  });
+  const rows = (data?.sales ?? []).filter((s) => s.grade_code !== "fines");
 
   return (
     <PageStack>
@@ -67,6 +67,7 @@ function SalesInner() {
         ))}
       </CardGrid>
       <Card className="overflow-x-auto">
+        <ListHead title={tr("sales")} month={month} onMonth={setMonth} />
         <table className="w-full text-sm">
           <thead className="text-start text-ink-faint">
             <tr>
@@ -93,7 +94,7 @@ function SalesInner() {
                   setSheet(await getSaleInvoice({ data: { id: s.id } }));
                 }}
               >
-                <td>{s.doc_date.slice(0, 10)}</td>
+                <td>{s.doc_date.slice(0, 10)}<p className="text-xs text-ink-faint">{isolate(`#${s.paper_number}`)}</p></td>
                 <td>{s.customer}<p className="text-xs text-ink-faint">{tr(CHANNEL_NAME[s.channel])}</p></td>
                 <td>
                   {lang === "ar" ? s.grade_ar : s.grade}
@@ -138,12 +139,12 @@ function SalesInner() {
           }}
         />
       ) : null}
-      {data?.payments.length ? (
+      {data?.payments.length || month ? (
         <Card className="overflow-x-auto">
-          <h2 className="mb-3 font-medium">{tr("customerReceipts")}</h2>
+          <ListHead title={tr("customerReceipts")} month={month} onMonth={setMonth} />
           <table className="w-full text-sm">
             <tbody>
-              {data.payments.map((p) => (
+              {(data?.payments ?? []).map((p) => (
                 <tr key={p.id} className="border-t border-line">
                   <td>{p.doc_date.slice(0, 10)}</td>
                   <td>{p.customer}</td>
@@ -156,7 +157,7 @@ function SalesInner() {
           </table>
         </Card>
       ) : null}
-      <Modal open={sale != null} onOpenChange={(o) => !o && setSale(null)} title={sale === "new" ? tr("localSale") : `${tr("correct")} #${sale?.id ?? ""}`}>
+      <Modal open={sale != null} onOpenChange={(o) => !o && setSale(null)} title={sale === "new" ? tr("localSale") : `${tr("correct")} #${sale?.paper_number ?? ""}`}>
         {sale ? (
           <SaleForm
             correct={sale === "new" ? undefined : sale}
@@ -237,7 +238,7 @@ function InvoicePrint({
   const sale = doc.sale;
   const company = doc.company;
   if (!sale || !company) return null;
-  const slogan = company.slogan_en;
+  const slogan = lang === "ar" ? company.slogan_ar : company.slogan_en;
   const lineTotal = parseCents(sale.revenue);
   const paid = parseCents(sale.amount_paid);
   const due = lineTotal - paid;
@@ -256,8 +257,8 @@ function InvoicePrint({
           <Button variant="ghost" onClick={onClose}>{tr("cancel")}</Button>
         </div>
       </div>
-      <h2 className="mt-5 font-display text-xl">{tr("invoice")} #{sale.id}</h2>
-      <p className="mt-2 text-sm">{tr("docDate")}: {String(sale.doc_date).slice(0, 10)}</p>
+      <h2 className="mt-5 font-display text-xl">{tr("invoice")} #{sale.paper_number}</h2>
+      <p className="mt-2 text-sm">{tr("docDate")}: {isolate(String(sale.doc_date).slice(0, 10))}</p>
       <p className="text-sm">{tr("customer")}: {sale.customer} {sale.customer_phone}</p>
       <table className="mt-4 w-full text-sm">
         <thead>
@@ -323,13 +324,13 @@ function SaleSheet({
   if (!sale) return null;
   const status = paid <= 0n ? "unpaid" : remaining <= 0n ? "paid" : "partial";
   return (
-    <Modal open onOpenChange={(o) => !o && onClose()} title={`${tr("saleLedger")} #${sale.id}`} wide>
+    <Modal open onOpenChange={(o) => !o && onClose()} title={`${tr("saleLedger")} #${sale.paper_number}`} wide>
       <div className="form-stack">
         <div className="split-row">
           <div>
             <p className="text-sm text-ink-soft">{sale.customer}</p>
             <p className="text-sm text-ink-faint">
-              {String(sale.doc_date).slice(0, 10)} · {sale.bag_count ? `${sale.bag_count} ${tr("bags")} · ` : ""}
+              {isolate(String(sale.doc_date).slice(0, 10))} · {sale.bag_count ? `${sale.bag_count} ${tr("bags")} · ` : ""}
               {sale.quantity_bags} {Number(sale.bag_weight_kg) === 1 ? tr("kg") : tr("bags")}
             </p>
             <p className="mt-1 text-sm">{tr("unitPrice")}: <UnitPrice value={sale.unit_price} /></p>

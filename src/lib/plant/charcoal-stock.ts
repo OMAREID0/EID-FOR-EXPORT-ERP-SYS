@@ -92,6 +92,15 @@ export async function applyCharcoalTakes(q: Q, takes: LotTake[]): Promise<LotTak
   return out;
 }
 
+/**
+ * Goods that came into the store after the day they left it. The books take them, but one of the
+ * two dates is likely typed wrong, so the screens say it.
+ */
+export async function leftTooEarly(q: Q, lotIds: number[], day: string): Promise<boolean> {
+  const late = await q(`select 1 from charcoal_lots where id = any($1::int[]) and closed_doc_date > $2::date limit 1`, [lotIds, day]);
+  return late.length > 0;
+}
+
 /** Put bags back where they came from. */
 export async function applyCharcoalGives(
   q: Q,
