@@ -7,7 +7,7 @@ import { AppShell } from "@/components/shell";
 import { Button, Card, confirmAction, DateInput, Field, Input, Modal, Money, PageHead, PageStack, todayISO, WeightPair } from "@/components/ui";
 import { KEPT_TEXT, useDraft } from "@/components/use-draft";
 import { walletName } from "@/components/wallet-options";
-import { checkOpening, getOpening, saveEmptyBooks, saveFirstBalance, saveOpeningDraft, saveOpeningPosted } from "@/lib/plant/api";
+import { checkOpening, getOpening, saveEmptyBooks, saveFirstBalance, saveFirstStock, saveOpeningDraft, saveOpeningPosted } from "@/lib/plant/api";
 import { type DayBody, type DayPage, type DaySection, OPENING_SECTIONS, SECTION_NAME, typedRows } from "@/lib/plant/day-rows";
 import { accountName } from "@/lib/plant/doc-names";
 import { cn } from "@/lib/utils";
@@ -100,7 +100,7 @@ function OpeningSheet({ data, boot, onReload }: { data: Data; boot: PlantBoot; o
         )}
       </Card>
 
-      {items.length ? <InTheBooks items={items} open={state.open} onDone={onReload} /> : null}
+      {items.length ? <InTheBooks items={items} typed={data.typed} open={state.open} onDone={onReload} /> : null}
       {data.worth && items.length ? <Card><Worth worth={data.worth} /></Card> : null}
 
       {state.open ? (
@@ -194,11 +194,16 @@ function OpeningSheet({ data, boot, onReload }: { data: Data; boot: PlantBoot; o
   );
 }
 
-function InTheBooks({ items, open, onDone }: { items: Data["items"]; open: boolean; onDone: () => Promise<void> }) {
+type Item = Data["items"][number];
+
+function InTheBooks({ items, typed, open, onDone }: { items: Item[]; typed: Data["typed"]; open: boolean; onDone: () => Promise<void> }) {
   const { tr, lang } = usePlant();
   const { busy, save } = useSave();
-  const [wrong, setWrong] = useState<Data["items"][number] | null>(null);
-  const nameOf = (i: Data["items"][number]) => (i.wallet ? walletName(tr, i.wallet) : i[lang]);
+  const [wrong, setWrong] = useState<Item | null>(null);
+  const nameOf = (i: Item) => (i.wallet ? walletName(tr, i.wallet) : i[lang]);
+  /** Wood and charcoal can be put right although some of them were used since. */
+  const stockOf = (i: Item | null) => (i?.kind === "OpeningStock" ? typed[i.id] : undefined);
+  const stock = stockOf(wrong);
   return (
     <Card className="overflow-x-auto">
       <h2 className="mb-3 font-medium">{tr("openingIn")}</h2>
@@ -218,7 +223,7 @@ function InTheBooks({ items, open, onDone }: { items: Data["items"]; open: boole
                 <Money value={i.value.replace("-", "")} />
                 {i.section === "hadDebts" ? <p className="text-xs text-ink-faint">{tr(i.value.startsWith("-") ? "weOwe" : "owesUs")}</p> : null}
               </td>
-              <td>{open ? <RowActions kind={i.kind} id={i.id} onCorrect={i.kind === "Opening" ? () => setWrong(i) : undefined} onDone={onDone} /> : null}</td>
+              <td>{open ? <RowActions kind={i.kind} id={i.id} onCorrect={i.kind === "Opening" || stockOf(i) ? () => setWrong(i) : undefined} onDone={onDone} /> : null}</td>
             </tr>
           ))}
         </tbody>
@@ -228,18 +233,36 @@ function InTheBooks({ items, open, onDone }: { items: Data["items"]; open: boole
           className="form-grid"
           onSubmit={(e) => {
             e.preventDefault();
-            const amount = String(new FormData(e.currentTarget).get("amount"));
+            const form = new FormData(e.currentTarget);
+            const typedIn = (name: string) => String(form.get(name));
             void save(async () => {
-              await saveFirstBalance({ data: { id: wrong!.id, amount } });
+              const { id } = wrong!;
+              if (stock) {
+                const { said } = await saveFirstStock({ data: { id, quantity: typedIn("quantity"), price: typedIn("price") } });
+                if (said) toast.warning(tr(said));
+              } else {
+                await saveFirstBalance({ data: { id, amount: typedIn("amount") } });
+              }
               toast.success(tr("success"));
               setWrong(null);
               await onDone();
             });
           }}
         >
-          <Field label={tr("rightAmount")}>
-            <Input name="amount" defaultValue={wrong?.value.replace("-", "")} inputMode="decimal" required />
-          </Field>
+          {stock ? (
+            <>
+              <Field label={tr(wrong?.section === "hadWood" ? "weightKg" : "bagsOrKilos")}>
+                <Input name="quantity" defaultValue={stock.quantity} inputMode="decimal" required />
+              </Field>
+              <Field label={tr(wrong?.section === "hadWood" ? "costPerKg" : "costEach")}>
+                <Input name="price" defaultValue={stock.price} inputMode="decimal" required />
+              </Field>
+            </>
+          ) : (
+            <Field label={tr("rightAmount")}>
+              <Input name="amount" defaultValue={wrong?.value.replace("-", "")} inputMode="decimal" required />
+            </Field>
+          )}
           <div className="form-actions span-all">
             <Button type="submit" disabled={busy}>{tr("save")}</Button>
           </div>

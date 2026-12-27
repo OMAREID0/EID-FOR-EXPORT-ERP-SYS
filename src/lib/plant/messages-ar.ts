@@ -213,6 +213,8 @@ export const MESSAGES: readonly (readonly [en: string, ar: string])[] = [
   ["This day is before the step that came before it.", "هذا اليوم قبل يوم الخطوة السابقة."],
   ["This day was posted a moment ago.", "تم ترحيل هذا اليوم منذ لحظة."],
   ["These lines were posted a moment ago.", "تم ترحيل هذه السطور منذ لحظة."],
+  ["Cancel this line, and type it again.", "ألغِ هذا السطر، ثم اكتبه من جديد."],
+  ["There is no backup on this PC.", "لا توجد نسخة احتياطية على هذا الجهاز."],
   ["This one is on the page twice. Type one line with the sum of both.", "هذا مكتوب مرتين في الصفحة. اكتب سطرًا واحدًا بمجموع المبلغين."],
   ["The books know this one from before the first day, so what he had that morning is in them already.", "الدفاتر تعرف هذا من قبل اليوم الأول، فرصيده في ذلك الصباح موجود فيها بالفعل."],
   ["This document was already corrected or cancelled.", "هذا المستند صُحح أو أُلغي بالفعل."],

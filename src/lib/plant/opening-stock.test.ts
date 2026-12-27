@@ -12,6 +12,7 @@ import { closeMonth, openMonths } from "./month-close.ts";
 import {
   assertNotPosted,
   correctFirstBalance,
+  correctFirstStock,
   emptyBooks,
   openingItems,
   openingState,
@@ -19,6 +20,7 @@ import {
   postOpeningPage,
   readOpeningPage,
   saveOpeningPage,
+  typedStock,
 } from "./opening-stock.ts";
 import { customerMoves, supplierBalanceCents } from "./party-balance.ts";
 import { closePeriod } from "./periods.ts";
@@ -336,6 +338,56 @@ describe("starting the books", () => {
     await emptyBooks(b.q, "test");
     const { draft } = await readOpeningPage(b.q);
     assert.deepEqual([draft!.body.hadCash!.rows[0]!.amount, draft!.body.hadDebts!.rows[0]!.amount], ["20,000", "1000"]);
+  });
+
+  it("ends the same when wood and charcoal were typed wrong and put right after they were used", async () => {
+    /** Wood is loaded, found, burned; charcoal is sold and counted. */
+    const month = async (woodPrice: string) => {
+      const b = await books();
+      const lemon = Number(b.lemon);
+      await b.post({
+        hadDebts: page({ what: "customer", name: "Nour", side: "owesUs", amount: "9000" }),
+        hadWood: page({ wood: b.lemon, kg: "12000", price: woodPrice, ageUnit: "WEEKS", age: "6" }),
+        hadCharcoal: page({ grade: b.raw, bag: b.bag, quantity: "100", price: "120" }),
+      });
+      const load = (chamberIds: number[], tons: string, startDocDate: string) =>
+        startLine(b.q, { chamberIds, species: [{ woodTypeId: lemon, tons }], startDocDate, createdBy: "test" });
+      const { ids } = await load([1, 2], "3", "2026-03-03");
+      await settleWoodPile(b.q, { ...by, docDate: "2026-03-04", woodTypeId: lemon, tonsCounted: "7" });
+      await load([3], "6.5", "2026-03-05");
+      await finishBatch(b.q, { batchId: ids[0]!, totalBags: 40, bagTypeId: Number(b.bag), endDocDate: "2026-03-09", closedBy: "test" });
+      await postSale(b.q, {
+        ...by, docDate: "2026-03-10", customerId: 1, gradeId: Number(b.raw), bagWeightKg: "20", quantityBags: 60, unitPrice: "200",
+        amountPaid: "0", paymentMethod: "CreditOnAccount",
+      });
+      await countCharcoal(b.q, { docDate: "2026-03-11", gradeId: Number(b.raw), bagWeightKg: "20", counted: "75", userId: "test", role: "Admin" });
+      const item = async (section: string) => (await openingItems(b.q)).find((i) => i.section === section)!.id;
+      const correct = async (section: string, quantity: string, price: string) =>
+        (await correctFirstStock(b.q, { id: await item(section), quantity, price, createdBy: "test" })).said;
+      const figures = async () => {
+        const [stock] = await b.q(
+          `select (select sum(value_piastres)::text from wood_lots) as wood, (select sum(value_piastres)::text from charcoal_lots) as charcoal,
+                  (select string_agg(fifo_wood_cost::text, ',' order by id) from production_batches) as runs`,
+        );
+        return { ...stock, profit: (await companyPnl(b.q, { from: null, to: null })).netProfit, had: (await openingWorth(b.q, "2026-03-01")).hasTotal };
+      };
+      return { q: b.q, correct, figures };
+    };
+    const right = await (await month("1.5")).figures();
+    const b = await month("15");
+    await assertRefused(b.q, () => b.correct("hadWood", "5000", "1.5"), "STOCK_USED", "already used");
+    assert.equal(await b.correct("hadWood", "12000", "1.5"), null);
+    assert.deepEqual(await b.figures(), right);
+    // The price of the charcoal, there and back.
+    await b.correct("hadCharcoal", "100", "90");
+    assert.notEqual((await b.figures()).profit, right.profit);
+    assert.deepEqual(Object.values(await typedStock(b.q)), [{ quantity: "12000", price: "1.5" }, { quantity: "100", price: "90" }]);
+    await b.correct("hadCharcoal", "100", "120");
+    assert.deepEqual(await b.figures(), right);
+    assert.equal(await b.correct("hadCharcoal", "110", "120"), "countStoreAgain");
+    // No day was typed because of it.
+    assert.equal((await dayStatuses(b.q, "2026-03-01", "2026-03-01"))[0]!.status, "Empty");
+    await assertBooksSurviveBackup(b.q);
   });
 
   it("on books that have documents needs the first day of a month", async () => {

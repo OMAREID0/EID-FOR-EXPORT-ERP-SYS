@@ -335,6 +335,20 @@ export async function correctOpening(q: Q, args: { id: number; amount: string; c
   return (await replace(q, { kind: "Opening", id: args.id, createdBy: args.createdBy }, { args: next, post }))!;
 }
 
+/** Wood or charcoal of the first day. `post` writes the new one, and moves the cost of what was used since. */
+export async function correctOpeningItem<R extends Posted>(
+  q: Q,
+  args: { id: number; createdBy: string },
+  post: (q: Q, entry: Entry) => Promise<R>,
+): Promise<R> {
+  const { day } = await one<{ day: string }>(q, `select doc_date::text as day from opening_items where id = $1`, [args.id]);
+  return (await replace(q, { kind: "OpeningStock", id: args.id, createdBy: args.createdBy }, {
+    args: { docDate: day.slice(0, 10), createdBy: args.createdBy },
+    ownUndo: true,
+    post: (t, _, entry) => post(t, entry),
+  }))!;
+}
+
 /** Documents that move no wood, charcoal or bags: payments, expenses, later costs, the owner's money. */
 export async function correctPlain<A extends NewArgs, R extends Posted>(
   q: Q,

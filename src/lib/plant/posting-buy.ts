@@ -486,22 +486,101 @@ export async function repriceFoundWood(q: Q, deliveryId: number, entry: { docDat
   for (const lot of lots) {
     const last = await lastDelivery(q, lot.wood_type_id, lot.day.slice(0, 10));
     if (!last) continue;
-    const source: CostSource = { sourceType: "FoundWoodPrice", sourceId: lot.id, docDate: entry.docDate, createdBy: entry.createdBy };
-    const done = await recostWood(q, source, { id: lot.id, woodTypeId: lot.wood_type_id }, {
-      left: tons(lot.left),
-      cost: 0n,
-      price: money(last.price),
-      ofTons: (found) => divAway(money(last.cost) * found, tons(last.tons)),
-    });
-    await q(`update wood_lots set priced_from = $2, unit_cost = $3, value_piastres = $4, cut_date = $5 where id = $1`, [
-      lot.id,
-      last.id,
-      last.price,
-      done.here.toString(),
-      last.cut_date?.slice(0, 10) ?? lot.day.slice(0, 10),
+    await q(`update wood_lots set priced_from = $2, cut_date = $3 where id = $1`, [
+      lot.id, last.id, last.cut_date?.slice(0, 10) ?? lot.day.slice(0, 10),
     ]);
-    await postCostChange(q, { source, lines: done.lines, from: ACCOUNTS.WoodInventory, moved: done.moved, memo: entry.reason });
+    await recostFound(q, lot, entry, { price: money(last.price), ofTons: (found) => divAway(money(last.cost) * found, tons(last.tons)) });
   }
+}
+
+async function recostFound(
+  q: Q,
+  lot: { id: number; wood_type_id: number; left: string },
+  entry: { docDate: string; createdBy: string; reason: string },
+  to: { price: Cents; ofTons: (found: bigint) => Cents },
+) {
+  const source: CostSource = { sourceType: "FoundWoodPrice", sourceId: lot.id, docDate: entry.docDate, createdBy: entry.createdBy };
+  const done = await recostWood(q, source, { id: lot.id, woodTypeId: lot.wood_type_id }, { left: tons(lot.left), cost: 0n, ...to });
+  await q(`update wood_lots set unit_cost = $2, value_piastres = $3 where id = $1`, [lot.id, formatCents(to.price), done.here.toString()]);
+  await postCostChange(q, { source, lines: done.lines, from: ACCOUNTS.WoodInventory, moved: done.moved, memo: entry.reason });
+}
+
+/* ─────────────── wood and charcoal of the first day ─────────────── */
+
+/**
+ * What a ton of the piles of the first day costs, and when the newest was cut. Wood that a count
+ * finds before the first truck is like them. The wood of a kiln that was full counts only when
+ * there was no pile.
+ */
+export async function woodOfFirstDay(q: Q, woodTypeId: number): Promise<{ price: string; cut: string | null } | undefined> {
+  const [had] = await q<{ price: string; cut: string | null }>(
+    `select round(sum(l.unit_cost * l.tons_original) / sum(l.tons_original), 2)::text as price, max(l.cut_date)::text as cut
+       from wood_lots l left join opening_items i on i.kind = 'Wood' and i.ref_id = l.id and i.reversed_on is null
+      where l.wood_type_id = $1 and l.origin = 'Opening' and l.cancelled_on is null
+      group by i.id is null order by i.id is null limit 1`,
+    [woodTypeId],
+  );
+  return had;
+}
+
+/** A pile of the first day gets its right weight and price. What was used of it since follows. */
+export async function recostFirstWood(
+  q: Q,
+  lotId: number,
+  to: { tons: bigint; price: Cents; value: Cents },
+  entry: { source: CostSource; reason: string },
+) {
+  const lot = await one<{ wood_type_id: number; made: string; left: string }>(
+    q,
+    `select wood_type_id, tons_original::text as made, tons_remaining::text as left from wood_lots where id = $1 for update`,
+    [lotId],
+  );
+  const used = tons(lot.made) - tons(lot.left);
+  if (to.tons < used) {
+    throw new PlantError("STOCK_USED", `${Number(formatTons(used))} tons of it were already used by ${await usersOfWood(q, [lotId])}.`);
+  }
+  const was = (await woodOfFirstDay(q, lot.wood_type_id))?.price;
+  const { source, reason } = entry;
+  const done = await recostWood(q, source, { id: lotId, woodTypeId: lot.wood_type_id }, {
+    left: to.tons - used, cost: to.value, price: to.price, ofTons: (found) => divAway(to.value * found, to.tons),
+  });
+  await q(`update wood_lots set unit_cost = $2, tons_original = $3, tons_remaining = $4, value_piastres = $5 where id = $1`, [
+    lotId, formatCents(to.price), formatTons(to.tons), formatTons(to.tons - used), done.here.toString(),
+  ]);
+  await postCostChange(q, { source, lines: done.lines, from: ACCOUNTS.WoodInventory, moved: done.moved, memo: reason });
+  const now = (await woodOfFirstDay(q, lot.wood_type_id))?.price;
+  if (!was || !now || was === now) return;
+  // A price that he typed himself for the wood he found stays.
+  const found = await q<{ id: number; wood_type_id: number; left: string }>(
+    `select id, wood_type_id, tons_remaining::text as left from wood_lots
+      where wood_type_id = $1 and origin = 'Count' and priced_from is null and cancelled_on is null and unit_cost = $2::numeric
+      order by id for update`,
+    [lot.wood_type_id, was],
+  );
+  for (const row of found) {
+    await recostFound(q, row, { ...source, reason }, { price: money(now), ofTons: (part) => tonsTimesPrice(part, money(now)) });
+  }
+}
+
+/** Charcoal of the first day gets its right number and cost. What was used of it since follows. */
+export async function recostFirstCharcoal(
+  q: Q,
+  lotId: number,
+  to: { bags: bigint; value: Cents },
+  entry: { source: CostSource; was: Cents; reason: string },
+) {
+  const lot = await one<{ made: string; left: string; tons: string }>(
+    q,
+    `select bags_original::text as made, bags_remaining::text as left, tons_original::text as tons from charcoal_lots where id = $1 for update`,
+    [lotId],
+  );
+  const made = parseScaled(lot.made, 3);
+  const used = made - parseScaled(lot.left, 3);
+  if (to.bags < used) {
+    throw new PlantError("STOCK_USED", `${Number(formatScaled(used, 3))} bags were already used by ${await usersOfCharcoal(q, [lotId])}.`);
+  }
+  await resizeLot(q, lotId, { made, tons: tons(lot.tons), used, bags: to.bags });
+  await recostBags(q, entry.source, { lotId, was: { cost: entry.was, bags: made }, now: { cost: to.value, bags: to.bags }, memo: entry.reason });
 }
 
 /** The last delivery of this species up to a day, and what it cost with its unloading. */
@@ -877,21 +956,8 @@ export async function correctUsedPurchase(
   await reversePurchaseEntries(q, id, { ...entry, createdBy: args.createdBy });
   const newId = await writePurchase(q, args, p, args.clientNonce);
   await q(`update purchase_costs set purchase_id = $2 where purchase_id = $1`, [id, newId]);
-  await q(
-    `update charcoal_lots
-        set purchase_id = $2, bags_original = $3, bags_remaining = $4, tons_original = $5, tons_remaining = $6,
-            closed_doc_date = $7
-      where id = $1`,
-    [
-      lot.id,
-      newId,
-      formatScaled(p.bags, 3),
-      formatScaled(p.bags - used, 3),
-      formatTons(divAway(tons(lot.tons) * p.bags, made)),
-      formatTons(divAway(tons(lot.tons) * (p.bags - used), made)),
-      received,
-    ],
-  );
+  await q(`update charcoal_lots set purchase_id = $2, closed_doc_date = $3 where id = $1`, [lot.id, newId, received]);
+  await resizeLot(q, lot.id, { made, tons: tons(lot.tons), used, bags: p.bags });
   const source: CostSource = {
     sourceType: "PurchaseCorrection", sourceId: newId, docDate: entry.docDate, createdBy: args.createdBy,
   };
@@ -906,17 +972,36 @@ export async function correctUsedPurchase(
     if (change !== 0n) await repriceMovedLot(q, lot.id, change, { ...entry, createdBy: args.createdBy });
     return result;
   }
-  // Every bag now costs its part of the new total, instead of its part of the old one.
-  const of = (bags: bigint) => divAway((p.total + extra) * bags, p.bags) - divAway((oldTotal + extra) * bags, made);
-  const waits = await spreadOverBags(q, source, { lotId: lot.id, total: change, of, fromFactory: false });
-  if (waits !== 0n) {
-    await postJournal(q, {
-      ...source,
-      memo: entry.reason || "Cost corrected",
-      lines: [signedLine(ACCOUNTS.ContainersNotInvoiced, waits), signedLine(ACCOUNTS.CharcoalInventory, -waits)],
-    });
-  }
+  await recostBags(q, source, {
+    lotId: lot.id, was: { cost: oldTotal + extra, bags: made }, now: { cost: p.total + extra, bags: p.bags }, memo: entry.reason,
+  });
   return result;
+}
+
+/** The lot holds another number of bags than was typed. The ones that were used stay used. */
+async function resizeLot(q: Q, lotId: number, to: { made: bigint; tons: bigint; used: bigint; bags: bigint }) {
+  const weight = (bags: bigint) => formatTons(divAway(to.tons * bags, to.made));
+  const left = to.bags - to.used;
+  await q(`update charcoal_lots set bags_original = $2, bags_remaining = $3, tons_original = $4, tons_remaining = $5 where id = $1`, [
+    lotId, formatScaled(to.bags, 3), formatScaled(left, 3), weight(to.bags), weight(left),
+  ]);
+}
+
+/** Every bag now costs its part of the new total, instead of its part of the old one. */
+async function recostBags(
+  q: Q,
+  source: CostSource,
+  args: { lotId: number; was: { cost: Cents; bags: bigint }; now: { cost: Cents; bags: bigint }; memo: string },
+) {
+  const { was, now } = args;
+  const of = (bags: bigint) => divAway(now.cost * bags, now.bags) - divAway(was.cost * bags, was.bags);
+  const waits = await spreadOverBags(q, source, { lotId: args.lotId, total: now.cost - was.cost, of, fromFactory: false });
+  if (waits === 0n) return;
+  await postJournal(q, {
+    ...source,
+    memo: args.memo || "Cost corrected",
+    lines: [signedLine(ACCOUNTS.ContainersNotInvoiced, waits), signedLine(ACCOUNTS.CharcoalInventory, -waits)],
+  });
 }
 
 export type PurchaseCostArgs = {

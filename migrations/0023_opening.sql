@@ -11,6 +11,7 @@ create table if not exists opening_items (
   quantity numeric(18,4) not null check (quantity > 0),
   value numeric(18,2) not null check (value >= 0),
   reversed_on date,
+  replaces_id integer,
   source_note text not null default coalesce(current_setting('app.source_note', true), ''),
   created_by text not null,
   created_at_utc timestamptz not null default now()

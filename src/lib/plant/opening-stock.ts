@@ -43,12 +43,16 @@ import {
   type Q,
   audit,
   correctOpening,
+  correctOpeningItem,
   lastWoodCount,
   OF_THE_FIRST_DAY,
   one,
   openingControlAccount,
   postJournal,
   postOpening,
+  recostFirstCharcoal,
+  recostFirstWood,
+  reverseEntries,
   savePackingItem,
   setBatchStatus,
   shareLineWages,
@@ -434,6 +438,15 @@ export type OpeningItem = {
   notebook: string;
 };
 
+/** The figures of a posted line as he typed them, to put them right. */
+export async function typedStock(q: Q): Promise<Record<number, { quantity: string; price: string }>> {
+  const { posted } = await readOpeningPage(q);
+  const lines = [...(posted.hadWood?.rows ?? []), ...(posted.hadCharcoal?.rows ?? [])];
+  return Object.fromEntries(
+    lines.map((row) => [Number(row.doc?.split(":")[1]), { quantity: row.kg ?? row.quantity ?? "", price: row.price ?? "" }]),
+  );
+}
+
 /** What the page put in the books, and is not cancelled. Older books have openings of their own, from before the first day. */
 export async function openingItems(q: Q): Promise<OpeningItem[]> {
   return q<OpeningItem>(
@@ -472,19 +485,81 @@ export async function openingItems(q: Q): Promise<OpeningItem[]> {
   );
 }
 
-/** Money or a debt of the first day with another amount, also in the page that is kept as it was typed. */
-export async function correctFirstBalance(q: Q, args: { id: number; amount: string; createdBy: string }) {
+/** The page is kept as it was typed, so a corrected line gets its new figures and the number of its new document. */
+async function keepCorrected(q: Q, was: string, now: { doc: string } & Record<string, string>) {
+  const { draft, posted } = await readOpeningPage(q);
+  const row = (r: DayRow) => (r.doc === was ? { ...r, ...now } : r);
+  await saveOpeningPage(q, {
+    draft,
+    posted: Object.fromEntries(Object.entries(posted).map(([s, page]) => [s, { ...page, rows: page.rows.map(row) }])),
+  });
+}
+
+async function assertFirstMonthOpen(q: Q) {
   if (!(await openingState(q)).open) {
     throw new PlantError("PERIOD_HARD_CLOSED", "The first month is closed. Nothing can be added to the first day.");
   }
+}
+
+/** Money or a debt of the first day with another amount. */
+export async function correctFirstBalance(q: Q, args: { id: number; amount: string; createdBy: string }) {
+  await assertFirstMonthOpen(q);
   const { id } = await correctOpening(q, args);
-  const { draft, posted } = await readOpeningPage(q);
-  const now = (row: DayRow) => (row.doc === `Opening:${args.id}` ? { ...row, doc: `Opening:${id}`, amount: args.amount } : row);
-  await saveOpeningPage(q, {
-    draft,
-    posted: Object.fromEntries(Object.entries(posted).map(([s, page]) => [s, { ...page, rows: page.rows.map(now) }])),
-  });
+  await keepCorrected(q, `Opening:${args.id}`, { doc: `Opening:${id}`, amount: args.amount });
   return { id };
+}
+
+/**
+ * Wood or charcoal of the first day with its right weight or number, and its right price. Kilns,
+ * sales and counts that used some of it since get their part of the difference.
+ */
+export async function correctFirstStock(q: Q, args: { id: number; quantity: string; price: string; createdBy: string }) {
+  await assertFirstMonthOpen(q);
+  const item = await one<{ kind: ItemKind; ref: number; value: string; quantity: string; type: number; grade: number; kg: string }>(
+    q,
+    `select i.kind, i.ref_id as ref, i.value::text as value, i.quantity::text as quantity, w.wood_type_id as type,
+            c.grade_id as grade, c.bag_weight_kg::text as kg
+       from opening_items i
+       left join wood_lots w on i.kind = 'Wood' and w.id = i.ref_id
+       left join charcoal_lots c on i.kind = 'Charcoal' and c.id = i.ref_id
+      where i.id = $1`,
+    [args.id],
+  );
+  if (item.kind !== "Wood" && item.kind !== "Charcoal") throw new PlantError("VALIDATION", "Cancel this line, and type it again.");
+  const { id } = await correctOpeningItem(q, args, async (t, entry) => {
+    await reverseEntries(t, { ...entry, sourceType: "OpeningStock", sourceId: args.id });
+    const by = { docDate: entry.docDate, createdBy: args.createdBy };
+    const write = async (quantity: string, value: Cents, account: string) => {
+      const id = await postItem(t, by, { kind: item.kind, refId: item.ref, quantity, value, account });
+      return { id, source: { ...by, sourceType: "OpeningCorrection", sourceId: id }, reason: entry.reason };
+    };
+    if (item.kind === "Wood") {
+      const [weight, price] = [parseTons(kgInputToTons(args.quantity)), parseCents(kgPriceToPerTon(args.price))];
+      if (weight <= 0n) throw new PlantError("INVALID_QTY", "Weight must be greater than zero.");
+      const value = tonsTimesPrice(weight, price);
+      const made = await write(formatTons(weight), value, ACCOUNTS.WoodInventory);
+      await recostFirstWood(t, item.ref, { tons: weight, price, value }, made);
+      return { id: made.id };
+    }
+    const bags = parseBags3(args.quantity);
+    if (bags <= 0n) throw new PlantError("INVALID_QTY", "Bags must be greater than zero.");
+    const quantity = formatScaled(bags, 3);
+    const value = timesPrice(Number(quantity), parsePrice(args.price));
+    const made = await write(quantity, value, ACCOUNTS.CharcoalInventory);
+    await recostFirstCharcoal(t, item.ref, { bags, value }, { ...made, was: parseCents(item.value) });
+    return { id: made.id };
+  });
+  const field = item.kind === "Wood" ? "kg" : "quantity";
+  await keepCorrected(q, `OpeningStock:${args.id}`, { doc: `OpeningStock:${id}`, [field]: args.quantity, price: args.price });
+  const [now] = await q<{ day: string; other: boolean }>(
+    `select doc_date::text as day, quantity <> $2::numeric as other from opening_items where id = $1`,
+    [id, item.quantity],
+  );
+  const day = now!.day.slice(0, 10);
+  const counted = item.kind === "Wood"
+    ? ((await lastWoodCount(q, item.type))?.docDate ?? "") >= day
+    : await storeWasCounted(q, day, { gradeId: item.grade, bagWeightKg: item.kg });
+  return { id, said: now!.other && counted ? (item.kind === "Wood" ? ("countAgain" as const) : ("countStoreAgain" as const)) : null };
 }
 
 type Side = { code: string; ar: string; amount: string };

@@ -7,7 +7,19 @@ import { backupSoon, emptyAfterBackup } from "./backup-run";
 import { dayLists } from "./daily";
 import { type DayBody, OPENING_SECTIONS } from "./day-rows";
 import { localTodayISO } from "./dates";
-import { assertNotPosted, correctFirstBalance, type OpeningPage, openingItems, openingState, openingWorth, postOpeningPage, readOpeningPage, saveOpeningPage } from "./opening-stock";
+import {
+  assertNotPosted,
+  correctFirstBalance,
+  correctFirstStock,
+  type OpeningPage,
+  openingItems,
+  openingState,
+  openingWorth,
+  postOpeningPage,
+  readOpeningPage,
+  saveOpeningPage,
+  typedStock,
+} from "./opening-stock";
 import { getQ, withTx, withTxIf } from "./tx";
 
 const pageZ = z.object({
@@ -29,6 +41,7 @@ export const getOpening = createServerFn({ method: "GET" })
         state,
         draft: (await readOpeningPage(q)).draft,
         items: await openingItems(q),
+        typed: await typedStock(q),
         worth: state.startedOn ? await openingWorth(q, state.startedOn.slice(0, 10)) : null,
         lists: await dayLists(q, localTodayISO()),
       };
@@ -98,6 +111,20 @@ export const saveFirstBalance = createServerFn({ method: "POST" })
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "openings");
         return correctFirstBalance(q, { ...data, createdBy: s.userId });
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const saveFirstStock = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ id: z.number(), quantity: z.string(), price: z.string() }))
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actor(q, context.userId, "openings");
+        return correctFirstStock(q, { ...data, createdBy: s.userId });
       });
     } catch (e) {
       fail(e);

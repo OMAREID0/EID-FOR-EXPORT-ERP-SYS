@@ -25,7 +25,7 @@ import {
   requireNonce,
   tons,
 } from "./posting-core.ts";
-import { lastDelivery } from "./posting-buy.ts";
+import { lastDelivery, woodOfFirstDay } from "./posting-buy.ts";
 import { loadWoodLots } from "./posting-prod.ts";
 
 /** Above this part of the tons used since the last count, the screen warns. */
@@ -168,15 +168,7 @@ export async function settleWoodPile(
   }
   if (rest > 0n) {
     const last = await lastDelivery(q, args.woodTypeId, args.docDate);
-    // Before the first truck, found wood costs like the piles he had on the first day. The wood of a
-    // kiln that was full counts only when there was no pile.
-    const [had] = await q<{ price: string }>(
-      `select round(sum(l.unit_cost * l.tons_original) / sum(l.tons_original), 2)::text as price
-         from wood_lots l left join opening_items i on i.kind = 'Wood' and i.ref_id = l.id
-        where l.wood_type_id = $1 and l.origin = 'Opening' and l.cancelled_on is null
-        group by i.id is null order by i.id is null limit 1`,
-      [args.woodTypeId],
-    );
+    const had = last ? undefined : await woodOfFirstDay(q, args.woodTypeId);
     const typed = last?.price ?? (args.pricePerTon?.trim() || had?.price);
     if (!typed) throw new PlantError("PRICE_NEEDED", "This wood never had a delivery. Type its price per ton.");
     const price = parseCents(typed);
@@ -194,7 +186,7 @@ export async function settleWoodPile(
         formatCents(price),
         formatTons(rest),
         args.docDate,
-        last?.cut_date?.slice(0, 10) ?? args.docDate,
+        (last?.cut_date ?? had?.cut)?.slice(0, 10) ?? args.docDate,
         value.toString(),
         last?.id ?? null,
       ],

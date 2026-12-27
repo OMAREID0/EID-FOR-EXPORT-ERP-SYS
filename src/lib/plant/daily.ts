@@ -544,20 +544,25 @@ export async function dayLists(q: Q, docDate: string) {
 
 export type DayStatus = "Posted" | "Draft" | "NoWork" | "Empty";
 
+/** Entries the program makes by itself: at the end of a month, and to carry a cost that was put right to where it went. */
+const NO_WORK_OF_THAT_DAY = [
+  "Depreciation", "IncomeTax", "LateCost", "FoundWoodPrice", "WoodCountValue", "PackingPrice", "DeliveryCorrection", "PurchaseCorrection", "OpeningCorrection",
+];
+
 /** How far each day is typed. Documents of any screen count, not only the ones of the day page. */
 export async function dayStatuses(q: Q, from: string, to: string): Promise<{ day: string; status: DayStatus }[]> {
   return q(
     `select d::date::text as day,
             case when exists (select 1 from day_drafts x where x.doc_date = d::date and x.status = 'Draft') then 'Draft'
                  when exists (select 1 from journal_entries e where e.doc_date = d::date and e.reversal_of_id is null
-                                 and e.corrects_on is null and e.source_type not in ('Depreciation', 'IncomeTax')
+                                 and e.corrects_on is null and not e.source_type = any($3::text[])
                                  and not ${OF_THE_FIRST_DAY})
                    or exists (select 1 from daily_labor_logs l where l.doc_date = d::date)
                    or exists (select 1 from day_drafts x where x.doc_date = d::date and x.status = 'Posted') then 'Posted'
                  when exists (select 1 from day_drafts x where x.doc_date = d::date and x.status = 'NoWork') then 'NoWork'
                  else 'Empty' end as status
        from generate_series($1::date, $2::date, interval '1 day') d order by d`,
-    [from, to],
+    [from, to, NO_WORK_OF_THAT_DAY],
   );
 }
 

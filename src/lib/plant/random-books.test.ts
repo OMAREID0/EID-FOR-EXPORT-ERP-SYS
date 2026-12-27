@@ -12,6 +12,7 @@ import { containerFigures } from "./container-books.ts";
 import { PlantError } from "./errors.ts";
 import { runStructuralChecks } from "./invariants.ts";
 import type { LaborTarget } from "./labor-targets.ts";
+import { correctFirstStock, postOpeningPage } from "./opening-stock.ts";
 import { closePeriod } from "./periods.ts";
 import {
   type AssetArgs,
@@ -96,10 +97,35 @@ type Random = ReturnType<typeof random>;
 const by = { createdBy: "test", notes: "" };
 const dayOf = (n: number) => new Date(Date.UTC(2026, 2, 2 + n)).toISOString().slice(0, 10);
 
+/** What he had: two piles, a kiln that is full, raw bags, and lump by the kilo. */
+async function firstDay(q: Q, r: Random) {
+  const [k] = await q<Record<"wood" | "raw" | "lump" | "bag", string>>(
+    `select (select min(id) from wood_types)::text as wood, (select id from charcoal_grades where code = 'natural')::text as lump,
+            (select g.id from charcoal_grades g join wood_types w on w.code = g.code order by w.id limit 1)::text as raw,
+            (select min(id) from bag_types where weight_kg = 20)::text as bag`,
+  );
+  const { wood, raw, lump, bag } = k!;
+  const page = (...rows: Record<string, string>[]) => ({ book: "", page: "", rows: rows.map((row, i) => ({ key: String(i), ...row })) });
+  const pile = () => ({ wood, kg: String(1000 + r.below(20_000)), price: amount(r, 4), ageUnit: "DAYS", age: String(1 + r.below(90)) });
+  await q("begin");
+  const done = await postOpeningPage(q, {
+    docDate: "2026-03-01", createdBy: "test",
+    body: {
+      hadWood: page(pile(), pile()),
+      hadKilns: page({ kiln: "8", wood, kg: String(1000 + r.below(5000)), price: amount(r, 4), days: "3", step: "Cooling", spent: r.money(500) }),
+      hadCharcoal: page(
+        { grade: raw, bag, quantity: String(1 + r.below(80)), price: amount(r, 200) },
+        { grade: lump, bag: "", quantity: String(1 + r.below(900)), price: amount(r, 9) },
+      ),
+    },
+  });
+  await q("commit");
+  assert.deepEqual(done.problems, []);
+}
+
 async function world(r: Random) {
   const { q } = await makeTestDb();
   await giveRates(q, "137.77");
-  await q(`update company_settings set sift_percent = $1 where id = 1`, [r.pick(["0", "15"])]);
   await saveRate(q, { kind: "Overhead", key: "", fromDate: "2026-03-01", value: "33.333333", createdBy: "test" });
   await saveRate(q, { kind: "Overhead", key: "", fromDate: "2026-04-05", value: "71.07", createdBy: "test" });
   await saveRate(q, { kind: "MarketPrice", key: "lemon:20.000", fromDate: "2026-03-20", value: "3.33", createdBy: "test" });
@@ -119,6 +145,8 @@ async function world(r: Random) {
   }
   const bags = [];
   for (const name of ["small", "big"]) bags.push((await savePackingItem(q, { name, bagTypeId: null })).id);
+  await firstDay(q, r);
+  await q(`update company_settings set sift_percent = $1 where id = 1`, [r.pick(["0", "15"])]);
   return {
     q,
     workers,
@@ -454,6 +482,14 @@ const ACTIONS: Record<string, Action> = {
   correct: async (w, r, docDate) => {
     const doc = await anyDocument(w, r);
     return doc && correct(w, r, doc, docDate);
+  },
+  correctFirstDay: async (w, r) => {
+    const had = r.pick(await rows<{ id: number; wood: boolean }>(
+      w.q, `select id, kind = 'Wood' as wood from opening_items where kind in ('Wood', 'Charcoal') and reversed_on is null`,
+    ));
+    return had && correctFirstStock(w.q, {
+      id: had.id, quantity: String(1 + r.below(had.wood ? 30_000 : 900)), price: amount(r, had.wood ? 4 : 100), createdBy: "test",
+    });
   },
   cancel: async (w, r) => {
     const doc = await anyDocument(w, r);
