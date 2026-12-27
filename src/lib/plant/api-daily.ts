@@ -6,6 +6,7 @@ import { actor, fail } from "./api-shared";
 import { backupSoon } from "./backup-run";
 import { closeDraft, dayFigures, dayLists, dayStatuses, markNoWork, postDay, saveDraft } from "./daily";
 import { DAY_SECTIONS, type DayBody } from "./day-rows";
+import { openingState } from "./opening-stock";
 import { getQ, withTx, withTxIf } from "./tx";
 
 const pageZ = z.object({
@@ -38,6 +39,8 @@ export const getDay = createServerFn({ method: "GET" })
         lists: await dayLists(q, data.docDate),
         figures: await dayFigures(q, data.docDate),
         month: await dayStatuses(q, from, to),
+        /** The first day of the books, once they were started. */
+        first: (await openingState(q)).startedOn?.slice(0, 10) ?? "",
       };
     } catch (e) {
       fail(e);

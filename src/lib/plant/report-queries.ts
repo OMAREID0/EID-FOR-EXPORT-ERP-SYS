@@ -3,12 +3,12 @@ import { centerPnl } from "./center-pnl.ts";
 import { companyPnl, monthlyMarkup } from "./company-pnl.ts";
 import { containerFigures } from "./container-books.ts";
 import { type Cents, divAway, formatCents, formatScaled, parseCents, parseScaled } from "./decimal.ts";
-import { localTodayISO } from "./dates.ts";
+import { daysBefore, localTodayISO } from "./dates.ts";
 import { CASH_ABOUT } from "./cash-about.ts";
 import { type Name, accountName, docName } from "./doc-names.ts";
 import type { DictKey } from "./i18n.ts";
 import { type PartyMove, customerMoves, supplierMoves } from "./party-balance.ts";
-import { type Q, money } from "./posting-core.ts";
+import { OF_THE_FIRST_DAY, type Q, money } from "./posting-core.ts";
 import type { ReportId } from "./report-list.ts";
 import { SALE_FIGURES } from "./sale-figures.ts";
 import { SORTED_GRADES, type SaleChannel, type Wallet, WALLETS } from "./types.ts";
@@ -146,16 +146,19 @@ const spending: Run = async (q, { from, to }) => {
   );
 };
 
-/** What he has, what he owes, and what is his own. The two sides are always equal. */
-export async function balanceSides(q: Q, to: string) {
+/**
+ * What he has, what he owes, and what is his own. The two sides are always equal. In the morning of
+ * a day nothing of its work is there yet, only what the first day of the books brought in.
+ */
+export async function balanceSides(q: Q, day: string, time: "morning" | "evening" = "evening") {
   const rows = await q<{ code: string; kind: string; ar: string; v: string }>(
     `select a.code, a.kind, a.name_ar as ar, sum(l.debit - l.credit)::text as v
        from journal_lines l join journal_entries e on e.id = l.entry_id join accounts a on a.code = l.account_code
-      where a.report_class = 'balance' and e.doc_date <= $1
+      where a.report_class = 'balance' and ${time === "evening" ? "e.doc_date <= $1" : `(e.doc_date < $1 or ${OF_THE_FIRST_DAY})`}
       group by a.code, a.kind, a.name_ar having sum(l.debit - l.credit) <> 0 order by a.code`,
-    [to],
+    [day],
   );
-  const { netProfit } = await companyPnl(q, { from: null, to });
+  const { netProfit } = await companyPnl(q, { from: null, to: time === "evening" ? day : daysBefore(day, 1) });
   const has = rows.filter((r) => r.kind === "asset").map((r) => ({ ...r, amount: money(r.v) }));
   const owes = rows.filter((r) => r.kind !== "asset").map((r) => ({ ...r, amount: -money(r.v) }));
   const sum = (list: { amount: Cents }[]) => list.reduce((total, r) => total + r.amount, 0n);
@@ -417,7 +420,7 @@ const yields: Run = async (q, { from, to }) => {
                (select case when a.age <= 30 then 1 when a.age <= 60 then 2 when a.age <= 90 then 3 when a.age is not null then 4 end
                   from (select sum(w.take_tons * (b.start_doc_date - l.cut_date)) / nullif(sum(w.take_tons), 0) as age
                           from batch_wood_layers w join wood_lots l on l.id = w.wood_lot_id
-                         where w.batch_id = b.id and l.wood_type_id = t.id and l.cut_date is not null) a) as band
+                         where w.batch_id = b.id and l.wood_type_id = t.id and l.cut_date is not null and not l.age_assumed) a) as band
           from production_batches b
           join batch_species s on s.batch_id = b.id
           join wood_types t on t.id = s.wood_type_id

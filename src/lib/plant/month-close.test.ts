@@ -117,8 +117,8 @@ describe("closing a month", () => {
     const look = async () => Object.fromEntries((await closeChecks(b.q, month)).map((c) => [c.item, c.missing]));
 
     const first = await look();
-    // The 1st holds only opening balances and the machine.
-    assert.equal(first.days!.length, 31 - 6);
+    // The 1st holds only opening balances and his own machine, so nobody typed it.
+    assert.equal(first.days!.length, 31 - 5);
     assert.deepEqual(first.wood, [{ name: { en: "Lemon", ar: "ليمون" }, day: "2026-03-12" }]);
     assert.deepEqual(first.rates, [{ word: "overheadRate" }]);
     assert.deepEqual([first.assets!.length, first.runs!.length, first.drafts!.length, first.checks!.length], [0, 1, 0, 0]);
@@ -160,8 +160,7 @@ describe("closing a month", () => {
     const [kept] = await closedMonths(b.q);
     assert.deepEqual([kept!.code, kept!.appVersion, kept!.figures], ["2026-03", "11.0.0", f]);
     await assertRefused(b.q, () => b.spend("2026-03-20", "10"), "PERIOD_HARD_CLOSED");
-    // The empty months before the first one are locked with it.
-    await assertRefused(b.q, () => b.spend("2026-02-20", "10"), "PERIOD_HARD_CLOSED");
+    await assertRefused(b.q, () => b.spend("2026-02-20", "10"), "BEFORE_FIRST_DAY");
     await assertReportsAgree(b.q);
     await assertBooksSurviveBackup(b.q);
   });

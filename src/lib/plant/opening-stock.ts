@@ -32,6 +32,7 @@ import {
   timesPrice,
   tonsTimesPrice,
 } from "./decimal.ts";
+import { daysBefore } from "./dates.ts";
 import { PlantError } from "./errors.ts";
 import { restartNumbers } from "./backup-tables.ts";
 import { clearMovements } from "./seed.ts";
@@ -41,6 +42,8 @@ import { addOpeningBags } from "./posting-packing.ts";
 import {
   type Q,
   audit,
+  correctOpening,
+  OF_THE_FIRST_DAY,
   one,
   openingControlAccount,
   postJournal,
@@ -111,12 +114,6 @@ export async function hadWood(q: Q, args: By & WoodArgs) {
   const quantity = formatTons(lot.weight);
   return { id: await postItem(q, args, { kind: "Wood", refId: lot.id, quantity, value: lot.value, account: ACCOUNTS.WoodInventory }) };
 }
-
-const daysBefore = (day: string, days: number) => {
-  const d = new Date(`${day}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() - days);
-  return d.toISOString().slice(0, 10);
-};
 
 export type KilnArgs = By & {
   chamberId: number;
@@ -261,8 +258,7 @@ export async function openingState(q: Q): Promise<Opening> {
     `select c.go_live_date::text as "startedOn",
             c.go_live_date is null or not exists
               (select 1 from fiscal_periods p where c.go_live_date between p.start_date and p.end_date and p.status <> 'Open') as open,
-            exists (select 1 from journal_entries where source_type not in ('Opening', 'OpeningStock', 'Asset')
-                       and source_type not like '%Reversal' and source_type not like '%Reverse') as "oldBooks",
+            exists (select 1 from journal_entries e where not ${OF_THE_FIRST_DAY}) as "oldBooks",
             not exists (select 1 from month_snapshots) as "canEmpty"
        from company_settings c where c.id = 1`,
   );
@@ -459,14 +455,33 @@ export async function openingItems(q: Q): Promise<OpeningItem[]> {
   );
 }
 
-type Side = { code: string; ar: string; amount: string };
-export type OpeningWorth = { has: Side[]; owes: Side[]; hasTotal: string; owesTotal: string };
+/** Money or a debt of the first day with another amount, also in the page that is kept as it was typed. */
+export async function correctFirstBalance(q: Q, args: { id: number; amount: string; createdBy: string }) {
+  if (!(await openingState(q)).open) {
+    throw new PlantError("PERIOD_HARD_CLOSED", "The first month is closed. Nothing can be added to the first day.");
+  }
+  const { id } = await correctOpening(q, args);
+  const { draft, posted } = await readOpeningPage(q);
+  const now = (row: DayRow) => (row.doc === `Opening:${args.id}` ? { ...row, doc: `Opening:${id}`, amount: args.amount } : row);
+  await saveOpeningPage(q, {
+    draft,
+    posted: Object.fromEntries(Object.entries(posted).map(([s, page]) => [s, { ...page, rows: page.rows.map(now) }])),
+  });
+  return { id };
+}
 
-/** What he has and what he owes on a day. */
+type Side = { code: string; ar: string; amount: string };
+/** `profit` is what older books had earned before that day. */
+export type OpeningWorth = { has: Side[]; owes: Side[]; profit: string; hasTotal: string; owesTotal: string };
+
+/** What he has and what he owes in the morning of the first day. */
 export async function openingWorth(q: Q, day: string): Promise<OpeningWorth> {
-  const sides = await balanceSides(q, day);
+  const sides = await balanceSides(q, day, "morning");
   const plain = (rows: { code: string; ar: string; amount: Cents }[]) => rows.map((r) => ({ code: r.code, ar: r.ar, amount: formatCents(r.amount) }));
-  return { has: plain(sides.has), owes: plain(sides.owes), hasTotal: formatCents(sides.hasTotal), owesTotal: formatCents(sides.owesTotal) };
+  return {
+    has: plain(sides.has), owes: plain(sides.owes), profit: formatCents(sides.netProfit),
+    hasTotal: formatCents(sides.hasTotal), owesTotal: formatCents(sides.owesTotal),
+  };
 }
 
 export type OpeningResult = {

@@ -181,6 +181,7 @@ export const MESSAGES: readonly (readonly [en: string, ar: string])[] = [
   ["The same lot is chosen twice.", "نفس الدفعة مختارة مرتين."],
   ["The same wood is typed twice for this kiln.", "نفس نوع الخشب مكتوب مرتين لهذه الغرفة."],
   ["The same work is chosen twice.", "نفس العمل مختار مرتين."],
+  ["The books start on {}. An earlier day cannot be typed.", "الدفاتر تبدأ يوم {1}. لا يمكن كتابة يوم قبله."],
   ["The books here are still empty, so the files in {} were left as they are. To go on with them, restore one from the list.", "الدفاتر هنا ما زالت فارغة، لذلك لم نغيّر الملفات في {1}. لتكمل بها استرجع واحدًا من القائمة."],
   ["The program may not write in {}. Choose another folder, or let it write there.", "لا يُسمح للبرنامج بالكتابة في {1}. اختر مجلدًا آخر أو اسمح له بالكتابة فيه."],
   ["The second backup folder is not there: {}", "مجلد النسخ الثاني غير موجود: {1}"],

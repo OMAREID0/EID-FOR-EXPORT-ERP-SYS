@@ -37,6 +37,7 @@ import {
   finishBatch,
   loadSiftPercent,
   money,
+  OF_THE_FIRST_DAY,
   one,
   postCharcoalPurchase,
   postContainerCost,
@@ -542,7 +543,8 @@ export async function dayStatuses(q: Q, from: string, to: string): Promise<{ day
     `select d::date::text as day,
             case when exists (select 1 from day_drafts x where x.doc_date = d::date and x.status = 'Draft') then 'Draft'
                  when exists (select 1 from journal_entries e where e.doc_date = d::date and e.reversal_of_id is null
-                                 and e.corrects_on is null and e.source_type not in ('Opening', 'Depreciation', 'IncomeTax'))
+                                 and e.corrects_on is null and e.source_type not in ('Depreciation', 'IncomeTax')
+                                 and not ${OF_THE_FIRST_DAY})
                    or exists (select 1 from daily_labor_logs l where l.doc_date = d::date)
                    or exists (select 1 from day_drafts x where x.doc_date = d::date and x.status = 'Posted') then 'Posted'
                  when exists (select 1 from day_drafts x where x.doc_date = d::date and x.status = 'NoWork') then 'NoWork'

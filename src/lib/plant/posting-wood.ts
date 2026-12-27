@@ -168,10 +168,13 @@ export async function settleWoodPile(
   }
   if (rest > 0n) {
     const last = await lastDelivery(q, args.woodTypeId, args.docDate);
-    // Before the first truck, found wood costs like the wood he had on the first day.
+    // Before the first truck, found wood costs like the piles he had on the first day. The wood of a
+    // kiln that was full counts only when there was no pile.
     const [had] = await q<{ price: string }>(
-      `select unit_cost::text as price from wood_lots
-        where wood_type_id = $1 and origin = 'Opening' and cancelled_on is null order by id desc limit 1`,
+      `select round(sum(l.unit_cost * l.tons_original) / sum(l.tons_original), 2)::text as price
+         from wood_lots l left join opening_items i on i.kind = 'Wood' and i.ref_id = l.id
+        where l.wood_type_id = $1 and l.origin = 'Opening' and l.cancelled_on is null
+        group by i.id is null order by i.id is null limit 1`,
       [args.woodTypeId],
     );
     const typed = last?.price ?? (args.pricePerTon?.trim() || had?.price);
@@ -253,13 +256,16 @@ function isBigDifference(difference: bigint, used: bigint): boolean {
   return size * 100n > used * WOOD_WARN_PERCENT;
 }
 
+/** A kiln that was full on the first day never took its wood from the piles that are counted here. */
+const FROM_THE_PILE = `not exists (select 1 from opening_items i where i.kind = 'Kiln' and i.ref_id = b.id)`;
+
 /** Tons loaded into kilns after the last count of this species. */
 export async function tonsSinceSettled(q: Q, woodTypeId: number): Promise<bigint> {
   const last = await lastWoodCount(q, woodTypeId);
   const rows = await q<{ t: string }>(
     `select coalesce(sum(s.tons), 0)::text as t
        from batch_species s join production_batches b on b.id = s.batch_id
-      where s.wood_type_id = $1 and ($2::date is null or b.start_doc_date > $2::date)`,
+      where s.wood_type_id = $1 and ($2::date is null or b.start_doc_date > $2::date) and ${FROM_THE_PILE}`,
     [woodTypeId, last?.docDate ?? null],
   );
   return tons(rows[0]?.t);
@@ -321,7 +327,7 @@ export async function settledCostPerBag(q: Q, woodTypeId?: number): Promise<Wood
     `select b.id, b.chamber_id, s.id as row_id, s.wood_type_id, b.start_doc_date::text as start_doc_date,
             s.tons::text as tons, b.status, (s.wood_cost + s.shared_cost)::text as total, s.bags
        from batch_species s join production_batches b on b.id = s.batch_id
-      where $1::int is null or s.wood_type_id = $1
+      where ($1::int is null or s.wood_type_id = $1) and ${FROM_THE_PILE}
       order by b.start_doc_date, b.id, s.id`,
     [woodTypeId ?? null],
   );

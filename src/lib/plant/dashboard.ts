@@ -42,7 +42,7 @@ export async function dashboardViews(q: Q, filter: MonthFilter, seriesYear?: num
                           when direction = 'Inflow' and undone then -amount else 0 end), 0) as outflow
      from (select *, source_type ~ 'Revers(al|e)$' as undone from treasury_ledger) t
      where ($1::date is null or doc_date between $1 and $2)
-       and source_type not in ('Opening', 'Transfer', 'TransferReversal')`,
+       and source_type !~ '^(Opening|Transfer)(Revers(al|e))?$'`,
     [from, to],
   );
   const cashIn = parseCents(cash[0]?.inflow ?? "0");

@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { companyPnl } from "./company-pnl.ts";
 import { costTrace } from "./cost-trace.ts";
+import { dayStatuses } from "./daily.ts";
+import { dashboardViews } from "./dashboard.ts";
 import type { DayBody } from "./day-rows.ts";
 import { closeMonth, openMonths } from "./month-close.ts";
-import { emptyBooks, openingItems, openingState, postOpeningPage, readOpeningPage } from "./opening-stock.ts";
+import { correctFirstBalance, emptyBooks, openingItems, openingState, openingWorth, postOpeningPage, readOpeningPage } from "./opening-stock.ts";
 import { customerMoves, supplierBalanceCents } from "./party-balance.ts";
 import {
   accountBalance,
@@ -17,11 +19,14 @@ import {
   postLaborLog,
   postSale,
   postWoodDelivery,
+  settledCostPerBag,
   settleWoodPile,
   startLine,
+  tonsSinceSettled,
   walletBalance,
   workerWagesAccrued,
 } from "./posting.ts";
+import { REPORT_RUN, wholeRange } from "./report-queries.ts";
 import { assertBooksSurviveBackup, assertRefused, giveRates, makeTestDb } from "./test-db.ts";
 import { ACCOUNTS as A } from "./types.ts";
 
@@ -102,7 +107,7 @@ describe("the first day of the books", () => {
     assert.deepEqual(settings, { dust: "0.00" });
     await assertRefused(b.q, () => postExpense(b.q, {
       docDate: "2026-02-20", categoryId: 1, amount: "5", paymentMethod: "CashVault", description: "", chamberId: null, batchId: null, createdBy: "test",
-    }), "PERIOD_HARD_CLOSED", "2026-02 is closed");
+    }), "BEFORE_FIRST_DAY", "start on 2026-03-01");
     assert.equal((await openingItems(b.q)).length, 11);
     assert.equal((await openingItems(b.q))[0]!.notebook, "Stock book · 1");
     await assertBooksSurviveBackup(b.q);
@@ -137,12 +142,47 @@ describe("the first day of the books", () => {
     await assertBooksSurviveBackup(b.q);
   });
 
-  it("prices wood that a count finds before the first truck", async () => {
+  it("keeps the pile apart from the wood that was in a full kiln", async () => {
     const b = await books();
-    await b.post({ hadWood: page({ wood: b.lemon, kg: "12000", price: "1.5", ageUnit: "NOW", age: "" }) });
-    await settleWoodPile(b.q, { ...by, docDate: "2026-03-02", woodTypeId: Number(b.lemon), tonsCounted: "13" });
-    assert.equal(await accountBalance(b.q, A.WoodInventory), 19_500_00n);
+    await b.post({
+      hadWood: page(
+        { wood: b.lemon, kg: "9000", price: "1.4", ageUnit: "NOW", age: "" }, { wood: b.lemon, kg: "3000", price: "1.8", ageUnit: "NOW", age: "" },
+      ),
+      hadKilns: page({ kiln: "2", wood: b.lemon, kg: "8000", price: "3", days: "4", step: "Cooling", spent: "" }),
+    });
+    const lemon = Number(b.lemon);
+    const count = (docDate: string, tonsCounted: string) => settleWoodPile(b.q, { ...by, docDate, woodTypeId: lemon, tonsCounted });
+    // A ton more than he thought. It costs like the piles, 1.50 a kilo.
+    assert.equal((await count("2026-03-02", "13")).valueDifference, "1500.00");
+    const { ids: [run] } = await startLine(b.q, {
+      chamberIds: [1], species: [{ woodTypeId: lemon, tons: "8" }], startDocDate: "2026-03-03", createdBy: "test",
+    });
+    // Only kiln 1 used this pile, so the ton that is missing is its own.
+    assert.equal((await count("2026-03-04", "4")).tonsDifference, "-1.0000");
+    const [last] = await settledCostPerBag(b.q, lemon);
+    assert.deepEqual([last!.tonsUsed, last!.runs.map((r) => r.batchId)], ["8.0000", [run]]);
+    assert.equal(await tonsSinceSettled(b.q, lemon), 0n);
+    // Nobody typed how old the wood in the full kiln was.
+    const [full] = await b.q<{ id: number }>(`select id from production_batches where chamber_id = 2`);
+    await finishBatch(b.q, { batchId: full!.id, totalBags: 100, bagTypeId: Number(b.bag), endDocDate: "2026-03-05", closedBy: "test" });
+    const yields = await REPORT_RUN.yields(b.q, { ...(await wholeRange(b.q)), partyId: 1, wallet: null });
+    assert.deepEqual(yields.rows.map((r) => r[1]), [{ word: "ageNotKnown" }]);
     await assertBooksSurviveBackup(b.q);
+  });
+
+  it("is not a day that was worked, and its list shows the morning", async () => {
+    const b = await books();
+    const typed: DayBody = { ...whole(b) };
+    delete typed.hadDebts;
+    const { worth } = await b.post(typed);
+    const status = async () => (await dayStatuses(b.q, "2026-03-01", "2026-03-01"))[0]!.status;
+    assert.equal(await status(), "Empty");
+    await postExpense(b.q, {
+      docDate: "2026-03-01", categoryId: await b.id(`select id from expense_categories where code = 'Fuel'`), amount: "4000",
+      paymentMethod: "CashVault", description: "", chamberId: null, batchId: null, createdBy: "test",
+    });
+    assert.equal(await status(), "Posted");
+    assert.deepEqual(await openingWorth(b.q, "2026-03-01"), worth);
   });
 
   it("is not stopped by a book check that failed before it", async () => {
@@ -214,6 +254,40 @@ describe("the first day of the books", () => {
 });
 
 describe("starting the books", () => {
+  it("locks the days before the first day, also in its own month", async () => {
+    const b = await books();
+    await b.post({ hadCash: page({ box: "Vault", amount: "50000" }) }, "2026-03-15");
+    const diesel = async (docDate: string) => postExpense(b.q, {
+      docDate, categoryId: await b.id(`select id from expense_categories where code = 'Fuel'`), amount: "500", paymentMethod: "CashVault",
+      description: "", chamberId: null, batchId: null, createdBy: "test",
+    });
+    await assertRefused(b.q, () => diesel("2026-03-14"), "BEFORE_FIRST_DAY");
+    await diesel("2026-03-15");
+  });
+
+  it("takes another amount for cash that was spent since, and Home does not call it money that moved", async () => {
+    const b = await books();
+    await b.post({ hadCash: page({ box: "Vault", amount: "50000" }), hadDebts: page({ what: "supplier", name: "Hassan", side: "weOwe", amount: "900" }) });
+    await postExpense(b.q, {
+      docDate: "2026-03-02", categoryId: await b.id(`select id from expense_categories where code = 'Fuel'`), amount: "500",
+      paymentMethod: "CashVault", description: "", chamberId: null, batchId: null, createdBy: "test",
+    });
+    const [cash, debt] = await openingItems(b.q);
+    // Taking the line away would leave the vault 500 short.
+    await assertRefused(b.q, () => cancelDocument(b.q, { kind: "Opening", id: cash!.id, createdBy: "test", reason: "" }), "INSUFFICIENT_FUNDS");
+    await assertRefused(b.q, () => correctFirstBalance(b.q, { id: cash!.id, amount: "400", createdBy: "test" }), "INSUFFICIENT_FUNDS");
+    await correctFirstBalance(b.q, { id: cash!.id, amount: "20,000", createdBy: "test" });
+    await correctFirstBalance(b.q, { id: debt!.id, amount: "1000", createdBy: "test" });
+    assert.deepEqual([await walletBalance(b.q, "Vault"), await supplierBalanceCents(b.q, 1)], [19_500_00n, 1_000_00n]);
+    const home = await dashboardViews(b.q, { year: 2026, month: 3 });
+    assert.deepEqual([home.viewA.cashIn, home.viewA.cashOut], ["0.00", "500.00"]);
+    await assertBooksSurviveBackup(b.q);
+    // The page keeps the right amounts for when the books are emptied.
+    await emptyBooks(b.q, "test");
+    const { draft } = await readOpeningPage(b.q);
+    assert.deepEqual([draft!.body.hadCash!.rows[0]!.amount, draft!.body.hadDebts!.rows[0]!.amount], ["20,000", "1000"]);
+  });
+
   it("on books that have documents needs the first day of a month", async () => {
     const b = await books();
     await postWoodDelivery(b.q, {

@@ -8,7 +8,7 @@
  */
 import { type AssetArgs, assertAssetFree, moveDepreciation, postAsset } from "./assets.ts";
 import type { Cents } from "./decimal.ts";
-import { formatCents } from "./decimal.ts";
+import { formatCents, parseCents } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
 import { correctionDay } from "./periods.ts";
 import {
@@ -34,6 +34,7 @@ import {
   findNonceId,
   money,
   one,
+  postOpening,
   reverseEntries,
   withSetting,
 } from "./posting-core.ts";
@@ -54,6 +55,7 @@ import {
 import { takeBackFullKiln } from "./posting-prod.ts";
 import { type SaleArgs, dustPercentOf, postSale, refreshSalePaid, reverseSale } from "./posting-sales.ts";
 import { reverseSortingOrder } from "./posting-sort.ts";
+import type { LedgerSide } from "./types.ts";
 
 const TABLES = {
   WoodDelivery: "wood_deliveries",
@@ -316,6 +318,22 @@ type PlainKind =
   | "ContainerCost"
   | "Rebate"
   | "Transfer";
+
+/**
+ * Money or a debt of the first day, with another amount. The cash boxes are looked at once at the
+ * end, so money that was spent since does not stand in the way.
+ */
+export async function correctOpening(q: Q, args: { id: number; amount: string; createdBy: string }): Promise<Posted> {
+  const old = await one<{ partyType: string; partyId: number | null; accountCode: string; docDate: string; direction: LedgerSide }>(
+    q,
+    `select party_type as "partyType", party_id as "partyId", account_code as "accountCode", doc_date::text as "docDate", direction
+       from opening_balances where id = $1`,
+    [args.id],
+  );
+  const next = { ...old, docDate: old.docDate.slice(0, 10), amount: parseCents(args.amount), createdBy: args.createdBy };
+  const post = async (t: Q, typed: typeof next) => ({ id: await postOpening(t, typed) });
+  return (await replace(q, { kind: "Opening", id: args.id, createdBy: args.createdBy }, { args: next, post }))!;
+}
 
 /** Documents that move no wood, charcoal or bags: payments, expenses, later costs, the owner's money. */
 export async function correctPlain<A extends NewArgs, R extends Posted>(

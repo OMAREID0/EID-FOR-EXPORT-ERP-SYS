@@ -7,7 +7,7 @@ import { backupSoon, emptyAfterBackup } from "./backup-run";
 import { dayLists } from "./daily";
 import { type DayBody, OPENING_SECTIONS } from "./day-rows";
 import { localTodayISO } from "./dates";
-import { type OpeningPage, openingItems, openingState, openingWorth, postOpeningPage, readOpeningPage, saveOpeningPage } from "./opening-stock";
+import { correctFirstBalance, type OpeningPage, openingItems, openingState, openingWorth, postOpeningPage, readOpeningPage, saveOpeningPage } from "./opening-stock";
 import { getQ, withTx, withTxIf } from "./tx";
 
 const pageZ = z.object({
@@ -83,6 +83,20 @@ export const saveOpeningPosted = createServerFn({ method: "POST" })
       }, posted);
       if (posted(done)) backupSoon();
       return done;
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const saveFirstBalance = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ id: z.number(), amount: z.string() }))
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actor(q, context.userId, "openings");
+        return correctFirstBalance(q, { ...data, createdBy: s.userId });
+      });
     } catch (e) {
       fail(e);
     }

@@ -18,6 +18,7 @@ create table if not exists opening_items (
 
 -- A balance that was typed wrong is taken back, and typed again.
 alter table opening_balances add column if not exists reversed_on date;
+alter table opening_balances add column if not exists replaces_id integer;
 alter table opening_balances drop constraint if exists opening_balances_party_type_party_id_account_code_key;
 create unique index if not exists ux_one_opening_per_party
   on opening_balances (party_type, party_id, account_code) where reversed_on is null;

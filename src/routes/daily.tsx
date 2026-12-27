@@ -129,7 +129,7 @@ function DaySheet({ date, data, boot, onDate, onReload }: {
       </PageHead>
 
       <Card>
-        <MonthStrip month={data.month} date={date} onPick={(day) => void keepNow().then(() => onDate(day))} />
+        <MonthStrip month={data.month} date={date} first={data.first} onPick={(day) => void keepNow().then(() => onDate(day))} />
         <div className="mt-4 flex flex-wrap items-center gap-4 text-sm">
           <span>{tr(status === "Posted" ? "dayAddMore" : STATUS_NAME[status])}</span>
           {(status === "Empty" && !typed) || status === "NoWork" ? (
@@ -229,7 +229,13 @@ const STATUS_NAME: Record<DayData["month"][number]["status"], DictKey> = {
   Posted: "dayIsPosted", Draft: "dayIsDraft", NoWork: "dayIsNoWork", Empty: "dayIsEmpty",
 };
 
-function MonthStrip({ month, date, onPick }: { month: DayData["month"]; date: string; onPick: (day: string) => void }) {
+function MonthStrip({ month, date, first, onPick }: {
+  month: DayData["month"];
+  date: string;
+  /** The first day of the books. Nothing is typed before it. */
+  first: string;
+  onPick: (day: string) => void;
+}) {
   const { tr } = usePlant();
   const today = todayISO();
   return (
@@ -238,7 +244,7 @@ function MonthStrip({ month, date, onPick }: { month: DayData["month"]; date: st
         <button
           key={day}
           type="button"
-          disabled={day > today}
+          disabled={day > today || day < first}
           title={`${day} · ${tr(STATUS_NAME[status])}`}
           className={cn("day-chip", `is-${status.toLowerCase()}`, day === date && "is-chosen")}
           onClick={() => onPick(day)}

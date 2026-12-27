@@ -162,6 +162,9 @@ export function assertBalanced(lines: JournalLine[]) {
   }
 }
 
+/** For a query on journal_entries e: an entry that brings in what the factory had on its first day. */
+export const OF_THE_FIRST_DAY = `exists (select 1 from journal_lines o where o.entry_id = e.id and o.account_code = '${ACCOUNTS.EquityOpen}')`;
+
 export async function postJournal(
   q: Q,
   args: {

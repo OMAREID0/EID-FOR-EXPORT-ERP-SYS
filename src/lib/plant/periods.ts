@@ -56,8 +56,14 @@ export async function ensureCurrentMonths(q: Q, today = new Date()): Promise<voi
   await openYearsThrough(q, today.getFullYear());
 }
 
-/** Reject postings into a closed month, and into a year before the books began. */
+/** Reject postings into a closed month, and before the books began. */
 export async function assertPeriodOpen(q: Q, docDate: string): Promise<void> {
+  const [books] = await q<{ first: string | null }>(`select go_live_date::text as first from company_settings where id = 1`);
+  const start = books?.first?.slice(0, 10);
+  if (start && docDate < start) {
+    // What he had on the first day was counted after everything that came before it.
+    throw new PlantError("BEFORE_FIRST_DAY", `The books start on ${start}. An earlier day cannot be typed.`);
+  }
   const period = await findPeriodForDate(q, docDate);
   if (!period) {
     const first = await q<{ d: string | null }>(

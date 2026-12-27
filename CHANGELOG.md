@@ -4,7 +4,7 @@ The program: [README.md](README.md). On the factory PC: [DESKTOP_README.md](DESK
 
 ## 11.0.0 — 2026-12-27 — the first day, and the program for the factory PC
 
-- **The first day of the books.** One page for what the factory had: money, debts, wood with its age, kilns that are full, charcoal, empty bags, machines and cars. It stands against the opening balances, so it is never profit. New names of suppliers and customers are added by themselves. A line can be added or taken back until the first month is closed.
+- **The first day of the books.** One page for what the factory had: money, debts, wood with its age, kilns that are full, charcoal, empty bags, machines and cars. It stands against the opening balances, so it is never profit. New names of suppliers and customers are added by themselves. A line can be added or taken back until the first month is closed, and an amount of money can be corrected although it was spent since. Days before the first day are locked.
 - **Empty the books after a test.** The books are saved first. Names, prices, settings and the page of the first day stay, and the numbers start at 1 again.
 - **The desktop program opens.** The build left out three files of the database and refused every sign-in. Each build is now started once on empty books before it is packed: a sign-in, a backup, and the end.
 - **He chooses his own password** the first time, and can change it in Settings.

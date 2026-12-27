@@ -4,10 +4,10 @@ import { RowActions, useSave } from "@/components/form-kit";
 import { errorText, isolate } from "@/components/language";
 import { type PlantBoot, usePlant } from "@/components/plant-state";
 import { AppShell } from "@/components/shell";
-import { Button, Card, confirmAction, DateInput, Field, Money, PageHead, PageStack, todayISO, WeightPair } from "@/components/ui";
+import { Button, Card, confirmAction, DateInput, Field, Input, Modal, Money, PageHead, PageStack, todayISO, WeightPair } from "@/components/ui";
 import { KEPT_TEXT, useDraft } from "@/components/use-draft";
 import { walletName } from "@/components/wallet-options";
-import { checkOpening, getOpening, saveEmptyBooks, saveOpeningDraft, saveOpeningPosted } from "@/lib/plant/api";
+import { checkOpening, getOpening, saveEmptyBooks, saveFirstBalance, saveOpeningDraft, saveOpeningPosted } from "@/lib/plant/api";
 import { type DayBody, type DayPage, type DaySection, OPENING_SECTIONS, SECTION_NAME, typedRows } from "@/lib/plant/day-rows";
 import { accountName } from "@/lib/plant/doc-names";
 import { cn } from "@/lib/utils";
@@ -196,6 +196,9 @@ function OpeningSheet({ data, boot, onReload }: { data: Data; boot: PlantBoot; o
 
 function InTheBooks({ items, open, onDone }: { items: Data["items"]; open: boolean; onDone: () => Promise<void> }) {
   const { tr, lang } = usePlant();
+  const { busy, save } = useSave();
+  const [wrong, setWrong] = useState<Data["items"][number] | null>(null);
+  const nameOf = (i: Data["items"][number]) => (i.wallet ? walletName(tr, i.wallet) : i[lang]);
   return (
     <Card className="overflow-x-auto">
       <h2 className="mb-3 font-medium">{tr("openingIn")}</h2>
@@ -207,7 +210,7 @@ function InTheBooks({ items, open, onDone }: { items: Data["items"]; open: boole
           {items.map((i) => (
             <tr key={`${i.kind}-${i.id}`} className="border-t border-line">
               <td>{tr(SECTION_NAME[i.section])}{i.notebook ? <p className="text-xs text-ink-faint">{i.notebook}</p> : null}</td>
-              <td>{i.wallet ? walletName(tr, i.wallet) : i[lang]}</td>
+              <td>{nameOf(i)}</td>
               <td className="tabular">
                 {i.quantity == null ? "—" : i.section === "hadSacks" ? i.quantity : <WeightPair kg={i.quantity} kgLabel={tr("kg")} tonLabel={tr("ton")} />}
               </td>
@@ -215,24 +218,48 @@ function InTheBooks({ items, open, onDone }: { items: Data["items"]; open: boole
                 <Money value={i.value.replace("-", "")} />
                 {i.section === "hadDebts" ? <p className="text-xs text-ink-faint">{tr(i.value.startsWith("-") ? "weOwe" : "owesUs")}</p> : null}
               </td>
-              <td>{open ? <RowActions kind={i.kind} id={i.id} onDone={onDone} /> : null}</td>
+              <td>{open ? <RowActions kind={i.kind} id={i.id} onCorrect={i.kind === "Opening" ? () => setWrong(i) : undefined} onDone={onDone} /> : null}</td>
             </tr>
           ))}
         </tbody>
       </table>
+      <Modal open={wrong != null} onOpenChange={(o) => !o && setWrong(null)} title={wrong ? nameOf(wrong) : ""}>
+        <form
+          className="form-grid"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const amount = String(new FormData(e.currentTarget).get("amount"));
+            void save(async () => {
+              await saveFirstBalance({ data: { id: wrong!.id, amount } });
+              toast.success(tr("success"));
+              setWrong(null);
+              await onDone();
+            });
+          }}
+        >
+          <Field label={tr("rightAmount")}>
+            <Input name="amount" defaultValue={wrong?.value.replace("-", "")} inputMode="decimal" required />
+          </Field>
+          <div className="form-actions span-all">
+            <Button type="submit" disabled={busy}>{tr("save")}</Button>
+          </div>
+        </form>
+      </Modal>
     </Card>
   );
 }
 
 function Worth({ worth }: { worth: NonNullable<Data["worth"]> }) {
   const { tr, lang } = usePlant();
-  const side = (rows: typeof worth.has, title: string, total: string) => (
+  const line = (name: string, amount: string, className = "") => (
+    <tr key={name} className={cn("border-t border-line", className)}><td>{name}</td><td className="text-end"><Money value={amount} /></td></tr>
+  );
+  const side = (rows: typeof worth.has, title: string, total: string, profit = "0") => (
     <table className="w-full text-sm">
       <tbody>
-        {rows.map((r) => (
-          <tr key={r.code} className="border-t border-line"><td>{accountName(r.code, r.ar)[lang]}</td><td className="text-end"><Money value={r.amount} /></td></tr>
-        ))}
-        <tr className="border-t border-line font-medium"><td>{title}</td><td className="text-end"><Money value={total} /></td></tr>
+        {rows.map((r) => line(accountName(r.code, r.ar)[lang], r.amount))}
+        {Number(profit) ? line(tr("profitSoFar"), profit) : null}
+        {line(title, total, "font-medium")}
       </tbody>
     </table>
   );
@@ -241,7 +268,7 @@ function Worth({ worth }: { worth: NonNullable<Data["worth"]> }) {
       <h2 className="mb-3 font-medium">{tr("openingWorth")}</h2>
       <div className="grid gap-6 md:grid-cols-2">
         {side(worth.has, tr("allHeHas"), worth.hasTotal)}
-        {side(worth.owes, tr("allHeOwes"), worth.owesTotal)}
+        {side(worth.owes, tr("allHeOwes"), worth.owesTotal, worth.profit)}
       </div>
     </>
   );
