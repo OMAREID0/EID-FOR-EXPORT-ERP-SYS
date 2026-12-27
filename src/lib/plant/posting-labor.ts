@@ -425,6 +425,7 @@ export async function postLaborLog(
   const existing = (
     await q<{
       id: number;
+      attendance: Attendance;
       night_shift: boolean;
       day_rate: string;
       night_rate: string;
@@ -432,7 +433,7 @@ export async function postLaborLog(
       deduction: string;
       targets: string;
     }>(
-      `select id, night_shift, day_rate, night_rate, bonus, deduction, targets
+      `select id, attendance, night_shift, day_rate, night_rate, bonus, deduction, targets
          from daily_labor_logs where doc_date = $1 and worker_id = $2`,
       [args.docDate, args.workerId],
     )
@@ -447,7 +448,9 @@ export async function postLaborLog(
   if (dayRate < 0n || nightRate < 0n) throw new PlantError("INVALID_AMOUNT", "Rates cannot be negative.");
   const day = args.attendance === "Full" ? dayRate : args.attendance === "Half" ? halfPay(dayRate) : 0n;
   const earned = day + (night ? nightRate : 0n);
-  const bonus = parseCents(args.bonus ?? existing?.bonus ?? worker.default_bonus ?? "0");
+  // The usual bonus is for coming to work. One that is typed always counts.
+  const usualBonus = existing && existing.attendance !== "Absent" ? existing.bonus : worker.default_bonus;
+  const bonus = parseCents(args.bonus ?? (args.attendance === "Absent" ? "0" : usualBonus));
   const deduction = parseCents(args.deduction ?? existing?.deduction ?? "0");
   const pay = earned + bonus - deduction;
   if (pay < 0n) throw new PlantError("NEGATIVE_PAY", "Computed pay cannot be negative.");

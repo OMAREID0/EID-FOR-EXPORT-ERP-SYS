@@ -11,6 +11,7 @@ import {
   parseAppEnv,
   projectRoot,
   readAppEnv,
+  startOf,
 } from "./with-app-env.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -125,4 +126,11 @@ test("the CLI still runs when invoked through a symlinked path", async () => {
     PRINT_FLAG,
   ]);
   assert.notEqual(stdout, "false");
+});
+
+test("starts a package of the project from its own file, so Windows needs no shell", () => {
+  const vite = startOf("vite");
+  assert.equal(vite.program, process.execPath);
+  assert.match(vite.before[0], /node_modules[\\/]vite[\\/].+\.js$/);
+  assert.deepEqual(startOf(process.execPath), { program: process.execPath, before: [] });
 });

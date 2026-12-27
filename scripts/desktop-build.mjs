@@ -38,11 +38,7 @@ if (!existsSync(server)) {
   process.exit(1);
 }
 
-// The database engine reads these three files from its own folder. The bundler leaves them out.
-const engine = join(root, "node_modules", "@electric-sql", "pglite", "dist");
-for (const file of ["pglite.data", "pglite.wasm", "initdb.wasm"]) {
-  cpSync(join(engine, file), join(root, ".output", "server", "_libs", file));
-}
+run("node", ["scripts/pglite-assets.mjs", ".output/server"]);
 
 // The bundle is started as the program starts it: new books, the first sign-in, a backup.
 run("node", ["scripts/desktop-check.mjs"]);

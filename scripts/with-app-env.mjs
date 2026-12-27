@@ -104,6 +104,22 @@ export function isMainModule(moduleUrl) {
   }
 }
 
+/**
+ * How to start a command. A package of this project (vite) is started from its own file: Windows
+ * cannot start what is in node_modules/.bin without a shell.
+ */
+export function startOf(command, root = projectRoot()) {
+  try {
+    const home = join(root, "node_modules", command);
+    const { bin } = JSON.parse(readFileSync(join(home, "package.json"), "utf8"));
+    const file = typeof bin === "string" ? bin : bin?.[command];
+    if (file) return { program: process.execPath, before: [join(home, file)] };
+  } catch {
+    /* not a package: a program of this computer */
+  }
+  return { program: command, before: [] };
+}
+
 function main(argv) {
   const [command, ...args] = argv;
   if (!command) {
@@ -111,7 +127,8 @@ function main(argv) {
     process.exit(2);
   }
   const env = mergeAppEnv(readAppEnv(projectRoot()), process.env);
-  const child = spawn(command, args, { stdio: "inherit", env });
+  const { program, before } = startOf(command);
+  const child = spawn(program, [...before, ...args], { stdio: "inherit", env });
   // The dev server is long-running and is stopped by signalling this wrapper.
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     process.on(signal, () => child.kill(signal));

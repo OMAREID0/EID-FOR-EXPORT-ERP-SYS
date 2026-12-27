@@ -3,12 +3,12 @@ import {
   type Rate6,
   type Tons4,
   bagsTimesCostPerBag,
-  formatTons,
   parseScaled,
   shareOfValue,
   woodLayerCost,
 } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
+import { formatKgSmart, tonsToKg } from "./units.ts";
 
 export type WoodLotSnap = {
   id: number;
@@ -55,9 +55,6 @@ export function consumeWoodFifo(lots: WoodLotSnap[], need: Tons4, day?: string) 
   const byAge = sortWoodLotsOldestCut(lots);
   const wasThere = (lot: WoodLotSnap) => !day || lot.docDate <= day;
   const remaining = [...byAge.filter(wasThere), ...byAge.filter((lot) => !wasThere(lot))];
-  const oldestCut = remaining.find((l) => l.tonsRemaining > 0)?.cutDate
-    ?? remaining.find((l) => l.tonsRemaining > 0)?.docDate
-    ?? null;
   let needLeft = need;
   const takes: {
     lotId: number;
@@ -88,9 +85,7 @@ export function consumeWoodFifo(lots: WoodLotSnap[], need: Tons4, day?: string) 
   if (needLeft > 0n) {
     throw new PlantError(
       "INSUFFICIENT_WOOD",
-      oldestCut
-        ? `Insufficient wood of that type. Short ${formatTons(needLeft)} t. Oldest cut on hand: ${oldestCut}.`
-        : "Insufficient wood of that type.",
+      `There is not enough of this wood: ${formatKgSmart(tonsToKg(needLeft))} kg are missing. Type the truck that brought it, or count the pile first.`,
     );
   }
   return { takes, fifoWoodCost: cost };

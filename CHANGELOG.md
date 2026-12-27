@@ -9,9 +9,13 @@ The program: [README.md](README.md). On the factory PC: [DESKTOP_README.md](DESK
 - **The desktop program opens.** The build left out three files of the database and refused every sign-in. Each build is now started once on empty books before it is packed: a sign-in, a backup, and the end.
 - **He chooses his own password** the first time, and can change it in Settings.
 - **Before a new version opens the books, it copies them.** The last two copies are kept, and an older program does not open newer books.
+- **Made for Windows:** it starts again after a power cut, waits when a virus scanner holds a file, and closes its books when the window is gone.
 - **Backups:** the copy on this PC is made whatever happens to the second folder, and each says how it went. A restore of three years takes seconds. It brings the scans of the containers from the second folder, and refuses a file that is not a backup.
 - **Faster:** posting a day, the book checks and the reports stay quick after years.
 - **The company is EID FOR EXPORT** on the papers. The sample name and address are gone.
+- **A worker who did not come** does not get his usual bonus. One that is typed still counts.
+- **Missing wood** is named in kilograms, with what to do about it.
+- **Building on Windows:** the commands to build, run and test the program work there too.
 
 Found by the review of the last step and fixed:
 

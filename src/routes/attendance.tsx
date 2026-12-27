@@ -430,7 +430,16 @@ function DayForm({
       }}
     >
       <Field label={tr("attendance")}>
-        <Select value={attendance} onChange={(e) => setAttendance(e.target.value as Attendance)}>
+        <Select
+          value={attendance}
+          onChange={(e) => {
+            const now = e.target.value as Attendance;
+            // The usual bonus is for coming to work.
+            if (now === "Absent") setBonus("0");
+            else if (attendance === "Absent") setBonus((log && log.attendance !== "Absent" ? log.bonus : worker.default_bonus) ?? "0");
+            setAttendance(now);
+          }}
+        >
           {ATTENDANCE.map((a) => <option key={a} value={a}>{tr(ATTENDANCE_NAME[a])}</option>)}
         </Select>
       </Field>

@@ -199,16 +199,13 @@ describe("demo seed invariants T1-T17", () => {
     );
     const { postLaborLog } = await import("./posting.ts");
     const w = (await q<{ id: number }>(`select id from workers where name='New hand'`))[0]!;
-    const r = await postLaborLog(q, {
-      docDate: "2026-03-21",
-      workerId: w.id,
-      attendance: "Full",
-      bonus: undefined,
-      deduction: undefined,
-      notes: "",
-      createdBy: "test",
-    });
-    assert.equal(r.computedPay, "200.00");
+    const day = async (attendance: "Full" | "Absent", more: { bonus?: string } = {}) =>
+      (await postLaborLog(q, { docDate: "2026-03-21", workerId: w.id, attendance, ...more, notes: "", createdBy: "test" })).computedPay;
+    assert.equal(await day("Full"), "200.00");
+    // The usual bonus is for coming to work. A typed one always counts.
+    assert.equal(await day("Absent"), "0.00");
+    assert.equal(await day("Full"), "200.00");
+    assert.equal(await day("Absent", { bonus: "5" }), "5.00");
   });
 
   it("finishBatch names the charcoal after its wood and does not write bag price", async () => {
