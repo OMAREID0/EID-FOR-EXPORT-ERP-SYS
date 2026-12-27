@@ -1,5 +1,6 @@
 /** What each list of the day page offers, and what a new line starts with. */
 import { COST_NAME } from "@/components/container-money";
+import { isolate } from "@/components/language";
 import type { PlantBoot } from "@/components/plant-state";
 import { nonce } from "@/components/ui";
 import { methodName, walletName } from "@/components/wallet-options";
@@ -7,6 +8,7 @@ import type { getDay } from "@/lib/plant/api";
 import {
   DAY_FIELDS,
   type DayBody,
+  type DayPage,
   type DayProblem,
   type DayRow,
   type DaySection,
@@ -17,7 +19,7 @@ import {
 import { type Cents, dustBagsFor, parseCents, parsePrice, parseTons, timesPrice, tonsTimesPrice } from "@/lib/plant/decimal";
 import { chamberLabel, type DictKey, type Lang, locName } from "@/lib/plant/i18n";
 import { saleAmounts } from "@/lib/plant/sale-math";
-import { CASH_METHODS, CONTAINER_COST_KINDS, isSortedGrade, KILO_BAG, WALLETS } from "@/lib/plant/types";
+import { CASH_METHODS, CONTAINER_COST_KINDS, isSortedGrade, KILO_BAG, type Wallet, WALLETS } from "@/lib/plant/types";
 import { kgInputToTons, kgPriceToPerTon, typedNumber, weightLabel } from "@/lib/plant/units";
 
 export type DayLists = Awaited<ReturnType<typeof getDay>>["lists"];
@@ -39,13 +41,13 @@ const sortedGrades = (c: DayContext) =>
 const boxOf = (c: DayContext, id: string) => c.lists.boxes.find((b) => String(b.id) === id);
 const kg = (c: DayContext, value: string) => weightLabel(value, "kg", c.tr("kg"), c.tr("ton"));
 
-/** Kilns that hold wood on this day: the open ones, and the ones filled on this page. */
-function fullKilns(c: DayContext): number[] {
+/** Kilns that hold wood on this day, and the ones filled on this page. */
+function fullKilns(c: DayContext, which: "open" | "all" = "open"): number[] {
   const filled = typedRows(c.body, "loads").flatMap((r) =>
     r.kiln === "L1" ? [1, 2, 3, 4] : r.kiln === "L2" ? [5, 6, 7, 8] : [Number(r.kiln)],
   );
-  const open = c.lists.kilns.filter((k) => k.run != null).map((k) => k.id);
-  return [...new Set([...open, ...filled])].filter(Boolean).sort((a, b) => a - b);
+  const held = c.lists.kilns.filter((k) => (which === "all" ? k.run != null : k.open)).map((k) => k.id);
+  return [...new Set([...held, ...filled])].filter(Boolean).sort((a, b) => a - b);
 }
 
 function kilnWithWood(c: DayContext, id: number): string {
@@ -114,10 +116,19 @@ export function choicesFor(c: DayContext, section: DaySection, field: string, ro
       return [...(section === "sacks" ? [] : [none]), ...named(lists.items, (i) => i.name)];
     case "category":
       return named(boot.categories, (x) => locName(lang, x));
-    case "step":
-      return [["InProgress", "inProgress"], ["Cooling", "cooling"], ["Unloading", "unloading"]]
-        .map(([value, key]) => ({ value: value!, label: tr(key as DictKey) }));
+    case "step": {
+      const steps = [["InProgress", "inProgress"], ["Cooling", "cooling"], ["Unloading", "unloading"]];
+      if (section === "hadKilns") steps.unshift(["Loading", "loading"]);
+      return steps.map(([value, key]) => ({ value: value!, label: tr(key as DictKey) }));
+    }
+    case "side":
+      return [["owesUs", "owesUs"], ["weOwe", "weOwe"]].map(([value, key]) => ({ value: value!, label: tr(key as DictKey) }));
+    case "center":
+      return [["Factory", "theFactory"], ["Trading", "theTrading"]].map(([value, key]) => ({ value: value!, label: tr(key as DictKey) }));
     case "kiln":
+      if (section === "hadKilns") {
+        return named(boot.chambers.filter((x) => x.status === "Available" || String(x.id) === row.kiln), (x) => chamberLabel(lang, x.id));
+      }
       if (section === "loads") {
         const lines = [1, 2].map((n) => ({ value: `L${n}`, label: tr("lineOfKilns").replace("{n}", String(n)) }));
         return [...lines, ...named(boot.chambers, (x) => chamberLabel(lang, x.id))];
@@ -138,7 +149,7 @@ export function choicesFor(c: DayContext, section: DaySection, field: string, ro
       return [
         { value: "General", label: tr("generalWork") },
         ...[1, 2].map((n) => ({ value: `Line:${n}`, label: tr("lineOfKilns").replace("{n}", String(n)) })),
-        ...fullKilns(c).map((id) => ({ value: `Chamber:${id}`, label: chamberLabel(lang, id) })),
+        ...fullKilns(c, "all").map((id) => ({ value: `Chamber:${id}`, label: chamberLabel(lang, id) })),
         { value: "Sorting", label: tr("sortingWork") },
         ...lists.boxes.map((b) => ({ value: `Container:${b.id}`, label: `${tr("container")} ${b.number}` })),
       ];
@@ -151,6 +162,9 @@ export function choicesFor(c: DayContext, section: DaySection, field: string, ro
       if (row.what === "customer") return named(boot.customers, (x) => x.name);
       return named(boot.workers.filter((w) => w.is_active), (w) => w.name);
     case "what": {
+      if (section === "hadDebts") {
+        return [["customer", "customer"], ["supplier", "supplier"], ["worker", "worker"]].map(([value, key]) => ({ value: value!, label: tr(key as DictKey) }));
+      }
       const words = (list: [string, DictKey][]) => [none, ...list.map(([value, key]) => ({ value, label: tr(key) }))];
       if (section === "boxes") return words([["ship", "evShip"], ["invoice", "evInvoice"], ["cost", "evCost"], ["paid", "evPaid"]]);
       if (section === "cash") {
@@ -182,7 +196,7 @@ export function applies(c: DayContext, section: DaySection, field: string, row: 
     case "unloadingPaid":
       return typedNumber(row.unloading ?? "") > 0;
     case "bag":
-      return section !== "charcoal" || !isSorted(c, row.grade ?? "");
+      return (section !== "charcoal" && section !== "hadCharcoal") || !isSorted(c, row.grade ?? "");
     case "average":
       return section === "finished" || isSorted(c, row.grade ?? "");
     case "part":
@@ -286,6 +300,30 @@ export function newRow(c: DayContext, section: DaySection, above?: DayRow): DayR
       keep("box", "CashVault");
       row.toBox = "Bank";
       break;
+    case "hadCash":
+      row.box = WALLETS[Math.min(above ? WALLETS.indexOf(above.box as Wallet) + 1 : 0, WALLETS.length - 1)]!;
+      break;
+    case "hadDebts":
+      // A customer owes us, and we owe the others, unless he says so.
+      row.what = above?.what || "customer";
+      row.side = above?.side || "owesUs";
+      return row;
+    case "hadWood":
+      keep("wood", first("wood"));
+      keep("ageUnit", "NOW");
+      break;
+    case "hadKilns":
+      row.kiln = above ? String(Math.min(Number(above.kiln) + 1, c.boot.chambers.length)) : "1";
+      keep("wood", first("wood"));
+      keep("step", "InProgress");
+      break;
+    case "hadCharcoal":
+      keep("grade", String(rawGrades(c)[0]?.id ?? ""));
+      keep("bag", String(bag20?.id ?? ""));
+      break;
+    case "hadAssets":
+      keep("center", "Factory");
+      break;
   }
   row.what = "";
   return row;
@@ -295,6 +333,13 @@ const NEEDS: Partial<Record<DaySection, [field: string, say: DictKey]>> = {
   wood: ["supplier", "needSupplier"], charcoal: ["supplier", "needSupplier"], sacks: ["item", "needSackKind"],
   steps: ["kiln", "needFullKiln"], finished: ["kiln", "needFullKiln"], sorted: ["raw", "needRawCharcoal"], boxes: ["box", "needContainer"],
 };
+
+/** The names a typed name may already have. */
+export function knownNames(c: DayContext, section: DaySection, row: DayRow): string[] {
+  if (section === "hadSacks") return c.lists.items.map((i) => i.name);
+  const { suppliers, customers, workers } = c.boot;
+  return (row.what === "supplier" ? suppliers : row.what === "worker" ? workers : customers.filter((x) => !x.walk_in)).map((x) => x.name);
+}
 
 /** What has to be there before a section can be used, when it is not. */
 export function whatIsNeeded(c: DayContext, section: DaySection): DictKey | null {
@@ -307,8 +352,8 @@ export function whatIsNeeded(c: DayContext, section: DaySection): DictKey | null
 /** The money of a line, to compare with the notebook. */
 export function lineTotal(c: DayContext, section: DaySection, row: DayRow): Cents | null {
   try {
-    if (section === "wood") return tonsTimesPrice(parseTons(kgInputToTons(row.kg || "0")), parseCents(kgPriceToPerTon(row.price || "0")));
-    if (section === "charcoal") return timesPrice(typedNumber(row.quantity ?? "") || 0, parsePrice(row.price || "0"));
+    if (section === "wood" || section === "hadWood" || section === "hadKilns") return tonsTimesPrice(parseTons(kgInputToTons(row.kg || "0")), parseCents(kgPriceToPerTon(row.price || "0")));
+    if (section === "charcoal" || section === "hadCharcoal") return timesPrice(typedNumber(row.quantity ?? "") || 0, parsePrice(row.price || "0"));
     if (section !== "shop" && section !== "sales") return null;
     const sorted = isSorted(c, row.grade ?? "");
     const bags = typedNumber(row.bags ?? "") || 0;
@@ -324,7 +369,7 @@ export function lineTotal(c: DayContext, section: DaySection, row: DayRow): Cent
 
 const WARNING: Record<DayWarning["what"], DictKey> = {
   countAgain: "countAgain", yieldOutside: "warnYield", sortGap: "sortGap", woodGap: "warnWood", advance: "warnAdvance", cashGap: "warnCash",
-  tooEarly: "tooEarly",
+  tooEarly: "tooEarly", newName: "newName", boxBelowZero: "boxBelowZero",
 };
 const FAULT = { missing: "isMissing", notNumber: "isNoNumber", notWhole: "isNotWhole" } as const;
 
@@ -334,7 +379,8 @@ export function problemText(tr: (key: DictKey) => string, p: DayProblem): string
   return tr(FAULT[p.what]).replace("{field}", field ? tr(field.label) : "");
 }
 
-export const warningText = (tr: (key: DictKey) => string, w: DayWarning) => tr(WARNING[w.what]).replace("{text}", w.text ?? "");
+export const warningText = (tr: (key: DictKey) => string, w: DayWarning) =>
+  tr(WARNING[w.what]).replace("{text}", isolate(w.text ?? "")).replace("{box}", w.box ? walletName(tr, w.box) : "");
 
 /** The lines with one empty line under them, ready for the next one. */
 export function withEmptyLine(c: DayContext, section: DaySection, rows: DayRow[]): DayRow[] {
@@ -342,3 +388,9 @@ export function withEmptyLine(c: DayContext, section: DaySection, rows: DayRow[]
   const last = rows[rows.length - 1];
   return last && isBlank(section, last) ? rows : [...rows, newRow(c, section, last)];
 }
+
+export const EMPTY_PAGE: DayPage = { rows: [], book: "", page: "" };
+
+/** Only what was typed is kept. */
+export const typedPages = (body: DayBody, sections: readonly DaySection[]): DayBody =>
+  Object.fromEntries(sections.map((s) => [s, { ...(body[s] ?? EMPTY_PAGE), rows: typedRows(body, s) }]));

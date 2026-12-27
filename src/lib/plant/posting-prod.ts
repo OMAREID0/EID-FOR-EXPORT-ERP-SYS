@@ -333,30 +333,53 @@ export async function setStepDate(q: Q, args: { batchId: number; status: BatchSt
   await audit(q, args.userId, "ProductionBatch", args.batchId, "Update", null, { step: args.status, docDate: args.docDate });
 }
 
-/**
- * Take a load back out of a kiln, when the wrong wood or weight was typed. The wood returns to
- * its own lots at its own cost. Refused while the run has costs of its own.
- */
-export async function cancelLoad(q: Q, args: { batchId: number; userId: string }) {
-  const b = await loadBatch(q, args.batchId);
+/** A run that has nothing but its load yet. Refused when it was finished, or has costs or wages of its own. */
+async function loadedOnly(q: Q, batchId: number) {
+  const b = await loadBatch(q, batchId);
   if (b.status === "Closed" || b.reopened) {
     throw new PlantError("IMMUTABLE", "This run was finished, so its load cannot be cancelled.");
   }
   const costs = await q<{ id: number }>(
-    `select id from batch_direct_costs where batch_id = $1 and source_type <> 'Labor' and reversed_on is null`,
-    [args.batchId],
+    `select id from batch_direct_costs where batch_id = $1 and source_type not in ('Labor', 'Opening') and reversed_on is null`,
+    [batchId],
   );
   if (costs.length) throw new PlantError("HAS_COSTS", "This run already has costs. Cancel them first.");
   const typed = await q<{ d: string }>(
     `select distinct l.doc_date::text as d from daily_labor_logs l
       where ('Kiln:' || $1::int::text) = any(string_to_array(l.targets, ',')) order by d`,
-    [args.batchId],
+    [batchId],
   );
   if (typed.length) {
     throw new PlantError(
       "HAS_COSTS",
       `Wages of ${typed.map((t) => t.d.slice(0, 10)).join(", ")} were typed on this kiln. Change the work of those days first.`,
     );
+  }
+  return b;
+}
+
+/** The run is gone and its kiln is empty. Wages typed on the whole line go to its other kilns. */
+async function dropRun(q: Q, b: BatchRow & { id: number }, args: { from: string; userId: string }) {
+  await shareLineWages(q, { from: args.from, createdBy: args.userId, without: b.id });
+  await q(`update daily_labor_logs set batch_id = null where batch_id = $1`, [b.id]);
+  await q(`update expenses_ledger set batch_id = null where batch_id = $1`, [b.id]);
+  for (const table of ["batch_direct_costs", "batch_steps", "batch_species", "batch_wood_layers"]) {
+    await q(`delete from ${table} where batch_id = $1`, [b.id]);
+  }
+  await q(`delete from production_batches where id = $1`, [b.id]);
+  await q(`update chambers set status = 'Available' where id = $1`, [b.chamber_id]);
+  await audit(q, args.userId, "ProductionBatch", b.id, "Cancel", b, null);
+}
+
+/**
+ * Take a load back out of a kiln, when the wrong wood or weight was typed. The wood returns to
+ * its own lots at its own cost. Refused while the run has costs of its own.
+ */
+export async function cancelLoad(q: Q, args: { batchId: number; userId: string }) {
+  const b = await loadedOnly(q, args.batchId);
+  const had = await q(`select 1 from opening_items where kind = 'Kiln' and ref_id = $1 and reversed_on is null`, [args.batchId]);
+  if (had.length) {
+    throw new PlantError("IMMUTABLE", "This kiln was full on the first day of the books. Take it back on the page of the first day.");
   }
   const from = b.start_doc_date.slice(0, 10);
   const { date: docDate } = await correctionDay(q, from);
@@ -384,16 +407,7 @@ export async function cancelLoad(q: Q, args: { batchId: number; userId: string }
     });
   }
   const woods = await q<{ wood_type_id: number }>(`select wood_type_id from batch_species where batch_id = $1`, [args.batchId]);
-  // Wages typed on the whole line go to its other kilns.
-  await shareLineWages(q, { from, createdBy: args.userId, without: args.batchId });
-  await q(`update daily_labor_logs set batch_id = null where batch_id = $1`, [args.batchId]);
-  await q(`update expenses_ledger set batch_id = null where batch_id = $1`, [args.batchId]);
-  for (const table of ["batch_direct_costs", "batch_steps", "batch_species", "batch_wood_layers"]) {
-    await q(`delete from ${table} where batch_id = $1`, [args.batchId]);
-  }
-  await q(`delete from production_batches where id = $1`, [args.batchId]);
-  await q(`update chambers set status = 'Available' where id = $1`, [b.chamber_id]);
-  await audit(q, args.userId, "ProductionBatch", args.batchId, "Cancel", b, null);
+  await dropRun(q, { ...b, id: args.batchId }, { from, userId: args.userId });
   let countAgain = false;
   for (const w of woods) {
     const count = await lastWoodCount(q, w.wood_type_id);
@@ -402,6 +416,13 @@ export async function cancelLoad(q: Q, args: { batchId: number; userId: string }
   return { countAgain };
 }
 
+/** A kiln that was full on the first day of the books is emptied again, with the wood it held. */
+export async function takeBackFullKiln(q: Q, args: { batchId: number; docDate: string; userId: string }) {
+  const b = await loadedOnly(q, args.batchId);
+  const lots = await q<{ id: number }>(`select wood_lot_id as id from batch_wood_layers where batch_id = $1`, [args.batchId]);
+  await dropRun(q, { ...b, id: args.batchId }, { from: args.docDate, userId: args.userId });
+  await q(`update wood_lots set cancelled_on = $2 where id = any($1::int[])`, [lots.map((lot) => lot.id), args.docDate]);
+}
 
 export async function addBatchDirectCost(
   q: Q,

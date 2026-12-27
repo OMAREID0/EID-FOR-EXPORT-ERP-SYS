@@ -7,8 +7,10 @@ import {
   readBackupFile,
   saveBackup,
   saveBeforeRestore,
+  setScansAside,
 } from "./backup-file";
 import { backupBooks, restoreBooks } from "./backup-tables";
+import { emptyBooks } from "./opening-stock";
 import { isPlantDemo, plantBackupsDir, plantFilesDir } from "./persist";
 import { ensureCurrentMonths } from "./periods";
 import type { Q } from "./posting-core";
@@ -61,6 +63,20 @@ export async function restoreFrom(dump: Record<string, unknown>, folder: string 
   });
   await tidyBooks();
   return bringScansBack(dump, folder ?? place.second, place.scans);
+}
+
+/** Empty the books after a test. They are saved first, and the file is kept for good. Returns its name. */
+export async function emptyAfterBackup(userId: string): Promise<string> {
+  await last;
+  const { place } = await currentBackup();
+  const file = await withTx(async (q) => {
+    const saved = saveBeforeRestore(await backupBooks(q), place.folder);
+    await emptyBooks(q, userId);
+    return saved;
+  });
+  setScansAside(place.scans, place.folder);
+  await tidyBooks();
+  return file;
 }
 
 export function openBackup(place: BackupPlace, where: "first" | "second", name: string) {

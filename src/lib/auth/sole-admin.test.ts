@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 import { closedAuthDecision, loginToEmail, SOLE_ADMIN_EMAIL, SOLE_ADMIN_USERNAME } from "./sole-admin.ts";
-import { syncSoleAdmin } from "./sole-admin-credential.ts";
+import { isPassword, setPassword, syncSoleAdmin } from "./sole-admin-credential.ts";
 
 describe("sole admin login", () => {
   it("accepts the username and the internal address", () => {
@@ -56,6 +56,15 @@ describe("sole admin login", () => {
     assert.equal(first.password.includes("first-secret"), false);
     const src = readFileSync(join(root, "src/lib/auth/sole-admin.server.ts"), "utf8");
     assert.equal(src.includes("password ="), false);
-    assert.equal(src.includes("818088"), false);
+    for (const file of ["src/lib/auth/sole-admin.server.ts", "startup.sh"]) {
+      assert.equal(readFileSync(join(root, file), "utf8").includes("818088"), false, file);
+    }
+
+    // The owner's own password takes the place of the first one, and a restart leaves it alone.
+    assert.deepEqual([await isPassword(sql, "first-secret"), await isPassword(sql, "wrong-secret")], [true, false]);
+    await assert.rejects(() => setPassword(sql, "short"), /8 letters or digits/);
+    await setPassword(sql, "my own words");
+    await syncSoleAdmin(sql, "second-secret");
+    assert.deepEqual([await isPassword(sql, "first-secret"), await isPassword(sql, "my own words")], [false, true]);
   });
 });

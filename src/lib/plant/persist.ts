@@ -13,6 +13,11 @@ export function isPlantGoLive(): boolean {
   return (process.env.PLANT_GO_LIVE ?? "").trim() === "1";
 }
 
+/** The version of the program: from the desktop window, or from npm. */
+export function appVersion(): string {
+  return process.env.PLANT_VERSION ?? process.env.npm_package_version ?? "";
+}
+
 export function isPlantDesktop(): boolean {
   return isDesktopMode();
 }
@@ -59,4 +64,20 @@ export function ensurePlantDataDir(): string | undefined {
     mkdirSync(plantPaths().logs, { recursive: true });
   }
   return dir;
+}
+
+/**
+ * The desktop window started this server. When the window is gone, however it ended, the server
+ * ends too: left alone it would keep the books open, and the next window could not open them.
+ */
+export function endWithWindow(): void {
+  const window = Number(process.env.PLANT_WINDOW_PID);
+  if (!window) return;
+  setInterval(() => {
+    try {
+      process.kill(window, 0);
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ESRCH") process.exit(0);
+    }
+  }, 1000).unref();
 }

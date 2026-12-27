@@ -5,7 +5,7 @@ import { CHECK_NAMES, runStructuralChecks } from "./invariants";
 import { can } from "./rbac";
 import { getQ, withTx } from "./tx";
 import { actor, actorAny, boot, fail } from "./api-shared";
-import { isPlantDemo, isPlantDesktop, plantBackupsDir, plantDataDir, plantRootDir } from "./persist";
+import { appVersion, isPlantDemo, isPlantDesktop, plantBackupsDir, plantDataDir, plantRootDir } from "./persist";
 import { MOVEMENT_TABLES } from "./backup-tables";
 import { seedDemo, zeroPlantBooks } from "./seed";
 import { patchCompanySettings } from "./company-settings";
@@ -75,7 +75,7 @@ export const getDesktopInfo = createServerFn({ method: "GET" })
       return {
         product: PRODUCT_NAME,
         appFolder: APP_FOLDER,
-        version: process.env.npm_package_version ?? "10.1.0",
+        version: appVersion(),
         desktop: isPlantDesktop(),
         demo: isPlantDemo(),
         root: plantRootDir(),
@@ -269,7 +269,7 @@ export const getAttendanceMonth = createServerFn({ method: "GET" })
       const balances = await q<{ id: number; name: string; balance: string; rate: string }>(
         `select w.id, w.name, w.base_daily_rate as rate,
            (coalesce((select sum(case when direction='Credit' then amount else -amount end)
-                      from opening_balances o where o.party_type='Worker' and o.party_id=w.id),0)
+                      from opening_balances o where o.party_type='Worker' and o.party_id=w.id and o.reversed_on is null),0)
             + coalesce((select sum(computed_pay) from daily_labor_logs l where l.worker_id=w.id),0)
             - coalesce((select sum(amount) from payroll_payouts p where p.worker_id=w.id and p.reversed_on is null),0)
            )::text as balance

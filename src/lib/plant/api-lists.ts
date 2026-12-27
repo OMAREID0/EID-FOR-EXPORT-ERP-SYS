@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { z } from "zod";
 import { actor, actorAny, fail, monthZ } from "./api-shared";
-import { inMonth, newestOnly } from "./month-list";
+import { inMonth, newestOnly, paperDay } from "./month-list";
 import { localTodayISO } from "./dates";
 import { getQ } from "./tx";
 import { can } from "./rbac";
@@ -38,7 +38,7 @@ export const listWood = createServerFn({ method: "GET" })
         replaces_id: number | null;
         patches: { weightTons: string; ageUnit: string; ageValue: number; notes: string }[] | null;
       }>(
-        `select d.id, d.doc_date::text as doc_date, d.supplier_id, d.wood_type_id, d.weight_tons::text as weight_tons,
+        `select d.id, ${paperDay("WoodDelivery", "d")}::text as doc_date, d.supplier_id, d.wood_type_id, d.weight_tons::text as weight_tons,
                 d.price_per_ton::text as price_per_ton, d.total_amount::text as total_amount,
                 d.unloading_cost::text as unloading_cost, d.unloading_method, d.notes, d.replaces_id, s.name as supplier, t.name_en as wood_type, t.name_ar as wood_type_ar,
                 -- The piles of this truck, as typed. The correction form starts from them.
@@ -48,8 +48,8 @@ export const listWood = createServerFn({ method: "GET" })
          from wood_deliveries d
          join suppliers s on s.id = d.supplier_id
          join wood_types t on t.id = d.wood_type_id
-         where d.reversed_on is null and ${inMonth("d.doc_date")}
-         order by d.doc_date desc, d.id desc ${newestOnly()}`,
+         where d.reversed_on is null and ${inMonth(paperDay("WoodDelivery", "d"))}
+         order by ${paperDay("WoodDelivery", "d")} desc, d.id desc ${newestOnly()}`,
         [data?.month ?? null],
       );
       const payments = await q<{
@@ -63,13 +63,13 @@ export const listWood = createServerFn({ method: "GET" })
         replaces_id: number | null;
         part_of_purchase: boolean;
       }>(
-        `select p.id, p.doc_date::text as doc_date, p.supplier_id, s.name as supplier, p.amount::text as amount,
+        `select p.id, ${paperDay("SupplierPayment", "p")}::text as doc_date, p.supplier_id, s.name as supplier, p.amount::text as amount,
                 p.payment_method, p.notes, p.replaces_id,
                 (p.purchase_id is not null or p.packing_purchase_id is not null) as part_of_purchase
          from supplier_payments p
          join suppliers s on s.id = p.supplier_id
-         where p.reversed_on is null and ${inMonth("p.doc_date")}
-         order by p.doc_date desc, p.id desc ${newestOnly()}`,
+         where p.reversed_on is null and ${inMonth(paperDay("SupplierPayment", "p"))}
+         order by ${paperDay("SupplierPayment", "p")} desc, p.id desc ${newestOnly()}`,
         [data?.month ?? null],
       );
       const balances = await supplierBalances(q);
@@ -150,10 +150,10 @@ export const listWoodType = createServerFn({ method: "GET" })
         total_amount: string;
         unloading_cost: string;
       }>(
-        `select d.id, d.doc_date, s.name as supplier, d.weight_tons, d.total_amount, d.unloading_cost
+        `select d.id, ${paperDay("WoodDelivery", "d")}::text as doc_date, s.name as supplier, d.weight_tons, d.total_amount, d.unloading_cost
          from wood_deliveries d join suppliers s on s.id = d.supplier_id
-         where d.wood_type_id = $1 and d.reversed_on is null and ${inMonth("d.doc_date", 2)}
-         order by d.doc_date desc, d.id desc ${newestOnly(2)}`,
+         where d.wood_type_id = $1 and d.reversed_on is null and ${inMonth(paperDay("WoodDelivery", "d"), 2)}
+         order by ${paperDay("WoodDelivery", "d")} desc, d.id desc ${newestOnly(2)}`,
         [type.id, data.month ?? null],
       );
       const totals = (await q<{ incoming_tons: string; remaining_tons: string }>(
@@ -240,7 +240,7 @@ export const listSales = createServerFn({ method: "GET" })
         `select x.*, case when $1::boolean then x.charcoal_cost end as cost,
                 case when $2::boolean then (x.revenue - x.charcoal_cost - x.selling)::numeric(18,2)::text end as profit
            from (
-            select st.id, plant_paper_number('Sale', st.id) as paper_number, st.doc_date::text as doc_date, st.customer_id, c.name as customer, st.grade_id,
+            select st.id, plant_paper_number('Sale', st.id) as paper_number, ${paperDay("Sale", "st")}::text as doc_date, st.customer_id, c.name as customer, st.grade_id,
                    g.name_en as grade, g.name_ar as grade_ar, g.code as grade_code,
                    st.bag_weight_kg::text as bag_weight_kg, st.quantity_bags::float8 as quantity_bags,
                    coalesce(st.yard_bags, st.quantity_bags)::float8 as yard_bags, st.dust_percent::text as dust_percent, st.bag_count, st.average_bag_kg::text as average_bag_kg, st.bag_type_id, st.channel,
@@ -259,8 +259,8 @@ export const listSales = createServerFn({ method: "GET" })
               join customers c on c.id = st.customer_id
               join charcoal_grades g on g.id = st.grade_id
               left join sale_payments p on p.sale_id = st.id and p.with_sale and p.reversed_on is null
-             where st.reversed_on is null and ${inMonth("st.doc_date", 3)} and (not $4::boolean or st.amount_paid < st.revenue)
-             order by st.doc_date desc, st.id desc ${data?.unpaid ? "" : newestOnly(3)}) x
+             where st.reversed_on is null and ${inMonth(paperDay("Sale", "st"), 3)} and (not $4::boolean or st.amount_paid < st.revenue)
+             order by ${paperDay("Sale", "st")} desc, st.id desc ${data?.unpaid ? "" : newestOnly(3)}) x
           order by x.doc_date desc, x.id desc`,
         [can(s.role, "seeCost"), can(s.role, "seeProfit"), data?.month ?? null, data?.unpaid ?? false],
       );
@@ -273,11 +273,11 @@ export const listSales = createServerFn({ method: "GET" })
         payment_method: string;
         notes: string;
       }>(
-        `select p.id, p.doc_date::text as doc_date, p.customer_id, c.name as customer, p.amount::text as amount,
+        `select p.id, ${paperDay("CustomerPayment", "p")}::text as doc_date, p.customer_id, c.name as customer, p.amount::text as amount,
                 p.payment_method, p.notes
            from customer_payments p join customers c on c.id = p.customer_id
-          where p.reversed_on is null and ${inMonth("p.doc_date")}
-          order by p.doc_date desc, p.id desc ${newestOnly()}`,
+          where p.reversed_on is null and ${inMonth(paperDay("CustomerPayment", "p"))}
+          order by ${paperDay("CustomerPayment", "p")} desc, p.id desc ${newestOnly()}`,
         [data?.month ?? null],
       );
       return { sales, payments, balances: await customerBalances(q), seeCost: can(s.role, "seeCost") };
@@ -321,14 +321,14 @@ export const listExpenses = createServerFn({ method: "GET" })
         supplier: string | null;
         replaces_id: number | null;
       }>(
-        `select e.id, e.doc_date::text as doc_date, e.category_id, c.name_en as category, c.name_ar as category_ar,
+        `select e.id, ${paperDay("Expense", "e")}::text as doc_date, e.category_id, c.name_en as category, c.name_ar as category_ar,
                 e.amount, e.description, e.payment_method, e.chamber_id, e.batch_id, e.supplier_id,
                 s.name as supplier, e.replaces_id
          from expenses_ledger e
          join expense_categories c on c.id = e.category_id
          left join suppliers s on s.id = e.supplier_id
-         where e.reversed_on is null and ${inMonth("e.doc_date")}
-         order by e.doc_date desc, e.id desc ${newestOnly()}`,
+         where e.reversed_on is null and ${inMonth(paperDay("Expense", "e"))}
+         order by ${paperDay("Expense", "e")} desc, e.id desc ${newestOnly()}`,
         [data?.month ?? null],
       );
     } catch (e) {
@@ -400,16 +400,17 @@ export const listInventory = createServerFn({ method: "GET" })
           id: number; doc_date: string; amount: number; payment_method: string; description: string; replaces_id: number | null;
         }[];
       }>(
-        `select p.id, p.doc_date, p.supplier_id, s.name as supplier, p.grade_id, g.name_en as grade, g.name_ar as grade_ar,
+        `select p.id, ${paperDay("CharcoalPurchase", "p")}::text as doc_date, p.supplier_id, s.name as supplier, p.grade_id, g.name_en as grade, g.name_ar as grade_ar,
                 p.bag_weight_kg, p.bags::float8 as bags, trim_scale(p.price_per_bag)::text as price_per_bag, p.total_amount, p.payment_method, p.notes,
                 p.replaces_id,
-                (select coalesce(jsonb_agg(to_jsonb(c) order by c.id), '[]') from purchase_costs c
+                (select coalesce(jsonb_agg(to_jsonb(c) || jsonb_build_object('doc_date', ${paperDay("PurchaseCost", "c")}) order by c.id), '[]')
+                   from purchase_costs c
                   where c.purchase_id = p.id and c.reversed_on is null) as costs
          from charcoal_purchases p
          join suppliers s on s.id = p.supplier_id
          join charcoal_grades g on g.id = p.grade_id
-         where p.reversed_on is null and ${inMonth("p.doc_date")}
-         order by p.doc_date desc, p.id desc ${newestOnly()}`,
+         where p.reversed_on is null and ${inMonth(paperDay("CharcoalPurchase", "p"))}
+         order by ${paperDay("CharcoalPurchase", "p")} desc, p.id desc ${newestOnly()}`,
         [data?.month ?? null],
       );
       const batches = await q<{
@@ -446,7 +447,6 @@ export const listInventory = createServerFn({ method: "GET" })
         bagTypes,
         purchases: purchases.map((r) => ({
           ...r,
-          doc_date: String(r.doc_date).slice(0, 10),
           price_per_bag: hide ? null : r.price_per_bag,
           total_amount: hide ? null : r.total_amount,
           costs: hide ? [] : r.costs,
@@ -504,7 +504,7 @@ export const listDust = createServerFn({ method: "GET" })
         payment_method: PaymentMethod;
         replaces_id: number | null;
       }>(
-        `select st.id, st.doc_date::text as doc_date, st.customer_id, c.name as customer,
+        `select st.id, ${paperDay("Sale", "st")}::text as doc_date, st.customer_id, c.name as customer,
                 st.bag_weight_kg::text as bag_weight_kg, st.quantity_bags::float8 as quantity_bags,
                 trim_scale(st.unit_price)::text as unit_price, st.revenue, st.amount_paid,
                 coalesce(p.amount, 0)::text as paid_with_sale, p.wallet as paid_wallet, st.payment_method, st.replaces_id
@@ -512,8 +512,8 @@ export const listDust = createServerFn({ method: "GET" })
            join customers c on c.id = st.customer_id
            join charcoal_grades g on g.id = st.grade_id
            left join sale_payments p on p.sale_id = st.id and p.with_sale and p.reversed_on is null
-          where g.code = 'fines' and st.reversed_on is null and ${inMonth("st.doc_date")}
-          order by st.doc_date desc, st.id desc ${newestOnly()}`,
+          where g.code = 'fines' and st.reversed_on is null and ${inMonth(paperDay("Sale", "st"))}
+          order by ${paperDay("Sale", "st")} desc, st.id desc ${newestOnly()}`,
         [data?.month ?? null],
       );
       const hide = !can(s.role, "seeCost");
@@ -533,7 +533,6 @@ export const listDust = createServerFn({ method: "GET" })
         })),
         sales: sales.map((r) => ({
           ...r,
-          doc_date: String(r.doc_date).slice(0, 10),
           unit_price: hideMoney ? null : r.unit_price,
           revenue: hideMoney ? null : r.revenue,
           amount_paid: hideMoney ? null : r.amount_paid,

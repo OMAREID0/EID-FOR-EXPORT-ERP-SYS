@@ -6,6 +6,7 @@ import { actor, boot, fail } from "./api-shared";
 import { backupSoon } from "./backup-run";
 import { localTodayISO } from "./dates";
 import { bookMonthEnd, CLOSE_ITEMS, closeChecks, closedMonths, closeMonth, monthFigures, openMonths } from "./month-close";
+import { appVersion } from "./persist";
 import { getQ, withTx, withTxIf } from "./tx";
 
 /** The next month to close with what is missing in it, its figures, and the closed ones. */
@@ -41,7 +42,7 @@ export const saveClose = createServerFn({ method: "POST" })
     try {
       const figures = await withTx(async (q) => {
         const s = await actor(q, context.userId, "monthClose");
-        return closeMonth(q, { ...data, createdBy: s.userId, appVersion: process.env.npm_package_version ?? "" });
+        return closeMonth(q, { ...data, createdBy: s.userId, appVersion: appVersion() });
       });
       backupSoon();
       return figures;

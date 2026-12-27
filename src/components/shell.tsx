@@ -10,6 +10,7 @@ import {
   CloudFog,
   Coins,
   Factory,
+  Flag,
   FileSpreadsheet,
   Filter,
   Flame,
@@ -32,6 +33,7 @@ import { Button } from "./ui";
 
 const ICONS: Record<string, typeof Home> = {
   home: Home,
+  openingPage: Flag,
   dailyEntry: NotebookPen,
   chambers: Flame,
   attendance: Users,

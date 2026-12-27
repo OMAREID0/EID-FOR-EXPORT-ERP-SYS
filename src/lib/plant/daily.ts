@@ -4,14 +4,13 @@
  * notebooks does not matter: what comes in, then kilns, wages and costs, then bags out, sorting,
  * sales, money, and last what is left.
  */
+import { type Job, Line, type Said, fromTheTop, postAndCheck } from "./day-lines.ts";
 import {
   type DayBody,
   type DayFigures,
   type DayProblem,
-  type DayRow,
   type DaySection,
   type DayWarning,
-  DAY_FIELDS,
   DAY_SECTIONS,
   typedRows,
 } from "./day-rows.ts";
@@ -25,15 +24,12 @@ import {
   parseKg,
   parsePct4,
   parseScaled,
-  plainNumber,
 } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
-import { runStructuralChecks } from "./invariants.ts";
 import { type LaborTarget, parseLaborTargets } from "./labor-targets.ts";
 import { assertPeriodOpen } from "./periods.ts";
 import {
   addBatchDirectCost,
-  assertNoWalletBelowZero,
   audit,
   buyPacking,
   countCharcoal,
@@ -64,7 +60,6 @@ import {
   startLine,
   tons,
   walletBalance,
-  withSetting,
   workerWagesAccrued,
 } from "./posting.ts";
 import { saleAmounts } from "./sale-math.ts";
@@ -85,14 +80,6 @@ import {
 import { kgInputToKg, kgInputToTons, kgPriceToPerTon } from "./units.ts";
 import type { AgeInputUnit } from "./wood-age.ts";
 
-type Said = DayWarning["what"] | { what: DayWarning["what"]; text: string };
-type Job = {
-  section: DaySection;
-  key: string;
-  order: number;
-  /** Returns what is worth a second look. */
-  run: (q: Q) => Promise<Said[] | void>;
-};
 type Day = { docDate: string; createdBy: string; body: DayBody; lists: Lists };
 
 type Lists = {
@@ -110,69 +97,6 @@ async function loadLists(q: Q): Promise<Lists> {
     bags: new Map(bags.map((b) => [b.id, b.kg])),
     sift: await loadSiftPercent(q),
   };
-}
-
-/** Reads one line, and notes every field that is empty or is not a number. */
-class Line {
-  readonly section: DaySection;
-  readonly row: DayRow;
-  private readonly problems: DayProblem[];
-  private ok = true;
-
-  constructor(section: DaySection, row: DayRow, problems: DayProblem[]) {
-    this.section = section;
-    this.row = row;
-    this.problems = problems;
-  }
-
-  get clean() {
-    return this.ok;
-  }
-  /** One fault for each field is enough. */
-  fault(field: string, what: DayProblem["what"]) {
-    const { section, problems, row: { key } } = this;
-    if (!problems.some((p) => p.section === section && p.key === key && p.field === field)) {
-      problems.push({ section, key, field, what });
-    }
-    this.ok = false;
-  }
-  text(field: string) {
-    return this.row[field]?.trim() ?? "";
-  }
-  pick(field: string) {
-    const value = this.text(field);
-    if (!value) this.fault(field, "missing");
-    return value;
-  }
-  id(field: string) {
-    return Number(this.pick(field));
-  }
-  /** Above zero, without its thousands signs. */
-  number(field: string): string {
-    if (!this.text(field)) {
-      this.fault(field, "missing");
-      return "0";
-    }
-    const value = this.zeroOrMore(field);
-    if (Number(value) === 0) this.fault(field, "notNumber");
-    return value;
-  }
-  zeroOrMore(field: string): string {
-    if (!this.text(field)) return "0";
-    try {
-      const plain = plainNumber(this.text(field));
-      if (parseScaled(plain, 6) < 0n) throw new Error("below zero");
-      return plain;
-    } catch {
-      this.fault(field, "notNumber");
-      return "0";
-    }
-  }
-  whole(field: string): number {
-    const value = Number(this.number(field));
-    if (this.ok && !Number.isInteger(value)) this.fault(field, "notWhole");
-    return value;
-  }
 }
 
 /** The run that was in a kiln on a day. He writes "kiln 5" in the notebook, not a run number. */
@@ -226,7 +150,7 @@ const LINES: Record<string, number[]> = { L1: [1, 2, 3, 4], L2: [5, 6, 7, 8] };
 const kilnsOf = (typed: string) => LINES[typed] ?? [Number(typed)];
 
 /** Every document of the day, in the order it has to be posted. */
-function readDay(day: Day): { jobs: Job[]; problems: DayProblem[] } {
+function readDay(day: Day): { jobs: Job[]; problems: DayProblem[]; body: DayBody } {
   const { docDate, createdBy, lists, body } = day;
   const by = { docDate, createdBy, notes: "" };
   const problems: DayProblem[] = [];
@@ -288,18 +212,23 @@ function readDay(day: Day): { jobs: Job[]; problems: DayProblem[] } {
     if (held) held.woods.push(wood);
     else loads.set(kiln, { line, woods: [wood] });
   }
+  const filledAgain = [...loads.keys()].flatMap(kilnsOf).filter((id) => emptied.has(id));
   for (const [kiln, { line, woods }] of loads) {
-    const chamberIds = kilnsOf(kiln);
     const species = woods.map((w) => ({ woodTypeId: w.woodTypeId, tons: kgInputToTons(w.kg) }));
-    add(line, chamberIds.some((id) => emptied.has(id)) ? 45 : 20, async (q) => {
-      const started = await startLine(q, { chamberIds, species, startDocDate: docDate, createdBy });
-      return [...(started.countAgain ? ["countAgain" as const] : []), ...(started.tooEarly ? ["tooEarly" as const] : [])];
-    });
+    const again = (id: number) => filledAgain.includes(id);
+    for (const [chamberIds, order] of [[kilnsOf(kiln).filter((id) => !again(id)), 20], [kilnsOf(kiln).filter(again), 45]] as const) {
+      if (!chamberIds.length) continue;
+      add(line, order, async (q) => {
+        const started = await startLine(q, { chamberIds, species, startDocDate: docDate, createdBy });
+        return [...(started.countAgain ? ["countAgain" as const] : []), ...(started.tooEarly ? ["tooEarly" as const] : [])];
+      });
+    }
   }
 
   for (const line of linesOf("steps")) {
     const [kiln, step] = [line.id("kiln"), line.pick("step") as BatchStatus];
-    add(line, 25, async (q) => {
+    // The step of a kiln that was filled again is the one of its new wood.
+    add(line, filledAgain.includes(kiln) ? 46 : 25, async (q) => {
       const batchId = await runInKiln(q, kiln, docDate);
       const { status } = await one<{ status: BatchStatus }>(q, `select status from production_batches where id = $1`, [batchId]);
       const [from, to] = [BATCH_FLOW.indexOf(status), BATCH_FLOW.indexOf(step)];
@@ -317,7 +246,7 @@ function readDay(day: Day): { jobs: Job[]; problems: DayProblem[] } {
       deduction: line.text("deduction") ? line.zeroOrMore("deduction") : undefined,
     };
     const work = line.text("work");
-    add(line, 30, async (q) => void (await postLaborLog(q, { ...args, targets: await workOf(q, work, docDate) })));
+    add(line, 30, async (q) => void (await postLaborLog(q, { ...args, targets: await workOf(q, work, docDate), coming: filledAgain })));
   }
 
   for (const line of linesOf("spent")) {
@@ -503,93 +432,42 @@ function readDay(day: Day): { jobs: Job[]; problems: DayProblem[] } {
       });
     }
   }
-  return { jobs: jobs.sort((a, b) => a.order - b.order), problems: problems.sort((a, b) => placeOf(body, a) - placeOf(body, b)) };
-}
-
-/** Where a problem stands on the page, from the top down. */
-function placeOf(body: DayBody, p: DayProblem): number {
-  const section = DAY_SECTIONS.indexOf(p.section);
-  const row = (body[p.section]?.rows ?? []).findIndex((r) => r.key === p.key);
-  const field = DAY_FIELDS[p.section].findIndex((f) => f.key === p.field);
-  return section * 1_000_000 + row * 100 + field;
-}
-
-/** The notebook and page of a section, for example "Wood book, page 12". */
-function noteOf(body: DayBody, section: DaySection): string {
-  const page = body[section];
-  return [page?.book.trim(), page?.page.trim()].filter(Boolean).join(" · ");
+  return { jobs, problems: fromTheTop(problems, body, DAY_SECTIONS), body };
 }
 
 export type DayResult = { problems: DayProblem[]; warnings: DayWarning[]; figures: DayFigures | null; empty: DaySection[] };
 
-/** Posts every line. A line the books refuse leaves nothing behind, and the next one is still tried. */
-async function postLines(q: Q, day: Day): Promise<Pick<DayResult, "problems" | "warnings">> {
-  const { jobs, problems } = readDay(day);
-  const warnings: DayWarning[] = [];
-  await withSetting(q, "app.defer_wallets", "on", async () => {
-    for (const { section, key, run } of jobs) {
-      await q("savepoint day_line");
-      try {
-        const said = (await withSetting(q, "app.source_note", noteOf(day.body, section), () => run(q))) ?? [];
-        for (const w of said) warnings.push({ section, key, ...(typeof w === "string" ? { what: w } : w) });
-      } catch (e) {
-        await q("rollback to savepoint day_line");
-        problems.push({ section, key, what: "refused", text: e instanceof Error ? e.message : String(e) });
-      }
-      await q("release savepoint day_line");
-    }
-  });
-  if (!problems.length) {
-    try {
-      await assertNoWalletBelowZero(q);
-    } catch (e) {
-      problems.push({ section: "cash", key: "", what: "refused", text: (e as Error).message });
-    }
-  }
-  return { problems, warnings };
-}
-
-const failingChecks = async (q: Q) => (await runStructuralChecks(q)).filter((c) => !c.ok).map((c) => c.id);
-
-/**
- * Post the lines of a day. Nothing is saved when a line is refused: the caller rolls back. The
- * book checks run once at the end. One that failed before this day does not stop it.
- */
+/** Post the lines of a day. Nothing is saved when a line is refused: the caller rolls back. */
 export async function postDay(q: Q, args: { docDate: string; createdBy: string; body: DayBody }): Promise<DayResult> {
   await assertPeriodOpen(q, args.docDate);
   const day: Day = { ...args, lists: await loadLists(q) };
   const empty = DAY_SECTIONS.filter((s) => !typedRows(args.body, s).length);
-  await q("savepoint day");
-  let done = await postLines(q, day);
-  if (!done.problems.length) {
-    const failing = await failingChecks(q);
-    if (failing.length) {
-      await q("rollback to savepoint day");
-      const old = await failingChecks(q);
-      const broken = failing.filter((id) => !old.includes(id));
-      if (broken.length) {
-        const text = `The book check ${broken.join(", ")} would fail after this day. Nothing was posted.`;
-        return { problems: [{ section: "counts", key: "", what: "refused", text }], warnings: [], figures: null, empty };
-      }
-      done = await postLines(q, day);
-    }
+  const done = await postAndCheck(q, () => readDay(day));
+  if (done.problems.length) return { ...done, figures: null, empty };
+  const figures = await dayFigures(q, args.docDate);
+  // The box holds enough today, or the day was refused. A day that is typed late can still be short.
+  for (const box of figures.boxes) {
+    if (money(box.end) < 0n) done.warnings.push({ section: "cash", key: "", what: "boxBelowZero", box: box.wallet, text: box.end });
   }
-  return { ...done, figures: done.problems.length ? null : await dayFigures(q, args.docDate), empty };
+  return { ...done, figures, empty };
 }
 
 /** What all documents of a day add up to, also the ones typed on other screens. */
 export async function dayFigures(q: Q, docDate: string): Promise<DayFigures> {
   const boxes = [];
   for (const wallet of WALLETS) {
+    // By document: one that was typed wrong and taken back on the same day did not move any cash.
     const [row] = await q<{ came: string; went: string; later: string }>(
-      `select coalesce(sum(amount) filter (where direction = 'Inflow' and doc_date = $2::date), 0)::text as came,
-              coalesce(sum(amount) filter (where direction = 'Outflow' and doc_date = $2::date), 0)::text as went,
-              coalesce(sum(case direction when 'Inflow' then amount else -amount end) filter (where doc_date > $2::date), 0)::text as later
-         from treasury_ledger where wallet = $1`,
+      `select coalesce(sum(moved) filter (where today and moved > 0), 0)::text as came,
+              coalesce(-sum(moved) filter (where today and moved < 0), 0)::text as went,
+              coalesce(sum(moved) filter (where not today), 0)::text as later
+         from (select doc_date = $2::date as today, sum(case direction when 'Inflow' then amount else -amount end) as moved
+                 from treasury_ledger where wallet = $1 and doc_date >= $2::date
+                group by doc_date, regexp_replace(source_type, 'Revers(al|e)$', ''), source_id) x`,
       [wallet, docDate],
     );
     const end: Cents = (await walletBalance(q, wallet)) - money(row!.later);
-    boxes.push({ wallet, came: row!.came, went: row!.went, end: formatCents(end) });
+    boxes.push({ wallet, came: formatCents(money(row!.came)), went: formatCents(money(row!.went)), end: formatCents(end) });
   }
   const sum = async (sql: string) => (await one<{ v: string }>(q, `select coalesce(sum(${sql}`, [docDate])).v;
   const inKg = (value: string) => formatKg(parseKg(value));
@@ -611,11 +489,18 @@ export async function dayFigures(q: Q, docDate: string): Promise<DayFigures> {
 
 /** What can be chosen on the page of a day, beside the lists every screen has. */
 export async function dayLists(q: Q, docDate: string) {
-  const kilns = await q<{ id: number; run: number | null; woods: number[] | null; since: string | null; status: string }>(
-    `select c.id, b.id as run, c.status, b.start_doc_date::text as since,
+  // The run that was in each kiln on that day, as in runInKiln. It may be finished since.
+  const kilns = await q<{ id: number; run: number | null; open: boolean; woods: number[] | null; since: string | null }>(
+    `select c.id, b.id as run, coalesce(b.status <> 'Closed', false) as open, b.start_doc_date::text as since,
             (select json_agg(s.wood_type_id order by s.id) from batch_species s where s.batch_id = b.id) as woods
-       from chambers c left join production_batches b on b.chamber_id = c.id and b.status <> 'Closed' and not b.reopened
+       from chambers c
+       left join lateral (
+         select id, status, start_doc_date from production_batches
+          where chamber_id = c.id and start_doc_date <= $1::date and not reopened
+            and (status <> 'Closed' or end_doc_date >= $1::date)
+          order by start_doc_date desc, id desc limit 1) b on true
       order by c.id`,
+    [docDate],
   );
   const stock = await q<{ grade_id: number; kg: string; bags: number }>(
     `select l.grade_id, l.bag_weight_kg::text as kg, sum(l.bags_remaining)::float8 as bags

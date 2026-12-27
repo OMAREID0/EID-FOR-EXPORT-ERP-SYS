@@ -17,14 +17,14 @@ type Close = Awaited<ReturnType<typeof getClose>>;
 type Item = Close["checks"][number]["item"];
 type Missing = Close["checks"][number]["missing"][number];
 
-const ITEM: Record<Item, { name: DictKey; to?: string }> = {
-  days: { name: "ckDays", to: "/daily" },
-  drafts: { name: "ckDrafts", to: "/daily" },
-  wood: { name: "ckWood", to: "/wood" },
-  rates: { name: "ckRates", to: "/settings" },
-  assets: { name: "ckAssets", to: "/assets" },
-  runs: { name: "ckRuns", to: "/chambers" },
-  checks: { name: "ckChecks", to: "/settings" },
+const ITEM: Record<Item, { good: DictKey; open: DictKey; to: string }> = {
+  days: { good: "ckDays", open: "ckDaysOpen", to: "/daily" },
+  drafts: { good: "ckDrafts", open: "ckDraftsOpen", to: "/daily" },
+  wood: { good: "ckWood", open: "ckWoodOpen", to: "/wood" },
+  rates: { good: "ckRates", open: "ckRatesOpen", to: "/settings" },
+  assets: { good: "ckAssets", open: "ckAssetsOpen", to: "/assets" },
+  runs: { good: "ckRuns", open: "ckRunsOpen", to: "/chambers" },
+  checks: { good: "ckChecks", open: "ckChecksOpen", to: "/settings" },
 };
 
 function Page() {
@@ -81,8 +81,8 @@ function Inner() {
                 <li key={item} className="text-sm">
                   <p className="flex items-center gap-2">
                     {list.length ? <CircleAlert className="size-4 shrink-0 text-warn" /> : <Check className="size-4 shrink-0 text-ok" />}
-                    <span className={list.length ? "font-medium" : "text-ink-soft"}>{tr(ITEM[item].name)}</span>
-                    {list.length ? <Link to={ITEM[item].to!} className="text-accent">{tr("goThere")}</Link> : null}
+                    <span className={list.length ? "font-medium" : "text-ink-soft"}>{tr(list.length ? ITEM[item].open : ITEM[item].good)}</span>
+                    {list.length ? <Link to={ITEM[item].to} className="text-accent">{tr("goThere")}</Link> : null}
                   </p>
                   {list.length ? (
                     <div className="ms-6 mt-2">

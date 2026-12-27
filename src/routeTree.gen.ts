@@ -23,6 +23,7 @@ import { Route as InventoryRouteImport } from './routes/inventory'
 import { Route as LaborRouteImport } from './routes/labor'
 import { Route as LedgersRouteImport } from './routes/ledgers'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as OpeningRouteImport } from './routes/opening'
 import { Route as ReportsRouteImport } from './routes/reports'
 import { Route as SalesRouteImport } from './routes/sales'
 import { Route as SettingsRouteImport } from './routes/settings'
@@ -104,6 +105,11 @@ const LoginRoute = LoginRouteImport.update({
   path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
+const OpeningRoute = OpeningRouteImport.update({
+  id: '/opening',
+  path: '/opening',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ReportsRoute = ReportsRouteImport.update({
   id: '/reports',
   path: '/reports',
@@ -170,6 +176,7 @@ export interface FileRoutesByFullPath {
   '/labor': typeof LaborRoute
   '/ledgers': typeof LedgersRoute
   '/login': typeof LoginRoute
+  '/opening': typeof OpeningRoute
   '/reports': typeof ReportsRoute
   '/sales': typeof SalesRoute
   '/settings': typeof SettingsRoute
@@ -196,6 +203,7 @@ export interface FileRoutesByTo {
   '/labor': typeof LaborRoute
   '/ledgers': typeof LedgersRoute
   '/login': typeof LoginRoute
+  '/opening': typeof OpeningRoute
   '/reports': typeof ReportsRoute
   '/sales': typeof SalesRoute
   '/settings': typeof SettingsRoute
@@ -223,6 +231,7 @@ export interface FileRoutesById {
   '/labor': typeof LaborRoute
   '/ledgers': typeof LedgersRoute
   '/login': typeof LoginRoute
+  '/opening': typeof OpeningRoute
   '/reports': typeof ReportsRoute
   '/sales': typeof SalesRoute
   '/settings': typeof SettingsRoute
@@ -251,6 +260,7 @@ export interface FileRouteTypes {
     | '/labor'
     | '/ledgers'
     | '/login'
+    | '/opening'
     | '/reports'
     | '/sales'
     | '/settings'
@@ -277,6 +287,7 @@ export interface FileRouteTypes {
     | '/labor'
     | '/ledgers'
     | '/login'
+    | '/opening'
     | '/reports'
     | '/sales'
     | '/settings'
@@ -303,6 +314,7 @@ export interface FileRouteTypes {
     | '/labor'
     | '/ledgers'
     | '/login'
+    | '/opening'
     | '/reports'
     | '/sales'
     | '/settings'
@@ -330,6 +342,7 @@ export interface RootRouteChildren {
   LaborRoute: typeof LaborRoute
   LedgersRoute: typeof LedgersRoute
   LoginRoute: typeof LoginRoute
+  OpeningRoute: typeof OpeningRoute
   ReportsRoute: typeof ReportsRoute
   SalesRoute: typeof SalesRoute
   SettingsRoute: typeof SettingsRoute
@@ -442,6 +455,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/opening': {
+      id: '/opening'
+      path: '/opening'
+      fullPath: '/opening'
+      preLoaderRoute: typeof OpeningRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/reports': {
       id: '/reports'
       path: '/reports'
@@ -530,6 +550,7 @@ const rootRouteChildren: RootRouteChildren = {
   LaborRoute: LaborRoute,
   LedgersRoute: LedgersRoute,
   LoginRoute: LoginRoute,
+  OpeningRoute: OpeningRoute,
   ReportsRoute: ReportsRoute,
   SalesRoute: SalesRoute,
   SettingsRoute: SettingsRoute,

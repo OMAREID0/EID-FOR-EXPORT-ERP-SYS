@@ -135,6 +135,10 @@ describe("closing a month", () => {
     // The notebooks are compared once.
     const april = (await openMonths(b.q))[0]!;
     assert.equal(april.code, "2026-04");
+    // Wood that first came in May is not asked for in April.
+    const mango = await b.id(`select id from wood_types where code = 'mango'`);
+    await postWoodDelivery(b.q, { ...truck, woodTypeId: mango, docDate: "2026-05-05" });
+    assert.deepEqual((await closeChecks(b.q, april)).find((c) => c.item === "wood")!.missing, []);
     assert.deepEqual((await closeChecks(b.q, april)).find((c) => c.item === "runs")!.missing, []);
     await assertBooksSurviveBackup(b.q);
   });

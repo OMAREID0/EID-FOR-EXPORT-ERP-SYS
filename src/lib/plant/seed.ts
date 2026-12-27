@@ -184,10 +184,10 @@ export async function removeDemoMasters(q: Q): Promise<void> {
        and not exists (select 1 from export_shipments e where e.customer_id = c.id)`,
   );
 }
-/** Names the owner typed. "Zero all books" keeps them and empties everything else. */
-const MASTERS: readonly string[] = ["company_settings", "suppliers", "customers", "workers", "bag_types"];
+/** Names the owner typed. Emptying the books keeps them, and removes everything else. */
+const MASTERS: readonly string[] = ["company_settings", "suppliers", "customers", "workers", "bag_types", "packing_items"];
 
-export async function zeroPlantBooks(q: Q): Promise<void> {
+export async function clearMovements(q: Q): Promise<void> {
   await q(`select set_config('app.maintenance', 'on', false)`);
   let replica = false;
   try {
@@ -211,6 +211,11 @@ export async function zeroPlantBooks(q: Q): Promise<void> {
     await q(`select set_config('app.maintenance', 'off', false)`);
   }
   await q(`update chambers set status = 'Available'`);
+  await q(`update packing_items set quantity = 0, value_piastres = 0`);
+}
+
+export async function zeroPlantBooks(q: Q): Promise<void> {
+  await clearMovements(q);
   await q(`update company_settings set demo_seeded = true where id = 1`);
   if (isPlantGoLive()) await removeDemoMasters(q);
   removeAllContainerFiles();

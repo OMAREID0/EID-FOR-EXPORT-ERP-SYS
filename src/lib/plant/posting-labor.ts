@@ -83,10 +83,15 @@ class Shares {
   }
 }
 
-/** Runs of the line that were open on that day. A run closed on the day itself counts. */
-async function runsOfLine(q: Q, line: number, docDate: string, without?: number): Promise<number[]> {
+function kilnsOfLine(line: number) {
   const range = KILN_LINES[line];
   if (!range) throw new PlantError("VALIDATION", "Unknown line.");
+  return range;
+}
+
+/** Runs of the line that were open on that day. A run closed on the day itself counts. */
+async function runsOfLine(q: Q, line: number, docDate: string, without?: number): Promise<number[]> {
+  const range = kilnsOfLine(line);
   const rows = await q<{ id: number }>(
     `select id from production_batches
       where chamber_id between $1 and $2
@@ -99,31 +104,46 @@ async function runsOfLine(q: Q, line: number, docDate: string, without?: number)
   return rows.map((r) => Number(r.id));
 }
 
-/** Split the pay equally over the chosen work, before looking at what is already closed. */
+/** The pay split equally over the chosen work, before looking at what is already closed. */
+type Wanted = {
+  shares: Shares;
+  /** The runs of each line that was chosen. */
+  lines: number[][];
+};
+
 async function wantedShares(
   q: Q,
-  targets: LaborTarget[],
-  docDate: string,
-  pay: Cents,
-  /** A run that is being taken away. */
-  without?: number,
-): Promise<Shares> {
+  { targets, docDate, pay, without, coming = [] }: {
+    targets: LaborTarget[];
+    docDate: string;
+    pay: Cents;
+    /** A run that is being taken away. */
+    without?: number;
+    /** Kilns that are filled later on the same page of the day. */
+    coming?: number[];
+  },
+): Promise<Wanted> {
   const out = new Shares();
+  const lines: number[][] = [];
   const parts = allocateByWeight(targets.map(() => 1n), pay);
   for (const [i, t] of targets.entries()) {
     const part = parts[i]!;
     if (t.kind === "Line") {
       const runs = await runsOfLine(q, t.id!, docDate, without);
-      if (!runs.length) out.add("General", null, part);
-      const each = allocateByWeight(runs.map(() => 1n), part);
+      const { first, last } = kilnsOfLine(t.id!);
+      const later = coming.filter((kiln) => kiln >= first && kiln <= last);
+      const each = allocateByWeight([...runs, ...later].map(() => 1n), part);
       for (const [n, run] of runs.entries()) out.add("Kiln", run, each[n]!);
+      // What belongs to kilns that are still empty waits in factory expense until they start.
+      out.add("General", null, part - each.slice(0, runs.length).reduce((sum, share) => sum + share, 0n));
+      lines.push(runs);
     } else if (t.kind === "Kiln" || t.kind === "Container") {
       out.add(t.kind, t.id!, part);
     } else {
       out.add(t.kind, null, part);
     }
   }
-  return out;
+  return { shares: out, lines };
 }
 
 async function isClosedRun(q: Q, id: number): Promise<boolean> {
@@ -132,9 +152,14 @@ async function isClosedRun(q: Q, id: number): Promise<boolean> {
   return rows[0].status === "Closed";
 }
 
-/** A closed run keeps the wages it already has. What the new pay adds or takes goes to Factory expense. */
-async function keepClosedShares(q: Q, wanted: Shares, held: Shares, sameWork: boolean): Promise<Shares> {
+/**
+ * A closed run keeps the wages it already has. What the new pay adds to it goes to Factory expense.
+ * What it has too much comes off the other kilns of its line first: taken off Factory expense it
+ * would look like a profit.
+ */
+async function keepClosedShares(q: Q, { shares: wanted, lines }: Wanted, held: Shares, sameWork: boolean): Promise<Shares> {
   const out = new Shares();
+  const tooMuch = new Map<number, Cents>();
   const both = new Map<string, Share>();
   for (const share of [...held.list(), ...wanted.list()]) both.set(shareKey(share.target, share.id), share);
   for (const { target, id } of both.values()) {
@@ -150,9 +175,20 @@ async function keepClosedShares(q: Q, wanted: Shares, held: Shares, sameWork: bo
       }
       if (now !== 0n) out.add(target, id, now);
       out.add("General", null, next - now);
+      if (chosen && now > next) tooMuch.set(id!, now - next);
     } else {
       out.add(target, id, next);
     }
+  }
+  for (const runs of lines) {
+    const over = runs.reduce((sum, run) => sum + (tooMuch.get(run) ?? 0n), 0n);
+    if (over === 0n) continue;
+    const open: number[] = [];
+    for (const run of runs) if (!(await isClosedRun(q, run))) open.push(run);
+    const room = open.reduce((sum, run) => sum + out.get("Kiln", run), 0n);
+    const left = allocateByWeight(open.map(() => 1n), room > over ? room - over : 0n);
+    for (const [n, run] of open.entries()) out.add("Kiln", run, left[n]! - out.get("Kiln", run));
+    out.add("General", null, room > over ? over : room);
   }
   return out;
 }
@@ -339,7 +375,9 @@ export async function shareLineWages(q: Q, args: { from: string; createdBy: stri
   for (const day of days) {
     const docDate = day.doc_date.slice(0, 10);
     const held = await heldShares(q, day.id);
-    const wanted = await wantedShares(q, parseLaborTargets(day.targets), docDate, money(day.pay), args.without);
+    const wanted = await wantedShares(q, {
+      targets: parseLaborTargets(day.targets), docDate, pay: money(day.pay), without: args.without,
+    });
     const next = await keepClosedShares(q, wanted, held, true);
     const entry = await correctionDay(q, docDate);
     await withSetting(q, "app.corrects_on", entry.correctsOn ?? "", () =>
@@ -366,6 +404,8 @@ export async function postLaborLog(
     deduction?: string;
     /** What the worker did. Left out: as typed before, or general work. */
     targets?: LaborTarget[];
+    /** Kilns that are filled later on the same page. They get their part of a line's pay then. */
+    coming?: number[];
     notes: string;
     createdBy: string;
   },
@@ -415,7 +455,8 @@ export async function postLaborLog(
   const targets = checkTargets(args.targets ?? parseLaborTargets(existing?.targets ?? ""));
   const held = existing ? await heldShares(q, existing.id) : new Shares();
   const sameWork = existing != null && formatLaborTargets(targets) === existing.targets;
-  const next = await keepClosedShares(q, await wantedShares(q, targets, args.docDate, pay), held, sameWork);
+  const wanted = await wantedShares(q, { targets, docDate: args.docDate, pay, coming: args.coming });
+  const next = await keepClosedShares(q, wanted, held, sameWork);
   // A new day cannot be added to a closed month. A day that is there can still be put right.
   const entry = existing ? await correctionDay(q, args.docDate) : { date: args.docDate, correctsOn: null };
   const kilns = targets.filter((t) => t.kind === "Kiln");
@@ -489,7 +530,7 @@ export async function workerBalances(q: Q, workerId?: number): Promise<{ id: num
   return q(
     `select w.id, w.name,
             ((select coalesce(sum(case direction when 'Credit' then amount else -amount end), 0) from opening_balances
-               where party_type = 'Worker' and party_id = w.id)
+               where party_type = 'Worker' and party_id = w.id and reversed_on is null)
            + (select coalesce(sum(computed_pay), 0) from daily_labor_logs where worker_id = w.id)
            - (select coalesce(sum(amount), 0) from payroll_payouts where worker_id = w.id and reversed_on is null)
             )::numeric(18,2)::text as balance

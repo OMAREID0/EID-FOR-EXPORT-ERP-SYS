@@ -7,6 +7,7 @@ import { Button, Card, CardGrid, DateInput, DropItem, DropMenu, Field, Input, Mo
 import { methodName, type PayMethod } from "@/components/wallet-options";
 import { createSupplier, createWoodType, listWood, saveSupplierPayment, saveWoodCount, saveWoodDelivery } from "@/lib/plant/api";
 import type { CashMethod } from "@/lib/plant/types";
+import { docName } from "@/lib/plant/doc-names";
 import { locName } from "@/lib/plant/i18n";
 import { kgInputToTons, kgPriceToPerTon, perTonToKgPrice } from "@/lib/plant/units";
 import { divAway, formatCents, formatTons, parseCents, parseTons, tonsTimesPrice } from "@/lib/plant/decimal";
@@ -144,7 +145,7 @@ function WoodInner() {
                   <td>{p.doc_date.slice(0, 10)}</td>
                   <td>{p.supplier}</td>
                   <td><Money value={p.amount} /></td>
-                  <td>{methodName(tr, p.payment_method)}{p.notes ? ` · ${p.notes}` : ""}</td>
+                  <td>{[methodName(tr, p.payment_method), p.part_of_purchase ? docName(p.notes)[lang] : p.notes].filter(Boolean).join(" · ")}</td>
                   <td>
                     {p.part_of_purchase ? null : (
                       <RowActions

@@ -2,7 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { z } from "zod";
 import { actor, actorAny, fail, monthZ } from "./api-shared";
-import { inMonth, newestOnly } from "./month-list";
+import { inMonth, newestOnly, paperDay } from "./month-list";
 import {
   CORRECT_KINDS,
   addPurchaseCost,
@@ -139,7 +139,7 @@ export const listSorting = createServerFn({ method: "GET" })
         raw: string;
         raw_ar: string;
       }>(
-        `select b.id, b.doc_date::text as doc_date, b.status, b.input_kg::text as input_kg,
+        `select b.id, ${paperDay("Sorting", "b")}::text as doc_date, b.status, b.input_kg::text as input_kg,
                 b.expected_kg::text as expected_kg, b.good_kg::text as natural, b.dars_kg::text as dars,
                 b.sinn_kg::text as sinn, b.turaab_kg::text as turaab, b.input_value::text as cost,
                 b.labor_cost::text as labor, b.notes,
@@ -151,7 +151,8 @@ export const listSorting = createServerFn({ method: "GET" })
                 coalesce((select string_agg(distinct g.name_ar, '، ') from preparation_inputs i
                             join charcoal_lots l on l.id = i.lot_id join charcoal_grades g on g.id = l.grade_id
                            where i.batch_id = b.id), '') as raw_ar
-           from preparation_batches b where ${inMonth("b.doc_date")} order by b.doc_date desc, b.id desc ${newestOnly()}`,
+           from preparation_batches b where ${inMonth(paperDay("Sorting", "b"))}
+          order by ${paperDay("Sorting", "b")} desc, b.id desc ${newestOnly()}`,
         [data?.month ?? null],
       );
       const hide = !can(s.role, "seeCost");
@@ -210,12 +211,13 @@ export const listPacking = createServerFn({ method: "GET" })
         notes: string;
         replaces_id: number | null;
       }>(
-        `select p.id, p.doc_date::text as doc_date, p.supplier_id, s.name as supplier, p.item_id, i.name as item,
+        `select p.id, ${paperDay("PackingPurchase", "p")}::text as doc_date, p.supplier_id, s.name as supplier, p.item_id, i.name as item,
                 p.quantity, p.total_amount::text as total_amount, p.payment_method, p.notes, p.replaces_id
            from packing_purchases p
            join packing_items i on i.id = p.item_id
            left join suppliers s on s.id = p.supplier_id
-          where p.reversed_on is null and ${inMonth("p.doc_date")} order by p.doc_date desc, p.id desc ${newestOnly()}`,
+          where p.reversed_on is null and ${inMonth(paperDay("PackingPurchase", "p"))}
+          order by ${paperDay("PackingPurchase", "p")} desc, p.id desc ${newestOnly()}`,
         [data?.month ?? null],
       );
       const hide = !can(s.role, "seeCost") && !can(s.role, "seeMoney");

@@ -647,6 +647,7 @@ const PART_NAME: Record<CostPart["kind"], DictKey> = {
   Wages: "wages",
   Bought: "expenses",
   Overhead: "overhead",
+  Before: "partBefore",
 };
 
 export function KilnRuns({ refresh, onReopened }: { refresh: number; onReopened: () => void }) {

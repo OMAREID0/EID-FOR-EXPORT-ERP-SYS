@@ -1,6 +1,6 @@
 import { pendingMigrations } from "../../scripts/migration-plan.mjs";
 import { PGLITE_PARSERS } from "./db-parsers";
-import { ensurePlantDataDir, isPlantDemo } from "./plant/persist";
+import { endWithWindow, ensurePlantDataDir, isPlantDemo } from "./plant/persist";
 
 /** Which database backend is active. */
 export type DbSource = "neon" | "pglite";
@@ -244,6 +244,7 @@ if (typeof window === "undefined" && dbSource === "pglite") {
       console.error("[db] PGLite migration failed:", err);
     });
   } else {
+    endWithWindow();
     globalBoot.__pgBootstrapPromise__ ??= ensureDbReady().catch((err) => {
       globalBoot.__pgBootstrapPromise__ = undefined;
       console.error("[db] PGLite bootstrap failed:", err);

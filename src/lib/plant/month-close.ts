@@ -11,6 +11,7 @@ import { dayStatuses } from "./daily.ts";
 import { localTodayISO } from "./dates.ts";
 import { type Cents, formatCents } from "./decimal.ts";
 import type { Name } from "./doc-names.ts";
+import { accountName } from "./doc-names.ts";
 import { PlantError } from "./errors.ts";
 import type { DictKey } from "./i18n.ts";
 import { CHECK_NAMES, runStructuralChecks } from "./invariants.ts";
@@ -18,7 +19,7 @@ import { signedLine } from "./late-cost.ts";
 import { closePeriod } from "./periods.ts";
 import { audit, money, one, postJournal, type Q, walletBalance, withSetting } from "./posting-core.ts";
 import { percentOf, rateOn } from "./rates.ts";
-import { accountName, balanceSides } from "./report-queries.ts";
+import { balanceSides } from "./report-queries.ts";
 import { ACCOUNTS, SORTED_GRADES, type Wallet, WALLETS } from "./types.ts";
 
 /** A month of the books, from its first day to its last. */
@@ -72,7 +73,8 @@ async function uncountedWood(q: Q, month: Month): Promise<Missing[]> {
            union all select b.start_doc_date from production_batches b join batch_species s on s.batch_id = b.id
                       where s.wood_type_id = t.id) x where d <= $2::date) m
        cross join lateral (select max(doc_date) as day from wood_settlements where wood_type_id = t.id and doc_date <= $2::date) c
-       cross join lateral (select coalesce(sum(tons_remaining), 0) as tons from wood_lots where wood_type_id = t.id) l
+       cross join lateral (select coalesce(sum(tons_remaining), 0) as tons from wood_lots
+                            where wood_type_id = t.id and doc_date <= $2::date) l
       where (l.tons > 0 or m.day >= $1::date) and (c.day is null or c.day < m.day)
       order by t.id`,
     [month.from, month.to],

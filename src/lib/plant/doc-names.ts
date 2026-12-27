@@ -48,3 +48,18 @@ export function docName(kind: string): Name {
     (base.startsWith("Sale ") ? NAMES.SaleCost : base.startsWith("Container ") ? NAMES.ContainerCost : null) ?? { en: base, ar: base };
   return back ? { en: `${name.en}, taken back`, ar: `${name.ar}، ملغي` } : name;
 }
+
+/** The Arabic names are in the accounts themselves. */
+const ACCOUNT_EN: Record<string, string> = {
+  "1100": "Vault", "1110": "Bank", "1120": "Second bank", "1130": "Shop cash box",
+  "1200": "Customers owe", "1210": "Export rebates to receive", "1300": "Wood in the yard", "1350": "Kilns in progress",
+  "1400": "Charcoal in the store", "1410": "Empty bags", "1420": "Containers without an invoice",
+  "1500": "Assets", "1590": "Value the assets lost",
+  "2100": "Owed to suppliers", "2200": "Wages owed", "2300": "Income tax owed",
+  "3000": "Money the owner put in", "3100": "Money the owner took", "3900": "Opening balances",
+  "4100": "Charcoal sold, at its cost", "4150": "Wood count differences", "4160": "Overhead charged to the kilns",
+  "5100": "Wages not of one kiln", "5200": "Factory expenses", "5300": "Costs of containers", "5400": "Bank fees",
+  "5500": "Factory assets, their monthly part", "5510": "Trading assets, their monthly part",
+  "5600": "Office expenses", "5610": "Manager salaries", "5700": "Charcoal count differences", "5710": "Selling costs",
+};
+export const accountName = (code: string, ar: string): Name => ({ en: ACCOUNT_EN[code] ?? code, ar });

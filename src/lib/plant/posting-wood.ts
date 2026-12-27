@@ -168,10 +168,15 @@ export async function settleWoodPile(
   }
   if (rest > 0n) {
     const last = await lastDelivery(q, args.woodTypeId, args.docDate);
-    if (!last && !args.pricePerTon?.trim()) {
-      throw new PlantError("PRICE_NEEDED", "This wood never had a delivery. Type its price per ton.");
-    }
-    const price = last ? money(last.price) : parseCents(args.pricePerTon!);
+    // Before the first truck, found wood costs like the wood he had on the first day.
+    const [had] = await q<{ price: string }>(
+      `select unit_cost::text as price from wood_lots
+        where wood_type_id = $1 and origin = 'Opening' and cancelled_on is null order by id desc limit 1`,
+      [args.woodTypeId],
+    );
+    const typed = last?.price ?? (args.pricePerTon?.trim() || had?.price);
+    if (!typed) throw new PlantError("PRICE_NEEDED", "This wood never had a delivery. Type its price per ton.");
+    const price = parseCents(typed);
     const value = last
       ? divAway(money(last.cost) * rest, tons(last.tons))
       : tonsTimesPrice(rest, price);

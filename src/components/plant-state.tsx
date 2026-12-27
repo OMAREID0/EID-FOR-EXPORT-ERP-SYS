@@ -71,6 +71,7 @@ export function usePlant() {
 }
 
 export function useNav() {
-  const { role } = usePlant();
-  return navFor(role);
+  const { role, boot } = usePlant();
+  // The page of the first day goes when the first month is closed.
+  return navFor(role).filter((item) => item.to !== "/opening" || boot?.opening.open);
 }

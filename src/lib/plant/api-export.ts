@@ -24,6 +24,7 @@ import {
   updateContainerHeader,
   voidContainer,
 } from "./posting";
+import { paperDay } from "./month-list";
 import { can, type Permission } from "./rbac";
 import { getQ, withTx } from "./tx";
 import { CASH_METHODS, CONTAINER_COST_KINDS, CONTAINER_FILE_TYPES, CURRENCIES, type Currency, type Wallet, WALLETS } from "./types";
@@ -359,6 +360,7 @@ const shown = (f: ContainerFigures) => ({
 type InvoiceRow = {
   id: number;
   shipment_id: number;
+  /** The day on the customer's paper, also after a correction. */
   doc_date: string;
   currency: Currency;
   fx_rate: string;
@@ -366,15 +368,14 @@ type InvoiceRow = {
   total_fc: string;
   revenue_egp: string;
   replaces_id: number | null;
-  /** What the customer's paper says, before any correction. */
+  /** The number on it. A correction keeps it. */
   paper_number: number;
-  paper_date: string;
 };
 
-const INVOICES = `select id, plant_paper_number('ExportInvoice', id) as paper_number,
-    plant_day_of('ExportInvoice', id, doc_date)::text as paper_date, shipment_id, doc_date::text as doc_date, currency, fx_rate::text as fx_rate,
-    price_per_ton::text as price_per_ton, total_fc::text as total_fc, revenue_egp::text as revenue_egp, replaces_id
-  from export_invoices where reversed_on is null`;
+const INVOICES = `select i.id, plant_paper_number('ExportInvoice', i.id) as paper_number, i.shipment_id,
+    ${paperDay("ExportInvoice", "i")}::text as doc_date, i.currency, i.fx_rate::text as fx_rate,
+    i.price_per_ton::text as price_per_ton, i.total_fc::text as total_fc, i.revenue_egp::text as revenue_egp, i.replaces_id
+  from export_invoices i where i.reversed_on is null`;
 
 export const listExport = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
@@ -418,7 +419,7 @@ export const listExport = createServerFn({ method: "GET" })
         notes: string;
         replaces_id: number | null;
       }>(
-        `select r.id, r.doc_date::text as doc_date, r.shipment_id, e.container_number, r.amount::text as amount, r.wallet, r.notes,
+        `select r.id, ${paperDay("Rebate", "r")}::text as doc_date, r.shipment_id, e.container_number, r.amount::text as amount, r.wallet, r.notes,
                 r.replaces_id
            from export_rebates r left join export_shipments e on e.id = r.shipment_id
           where r.reversed_on is null order by r.doc_date desc, r.id desc limit 100`,
@@ -518,7 +519,7 @@ export const getContainer = createServerFn({ method: "GET" })
         notes: string;
         replaces_id: number | null;
       }>(
-        `select c.id, c.kind, c.doc_date::text as doc_date, c.amount::text as amount, c.payment_method, c.supplier_id,
+        `select c.id, c.kind, ${paperDay("ContainerCost", "c")}::text as doc_date, c.amount::text as amount, c.payment_method, c.supplier_id,
                 s.name as supplier, w.name as worker, c.notes, c.replaces_id
            from export_container_costs c
            left join suppliers s on s.id = c.supplier_id
@@ -537,9 +538,9 @@ export const getContainer = createServerFn({ method: "GET" })
         notes: string;
         replaces_id: number | null;
       }>(
-        `select id, doc_date::text as doc_date, amount_fc::text as amount_fc, fx_rate::text as fx_rate,
-                cash_egp::text as cash_egp, wallet, notes, replaces_id
-           from export_payments where shipment_id = $1 and reversed_on is null order by doc_date, id`,
+        `select p.id, ${paperDay("ExportPayment", "p")}::text as doc_date, p.amount_fc::text as amount_fc, p.fx_rate::text as fx_rate,
+                p.cash_egp::text as cash_egp, p.wallet, p.notes, p.replaces_id
+           from export_payments p where p.shipment_id = $1 and p.reversed_on is null order by p.doc_date, p.id`,
         [data.id],
       );
       const rebates = await q<{
@@ -550,8 +551,8 @@ export const getContainer = createServerFn({ method: "GET" })
         notes: string;
         replaces_id: number | null;
       }>(
-        `select id, doc_date::text as doc_date, amount::text as amount, wallet, notes, replaces_id
-           from export_rebates where shipment_id = $1 and reversed_on is null order by doc_date, id`,
+        `select r.id, ${paperDay("Rebate", "r")}::text as doc_date, r.amount::text as amount, r.wallet, r.notes, r.replaces_id
+           from export_rebates r where r.shipment_id = $1 and r.reversed_on is null order by r.doc_date, r.id`,
         [data.id],
       );
       const files = await q<{

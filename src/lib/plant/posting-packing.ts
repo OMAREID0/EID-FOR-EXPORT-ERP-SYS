@@ -295,6 +295,33 @@ async function loadPurchase(q: Q, id: number) {
   return { itemId: row.item_id, quantity: Number(row.quantity), total: BigInt(row.total) };
 }
 
+/* ─────────────── bags he had on the first day ─────────────── */
+
+export async function addOpeningBags(
+  q: Q,
+  args: { docDate: string; documentId: number; itemId: number; quantity: number; value: Cents },
+) {
+  if (!Number.isInteger(args.quantity) || args.quantity <= 0) {
+    throw new PlantError("INVALID_QTY", "Type a whole number of bags.");
+  }
+  const item = await loadItem(q, args.itemId);
+  const source = { docDate: args.docDate, sourceType: "OpeningStock", sourceId: args.documentId };
+  await moveItem(q, source, { itemId: item.id, kind: "Bought", quantity: args.quantity, value: args.value });
+}
+
+export async function takeBackOpeningBags(
+  q: Q,
+  args: { docDate: string; documentId: number; itemId: number; quantity: number; value: Cents; createdBy: string; reason: string },
+) {
+  const item = await loadItem(q, args.itemId);
+  if (item.quantity < args.quantity) {
+    throw new PlantError("STOCK_USED", `${args.quantity - item.quantity} of these bags were already used.`);
+  }
+  const source = { docDate: args.docDate, sourceType: "OpeningStock", sourceId: args.documentId };
+  await moveItem(q, source, { itemId: item.id, kind: "Reversal", quantity: -args.quantity, value: -args.value });
+  await revalueItem(q, item.id, args);
+}
+
 /* ─────────────── a price put right after bags were used ─────────────── */
 
 type Lot = { quantity: number; value: Cents };
@@ -320,6 +347,9 @@ function valueOf(shelf: Shelf, change: number): Cents {
   const back = Math.min(change, shelf.missed?.quantity ?? 0);
   return (back > 0 ? atPrice(shelf.missed!, back) : 0n) + atPrice(price, change - back);
 }
+
+/** Documents that bring bags in. What they cost is their own. */
+const CAME_IN = new Set(["PackingPurchase", "PackingFromCharcoal", "OpeningStock"]);
 
 type HeldBags = Lot & { sourceType: string; sourceId: number; kind: MoveKind; day: string; was: Cents };
 
@@ -382,7 +412,7 @@ async function revalueItem(q: Q, itemId: number, entry: PurchaseEntry) {
 
   for (const doc of held.values()) {
     const cost = doc.was - doc.value;
-    if (cost === 0n || doc.sourceType === "PackingPurchase" || doc.sourceType === "PackingFromCharcoal") continue;
+    if (cost === 0n || CAME_IN.has(doc.sourceType)) continue;
     const source = { docDate: entry.docDate, sourceType: doc.sourceType, sourceId: doc.sourceId };
     await moveItem(q, source, { itemId, kind: doc.kind, quantity: 0, value: -cost });
     await chargeBags(q, doc, cost, entry);

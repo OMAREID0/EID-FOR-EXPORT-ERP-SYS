@@ -17,7 +17,8 @@ describe("backup checksum", () => {
     );
   });
 
-  it("still accepts a legacy dump with no seal", () => {
-    assertBackupChecksum({ suppliers: [] });
+  it("still accepts a legacy dump with no seal, and nothing that is not a dump", () => {
+    assertBackupChecksum({ suppliers: [], company_settings: [], journal_entries: [] });
+    assert.throws(() => assertBackupChecksum({ suppliers: [] }), /not a backup file/);
   });
 });

@@ -515,10 +515,13 @@ export function PageStack({
   children,
   className,
   roomy,
+  locked,
 }: {
   children: ReactNode;
   className?: string;
   roomy?: boolean;
+  /** Nothing on the page can be typed or clicked. Left out: the page is never locked. */
+  locked?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -563,11 +566,12 @@ export function PageStack({
       mo.disconnect();
     };
   }, []);
-  return (
+  const page = (
     <div ref={ref} className={cn(roomy ? "page-stack-roomy" : "page-stack", className)}>
       {children}
     </div>
   );
+  return locked === undefined ? page : <fieldset disabled={locked} className="contents">{page}</fieldset>;
 }
 
 export function PageHead({

@@ -14,6 +14,7 @@ import { correctionDay } from "./periods.ts";
 import {
   type DeliveryArgs,
   type PurchaseArgs,
+  charcoalIsUsed,
   correctUsedDelivery,
   correctUsedPurchase,
   deliveryIsUsed,
@@ -44,7 +45,13 @@ import {
   takeBackExportInvoice,
   takeBackExportPayment,
 } from "./posting-export.ts";
-import { type PackingPurchaseArgs, correctPackingPurchase, reversePackingPurchase } from "./posting-packing.ts";
+import {
+  type PackingPurchaseArgs,
+  correctPackingPurchase,
+  reversePackingPurchase,
+  takeBackOpeningBags,
+} from "./posting-packing.ts";
+import { takeBackFullKiln } from "./posting-prod.ts";
 import { type SaleArgs, dustPercentOf, postSale, refreshSalePaid, reverseSale } from "./posting-sales.ts";
 import { reverseSortingOrder } from "./posting-sort.ts";
 
@@ -69,12 +76,15 @@ const TABLES = {
   Transfer: "cash_transfers",
   BankFee: "bank_fees",
   Asset: "fixed_assets",
+  Opening: "opening_balances",
+  OpeningStock: "opening_items",
 } as const;
 
 export type CorrectKind = keyof typeof TABLES;
 export const CORRECT_KINDS = Object.keys(TABLES) as [CorrectKind, ...CorrectKind[]];
 
 type Entry = { docDate: string; createdBy: string; reason: string };
+type TakeBack = Entry & { id: number };
 
 /** Money received with an invoice, or paid with a purchase, belongs to that document. */
 function partOfAnother(what: string): never {
@@ -184,6 +194,9 @@ async function undo(q: Q, kind: CorrectKind, id: number, entry: Entry, cancellin
       await takeOutOfRun(q, cost, entry.docDate);
       return reverseEntries(q, { ...entry, sourceType: LEDGER_NAME.RunCost!, sourceId: id });
     }
+    case "OpeningStock":
+      return takeBackOpeningItem(q, args);
+    case "Opening":
     case "CustomerPayment":
     case "Payroll":
     case "OwnerMove":
@@ -192,6 +205,38 @@ async function undo(q: Q, kind: CorrectKind, id: number, entry: Entry, cancellin
     case "BankFee":
       return reverseEntries(q, { ...entry, sourceType: kind, sourceId: id });
   }
+}
+
+/** Something he had on the first day. It can only go back while nothing of it was used. */
+async function takeBackOpeningItem(q: Q, args: TakeBack) {
+  const item = await one<{ kind: "Wood" | "Kiln" | "Charcoal" | "Bags"; ref_id: number; quantity: string; value: string }>(
+    q,
+    `select kind, ref_id, quantity::text as quantity, value::text as value from opening_items where id = $1`,
+    [args.id],
+  );
+  const value = money(item.value);
+  if (item.kind === "Wood") {
+    const lot = await one<{ whole: boolean }>(
+      q,
+      `select tons_remaining = tons_original and value_piastres = $2::bigint as whole from wood_lots where id = $1 for update`,
+      [item.ref_id, value.toString()],
+    );
+    if (!lot.whole) throw new PlantError("STOCK_USED", "Some of this wood was already used or counted.");
+    await q(`update wood_lots set tons_remaining = 0, value_piastres = 0, cancelled_on = $2 where id = $1`, [item.ref_id, args.docDate]);
+  } else if (item.kind === "Charcoal") {
+    if (await charcoalIsUsed(q, item.ref_id, value)) {
+      throw new PlantError("STOCK_USED", "Some of this charcoal was already used or counted.");
+    }
+    await q(
+      `update charcoal_lots set bags_remaining = 0, tons_remaining = 0, value_piastres = 0, cancelled_on = $2 where id = $1`,
+      [item.ref_id, args.docDate],
+    );
+  } else if (item.kind === "Kiln") {
+    await takeBackFullKiln(q, { batchId: item.ref_id, docDate: args.docDate, userId: args.createdBy });
+  } else {
+    await takeBackOpeningBags(q, { ...args, documentId: args.id, itemId: item.ref_id, quantity: Number(item.quantity), value });
+  }
+  await reverseEntries(q, { ...args, sourceType: "OpeningStock", sourceId: args.id });
 }
 
 type Posted = { id: number };
@@ -213,14 +258,15 @@ async function replace<A extends NewArgs, R extends Posted>(
     const replay = await findNonceId(q, table as Parameters<typeof findNonceId>[1], nonce);
     if (replay != null) return { id: replay } as R;
   }
-  const old = await one<{ doc_date: string; reversed_on: string | null }>(
+  const old = await one<{ doc_date: string; reversed_on: string | null; notebook: string | null }>(
     q,
-    `select doc_date::text as doc_date, reversed_on::text as reversed_on from ${table} where id = $1 for update`,
+    `select doc_date::text as doc_date, reversed_on::text as reversed_on, to_jsonb(d) ->> 'source_note' as notebook
+       from ${table} d where id = $1 for update`,
     [id],
   );
   if (old.reversed_on) throw new PlantError("ALREADY_REVERSED", "This document was already corrected or cancelled.");
   const day = await correctionDay(q, old.doc_date.slice(0, 10));
-  const heldFor = day.correctsOn ?? (await correctedDate(q, kind, id));
+  const heldFor = (await correctedDate(q, kind, id)) ?? day.correctsOn;
   const reason = args.reason?.trim() || (next ? "Typed wrong" : "Cancelled");
   const entry: Entry = { docDate: day.date, createdBy, reason };
   const paid = kind === "CharcoalPurchase" || kind === "PackingPurchase" || kind === "Sale"
@@ -242,8 +288,11 @@ async function replace<A extends NewArgs, R extends Posted>(
     const newDay = await correctionDay(q, next.args.docDate);
     const sameDay = next.ownUndo || next.args.docDate === old.doc_date.slice(0, 10);
     const correctsOn = newDay.correctsOn ?? (sameDay ? heldFor : null);
-    const posted = await withSetting(q, "app.corrects_on", correctsOn ?? "", () =>
-      withSetting(q, "app.fees_before", feesBefore, () => next.post(q, { ...next.args, docDate: newDay.date }, entry)),
+    // It stands on the same page of the same notebook.
+    const posted = await withSetting(q, "app.source_note", old.notebook ?? "", () =>
+      withSetting(q, "app.corrects_on", correctsOn ?? "", () =>
+        withSetting(q, "app.fees_before", feesBefore, () => next.post(q, { ...next.args, docDate: newDay.date }, entry)),
+      ),
     );
     await q(`update ${table} set replaces_id = $2 where id = $1`, [posted.id, id]);
     return posted;

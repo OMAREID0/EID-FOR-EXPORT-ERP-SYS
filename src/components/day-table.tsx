@@ -4,6 +4,7 @@ import {
   type Choice,
   choicesFor,
   type DayContext,
+  knownNames,
   lineTotal,
   problemText,
   warningText,
@@ -23,6 +24,7 @@ import {
   SECTION_NAME,
 } from "@/lib/plant/day-rows";
 import { formatCents, groupThousands } from "@/lib/plant/decimal";
+import type { DictKey } from "@/lib/plant/i18n";
 import { cn } from "@/lib/utils";
 import { Plus, X } from "lucide-react";
 import { useId } from "react";
@@ -37,6 +39,17 @@ function Pick({ value, choices, label, onChange }: { value: string; choices: Cho
       {known ? null : <option value={value}>—</option>}
       {choices.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
     </select>
+  );
+}
+
+/** A name typed from the notebook. The ones that are known already are offered. */
+function NameInput({ value, names, label, onChange }: { value: string; names: string[]; label: string; onChange: (value: string) => void }) {
+  const id = useId();
+  return (
+    <>
+      <Input className="day-cell w-44" aria-label={label} list={id} value={value} onChange={(e) => onChange(e.target.value)} />
+      <datalist id={id}>{names.map((name) => <option key={name} value={name} />)}</datalist>
+    </>
   );
 }
 
@@ -93,6 +106,9 @@ function Cell({ c, section, field, row, onChange }: {
   if (field.kind === "pick") return <Pick value={value} choices={choicesFor(c, section, field.key, row)} label={label} onChange={onChange} />;
   if (field.kind === "tick") {
     return <input type="checkbox" aria-label={label} checked={value === "1"} onChange={(e) => onChange(e.target.checked ? "1" : "")} />;
+  }
+  if (field.kind === "name") {
+    return <NameInput value={value} label={label} names={knownNames(c, section, row)} onChange={onChange} />;
   }
   const bag = field.key === "average" ? c.boot.bagTypes.find((b) => String(b.id) === row.bag)?.weight_kg : null;
   return (
@@ -206,5 +222,33 @@ export function DayTable({ c, section, page, said, onChange }: {
         </table>
       </form>
     </Card>
+  );
+}
+
+/** Everything the books said, in one place, with its section and line. */
+export function DaySaid({ c, result, empty }: { c: DayContext; result: Said; empty: readonly DaySection[] }) {
+  const { tr } = c;
+  const place = (x: DayProblem | DayWarning) => {
+    const rows = (c.body[x.section]?.rows ?? []).filter((r) => !isBlank(x.section, r));
+    const line = rows.findIndex((r) => r.key === x.key) + 1;
+    return [tr(SECTION_NAME[x.section]), line ? tr("lineIs").replace("{n}", String(line)) : ""].filter(Boolean).join(" · ");
+  };
+  const list = (title: DictKey, tone: string, rows: { at: string; section: DaySection; text: string }[]) =>
+    rows.length ? (
+      <div className="mb-4 text-sm">
+        <p className={cn("mb-2 font-medium", tone)}>{tr(title)}</p>
+        <ul className="space-y-1">
+          {rows.map((r, i) => <li key={i}><a href={`#day-${r.section}`}>{r.at}</a>: {r.text}</li>)}
+        </ul>
+      </div>
+    ) : null;
+  return (
+    <>
+      {list("dayProblems", "text-danger", result.problems.map((p) => ({ at: place(p), section: p.section, text: problemText(tr, p) })))}
+      {list("dayLook", "text-warn", result.warnings.map((w) => ({ at: place(w), section: w.section, text: warningText(tr, w) })))}
+      {empty.length ? (
+        <p className="mb-4 text-sm text-ink-soft">{tr("emptySections")}: {empty.map((s) => tr(SECTION_NAME[s])).join("، ")}</p>
+      ) : null}
+    </>
   );
 }

@@ -15,8 +15,11 @@ extraResources:
     to: nitro
 npmRebuild: false
 nodeGypRebuild: false
+# en-GB writes 10 March as 10/03 in the date boxes (desktop/main.mjs asks for it). Without its file
+# they fall back to 03/10.
 electronLanguages:
   - en-US
+  - en-GB
 win:
   icon: desktop/icon.ico
   target:

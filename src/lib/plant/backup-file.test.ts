@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { bringScansBack, backupState, listBackupFiles, readBackupFile, saveBackup, saveBeforeRestore } from "./backup-file.ts";
 import { backupBooks, restoreBooks } from "./backup-tables.ts";
+import { postOpening } from "./posting.ts";
 import { makeTestDb } from "./test-db.ts";
+import { ACCOUNTS } from "./types.ts";
 
 function folders() {
   const root = mkdtempSync(join(tmpdir(), "plant-backup-"));
@@ -19,6 +21,10 @@ function folders() {
 async function books() {
   const { q } = await makeTestDb();
   await q(`insert into suppliers (name) values ('Kept supplier')`);
+  await postOpening(q, {
+    partyType: "Vault", partyId: null, accountCode: ACCOUNTS.CashVault, docDate: "2026-01-01", amount: 5_000_00n, direction: "Debit",
+    createdBy: "test",
+  });
   const dump = (await backupBooks(q)) as Record<string, unknown>;
   // One scanned paper, as the export screen stores it.
   const withScan = { ...dump, export_container_files: [{ shipment_id: 7, stored_name: "3" }] };
@@ -51,6 +57,34 @@ describe("backup files", () => {
     assert.ok(names.some((s) => s.name === "Kept supplier"));
   });
 
+  it("leaves the files on the disk alone on a new PC, and brings the scans when the books are back", async () => {
+    const { place, root } = folders();
+    const { withScan } = await books();
+    const dump = await seal(withScan);
+    saveBackup(dump, place, { now: new Date(2026, 2, 10, 20, 0, 0) });
+    // The new PC has empty books. The owner chooses the disk of the old one.
+    const here = { folder: join(root, "new", "backups"), second: place.second, scans: join(root, "new", "scans") };
+    const empty = (await backupBooks((await makeTestDb()).q)) as Record<string, unknown>;
+    const first = saveBackup(empty, here, { now: new Date(2026, 2, 11, 9, 0, 0) });
+    assert.equal(first.error, null);
+    assert.match(first.secondError!, /still empty, so the files in .*usb were left/);
+    assert.deepEqual(listBackupFiles(place.second).map((f) => f.at.slice(5, 10)), ["03-10"]);
+    // He picks the file itself, so the program did not know where its scans are. The next backup finds them.
+    const next = saveBackup(dump, here, { now: new Date(2026, 2, 11, 21, 0, 0) });
+    assert.equal(next.secondError, null);
+    assert.equal(readFileSync(join(here.scans, "7", "3"), "utf8"), "a scanned invoice");
+  });
+
+  it("does not take another file for the books", async () => {
+    const { place } = folders();
+    const { q, dump } = await books();
+    saveBackup(dump, place);
+    for (const file of [JSON.parse(readFileSync(join(place.folder, "last-backup.json"), "utf8")), { goodAt: null }, []]) {
+      await assert.rejects(() => restoreBooks(q, file), /not a backup file/);
+    }
+    assert.equal((await q(`select 1 from journal_entries`)).length, 1);
+  });
+
   it("writes nothing new when the books did not change, and says it is a backup of today", async () => {
     const { place } = folders();
     const { dump } = await books();
@@ -66,26 +100,78 @@ describe("backup files", () => {
     assert.equal(listBackupFiles(place.second).length, 1);
   });
 
-  it("says when the second folder is not there, and keeps the date of the last good backup", async () => {
+  it("still saves on this PC when the second folder is not there, and says so", async () => {
     const { place, root } = folders();
-    const { dump } = await books();
+    const { q, dump } = await books();
     const good = saveBackup(dump, place, { now: new Date(2026, 0, 1, 20, 0, 0) });
+    assert.equal(good.secondAt, good.goodAt);
     renameSync(place.second, join(root, "unplugged"));
-    const failed = saveBackup({ ...dump }, place, { now: new Date(2026, 0, 2, 20, 0, 0), onlyIfChanged: true });
-    assert.match(failed.error!, /second backup folder is not there/);
-    assert.equal(failed.goodAt, good.goodAt);
-    assert.deepEqual(backupState(place.folder), failed);
-    // Plugged in again, the next one is good.
+    // The books go on without the USB disk.
+    await q(`insert into suppliers (name) values ('Came later')`);
+    const later = (await backupBooks(q)) as Record<string, unknown>;
+    const alone = saveBackup(later, place, { now: new Date(2026, 0, 2, 20, 0, 0), onlyIfChanged: true });
+    assert.equal(alone.error, null);
+    assert.equal(alone.goodAt, new Date(2026, 0, 2, 20, 0, 0).toISOString());
+    assert.match(alone.secondError!, /second backup folder is not there/);
+    assert.equal(alone.secondAt, good.goodAt);
+    assert.deepEqual(backupState(place.folder), alone);
+    assert.equal(listBackupFiles(place.folder).length, 2);
+    // Plugged in again: the file goes there too, although the books did not change since.
     renameSync(join(root, "unplugged"), place.second);
-    assert.equal(saveBackup(dump, place, { now: new Date(2026, 0, 3, 20, 0, 0) }).error, null);
+    const back = saveBackup(later, place, { now: new Date(2026, 0, 3, 20, 0, 0), onlyIfChanged: true });
+    assert.deepEqual([back.error, back.secondError, back.file], [null, null, alone.file]);
+    assert.equal(listBackupFiles(place.folder).length, 2);
+    assert.equal(readBackupFile(place.second, listBackupFiles(place.second)[0]!.name).checksum, later.checksum);
   });
 
-  it("says when a scanned paper is lost", async () => {
+  it("still saves in the second folder when this PC cannot take the file", async () => {
+    const { place, root } = folders();
+    const { dump } = await books();
+    // A file stands where the backups folder should be.
+    writeFileSync(join(root, "blocked"), "");
+    const state = saveBackup(dump, { ...place, folder: join(root, "blocked", "backups") });
+    assert.ok(state.error);
+    assert.equal(state.secondError, null);
+    assert.equal(listBackupFiles(place.second).length, 1);
+  });
+
+  it("says when a scanned paper is lost, and goes on with the books", async () => {
     const { place } = folders();
     const { withScan } = await books();
     rmSync(join(place.scans, "7", "3"));
-    const state = saveBackup(await seal(withScan), place);
-    assert.match(state.error!, /missing on this PC: 7\/3/);
+    const dump = await seal(withScan);
+    for (const [month, day] of [[1, 5], [1, 6], [3, 20]] as const) saveBackup(dump, place, { now: new Date(2026, month - 1, day, 20, 0, 0) });
+    const state = backupState(place.folder);
+    assert.equal(state.error, null);
+    assert.match(state.secondError!, /missing on this PC: 7\/3/);
+    assert.equal(state.secondAt, state.goodAt);
+    // The old files are still cleared away.
+    assert.deepEqual(listBackupFiles(place.second).map((f) => f.at.slice(5, 10)), ["03-20", "01-06"]);
+  });
+
+  it("knows which of two files of the same second is the later one", async () => {
+    const { place } = folders();
+    const { q, dump } = await books();
+    const now = new Date(2026, 2, 10, 21, 0, 0);
+    saveBackup(dump, place, { now });
+    await q(`insert into suppliers (name) values ('Came later')`);
+    const later = (await backupBooks(q)) as Record<string, unknown>;
+    const { file } = saveBackup(later, place, { now });
+    assert.equal(listBackupFiles(place.folder)[0]!.name, file);
+    // Of an old month only the last file stays, and that is the later one.
+    saveBackup(dump, place, { now: new Date(2026, 4, 1, 21, 0, 0) });
+    assert.deepEqual(listBackupFiles(place.folder).map((f) => f.name), ["erp-20260501-210000.json.gz", file]);
+  });
+
+  it("says in plain words that the disk is full, and leaves no half file", { skip: !existsSync("/dev/full") }, async () => {
+    const { place } = folders();
+    const { dump } = await books();
+    // Whatever is written to this name does not fit.
+    symlinkSync("/dev/full", join(place.second, "erp-20260310-210000.json.gz.part"));
+    const state = saveBackup(dump, place, { now: new Date(2026, 2, 10, 21, 0, 0) });
+    assert.equal(state.error, null);
+    assert.match(state.secondError!, /There is no room left in .*usb/);
+    assert.deepEqual(readdirSync(place.second), []);
   });
 
   it("never replaces a paper that is already in the second folder", async () => {

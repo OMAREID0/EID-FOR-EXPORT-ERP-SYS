@@ -10,13 +10,17 @@ import {
   closeSync,
   existsSync,
   mkdirSync,
+  renameSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { copyBeforeUpgrade, isOlderThanBooks, versionOfBooks } from "./books-version.mjs";
 import { acquirePlantLock } from "./file-lock.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DESKTOP_PORT, plantPaths, PRODUCT_NAME } from "./data-dir.mjs";
+import { HOST, serverEnv, serverUrl } from "./server-env.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PACKAGED = app.isPackaged;
@@ -47,6 +51,8 @@ mkdirSync(paths.logs, { recursive: true });
 
 let child = null;
 let mainWindow = null;
+/** The address of the books, once they are open. */
+let url = null;
 let lockFd = null;
 /** Only this window may ask the server for the last backup. */
 const CLOSE_TOKEN = randomBytes(24).toString("hex");
@@ -82,80 +88,119 @@ function serverEntry() {
   return join(process.cwd(), ".output", "server", "index.mjs");
 }
 
-function waitPort(port, host, timeoutMs = 20000) {
-  const start = Date.now();
-  return new Promise((resolve, reject) => {
-    const attempt = () => {
-      const s = createConnection({ port, host }, () => {
-        s.end();
-        resolve(true);
-      });
-      s.on("error", () => {
-        s.destroy();
-        if (Date.now() - start > timeoutMs) {
-          reject(new Error("Desktop server did not start. Check logs in the data folder."));
-        } else {
-          setTimeout(attempt, 150);
-        }
-      });
-    };
-    attempt();
+const both = (ar, en) => `${ar}\n${en}`;
+
+function answers(port) {
+  return new Promise((resolve) => {
+    const socket = createConnection({ port, host: HOST });
+    socket.once("connect", () => {
+      socket.end();
+      resolve(true);
+    });
+    socket.once("error", () => {
+      socket.destroy();
+      resolve(false);
+    });
   });
+}
+
+/** The first start on a slow PC, with a virus scan, can take a while. */
+async function waitForServer(port, timeoutMs = 90_000) {
+  const end = Date.now() + timeoutMs;
+  while (!(await answers(port))) {
+    if (child?.exitCode != null || Date.now() > end) {
+      throw new Error(both(
+        "البرنامج لم يبدأ. التفاصيل في مجلد logs داخل مجلد البيانات.",
+        "The program did not start. See the logs folder in the data folder.",
+      ));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+}
+
+const LOG_LIMIT = 5_000_000;
+
+/** The log of the server. The one before it is kept once, so it never fills the disk. */
+function openLog() {
+  const file = join(paths.logs, "server.log");
+  try {
+    if (statSync(file, { throwIfNoEntry: false })?.size > LOG_LIMIT) renameSync(file, join(paths.logs, "server-before.log"));
+  } catch {
+    /* the old log stays */
+  }
+  return (text) => {
+    try {
+      writeFileSync(file, text, { flag: "a" });
+    } catch {
+      /* a full disk must not stop the books */
+    }
+  };
+}
+
+/** A new version changes the tables of the books, so the books are copied before it opens them. */
+function prepareBooks(log) {
+  if (isOlderThanBooks(paths.plant, VERSION)) {
+    const books = versionOfBooks(paths.plant);
+    throw new Error(both(
+      `هذه الدفاتر فتحها إصدار أحدث (${books}). هذا الإصدار ${VERSION}. افتح البرنامج الأحدث.`,
+      `These books were opened by a newer version (${books}). This one is ${VERSION}. Open the newer program.`,
+    ));
+  }
+  try {
+    const copy = copyBeforeUpgrade({ root: paths.root, plant: paths.plant, version: VERSION });
+    if (copy) log(`[desktop] books copied to ${copy}\n`);
+  } catch (err) {
+    throw new Error(both(
+      "لم نستطع نسخ الدفاتر قبل التحديث، لذلك لم يتغير شيء. وفّر مساحة على القرص ثم افتح البرنامج مرة أخرى.",
+      "The books could not be copied before the update, so nothing was changed. Make some room on the disk and open the program again.",
+    ) + `\n\n${err instanceof Error ? err.message : err}`);
+  }
 }
 
 async function startApi() {
   const entry = serverEntry();
-  const port = String(process.env.PLANT_DESKTOP_PORT || DESKTOP_PORT);
-  const host = "127.0.0.1";
+  const port = Number(process.env.PLANT_DESKTOP_PORT || DESKTOP_PORT);
   if (!existsSync(entry)) {
     throw new Error(
       `Server bundle missing (${entry}). Build with npm run desktop:build first.`,
     );
   }
-  const logFile = join(paths.logs, "server.log");
-  const env = {
-    ...process.env,
-    ELECTRON_RUN_AS_NODE: "1",
-    PLANT_DESKTOP: "1",
-    PLANT_GO_LIVE: "1",
-    PLANT_DATA_DIR: paths.plant,
-    PLANT_ROOT: paths.root,
-    PLANT_FILES_DIR: paths.files,
-    PLANT_EXE_DIR: exeDir(),
-    PLANT_CLOSE_TOKEN: CLOSE_TOKEN,
-    HOST: host,
-    PORT: port,
-    NITRO_HOST: host,
-    NITRO_PORT: port,
-    NODE_ENV: "production",
-  };
+  // Two servers on the same books would damage them. One that lost its window ends by itself.
+  for (let tries = 0; await answers(port); tries += 1) {
+    if (tries < 20) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      continue;
+    }
+    throw new Error(both(
+      "نسخة قديمة من البرنامج ما زالت تعمل في الخلفية. أعد تشغيل الكمبيوتر ثم افتح البرنامج.",
+      "An old copy of the program still runs in the background. Restart the PC, then open the program.",
+    ));
+  }
+  const log = openLog();
+  prepareBooks(log);
   child = spawn(process.execPath, [entry], {
-    env,
+    env: serverEnv({ paths, exeDir: exeDir(), version: VERSION, closeToken: CLOSE_TOKEN, windowPid: process.pid, port }),
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
-  const log = (buf) => {
-    try {
-      writeFileSync(logFile, buf, { flag: "a" });
-    } catch {
-      /* ignore */
-    }
-  };
   child.stdout?.on("data", log);
   child.stderr?.on("data", log);
   child.on("exit", (code) => {
-    if (mainWindow && !mainWindow.isDestroyed() && code && code !== 0) {
-      dialog.showErrorBox(PRODUCT_NAME, `Local books server exited (${code}). See logs in the data folder.`);
+    if (url && code && mainWindow && !mainWindow.isDestroyed()) {
+      dialog.showErrorBox(PRODUCT_NAME, both(
+        "توقف البرنامج. أغلقه وافتحه مرة أخرى. ما رحّلته محفوظ.",
+        `The program stopped (${code}). Close it and open it again. What was posted is kept.`,
+      ));
     }
   });
-  await waitPort(Number(port), host);
-  return `http://${host}:${port}`;
+  await waitForServer(port);
+  return serverUrl(port);
 }
 
 const TITLE = `${PRODUCT_NAME} ${VERSION}`;
 
 /** What went wrong, or null. The server makes no new file when the books did not change. */
-async function lastBackup(url) {
+async function lastBackup() {
   // The day page keeps what was typed in the last moment.
   await mainWindow.webContents.executeJavaScript(`window.dispatchEvent(new Event("plant-closing"))`).catch(() => undefined);
   await new Promise((resolve) => setTimeout(resolve, 400));
@@ -169,16 +214,17 @@ async function lastBackup(url) {
 }
 
 /** The window waits for the backup before it goes, and says so when it failed. */
-function backupBeforeClosing(url) {
+function backupBeforeClosing() {
   let saving = false;
   let done = false;
   mainWindow.on("close", (event) => {
-    if (done || !child || child.exitCode != null) return;
+    // Closed while it was still opening: there is nothing to save yet.
+    if (done || !url || !child || child.exitCode != null) return;
     event.preventDefault();
     if (saving) return;
     saving = true;
     mainWindow.setTitle(`${TITLE} — جاري حفظ نسخة احتياطية… Saving a backup…`);
-    lastBackup(url)
+    lastBackup()
       .catch((err) => (err instanceof Error ? err.message : String(err)))
       .then((error) => {
         saving = false;
@@ -203,7 +249,12 @@ function backupBeforeClosing(url) {
   });
 }
 
-function createWindow(url) {
+/** What stands in the window until the books are open. */
+const OPENING = `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8">
+<body style="margin:0;height:100vh;display:grid;place-content:center;text-align:center;background:#14110f;color:#efe7da;font:20px 'Segoe UI',sans-serif">
+<p style="margin:0">جاري فتح الدفاتر…</p><p dir="ltr" style="margin:8px 0 0;font-size:15px;opacity:.65">Opening the books…</p></body></html>`)}`;
+
+function createWindow() {
   mainWindow = new BrowserWindow({
     title: TITLE,
     width: 1280,
@@ -220,11 +271,11 @@ function createWindow(url) {
     },
   });
   mainWindow.once("ready-to-show", () => mainWindow?.show());
-  backupBeforeClosing(url);
+  backupBeforeClosing();
   mainWindow.on("closed", () => {
     mainWindow = null;
   });
-  return mainWindow.loadURL(url);
+  return mainWindow.loadURL(OPENING);
 }
 
 function stopChild() {
@@ -275,16 +326,17 @@ if (!gotLock) {
   });
   app.whenReady().then(async () => {
     if (!takeFileLock()) {
-      dialog.showErrorBox(
-        PRODUCT_NAME,
-        "eid erp is already open, or another copy is using this data folder.\nClose the other window first.",
-      );
+      dialog.showErrorBox(PRODUCT_NAME, both(
+        "البرنامج مفتوح بالفعل، أو نسخة أخرى تستعمل نفس مجلد البيانات. أغلق النافذة الأخرى أولًا.",
+        "The program is already open, or another copy uses the same data folder. Close the other window first.",
+      ));
       app.quit();
       return;
     }
     try {
-      const url = await startApi();
-      await createWindow(url);
+      await createWindow();
+      url = await startApi();
+      await mainWindow?.loadURL(url);
     } catch (err) {
       dialog.showErrorBox(PRODUCT_NAME, err instanceof Error ? err.message : String(err));
       app.quit();

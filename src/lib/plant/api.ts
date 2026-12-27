@@ -10,3 +10,5 @@ export * from "./api-report-list";
 export * from "./api-daily";
 export * from "./api-close";
 export * from "./api-backup";
+export * from "./api-opening";
+export * from "./api-account";

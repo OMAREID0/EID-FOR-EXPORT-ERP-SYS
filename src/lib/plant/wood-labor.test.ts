@@ -351,6 +351,29 @@ describe("wages reach the work that was done", () => {
     await assertBooksSurviveBackup(f.q);
   });
 
+  it("never looks like a profit when a kiln starts after another one of its line was closed", async () => {
+    const f = await factory();
+    const line: LaborTarget[] = [{ kind: "Line", id: 1 }];
+    const first = await load(f, 1, "5", "2026-03-02");
+    const second = await load(f, 2, "5", "2026-03-02");
+    await f.day("2026-03-05", line);
+    await close(f.q, first.id, "2026-03-06");
+    // Kiln 3 was typed late. The closed run keeps its 150, and the other two share the rest.
+    const { ids: [third] } = await startLine(f.q, {
+      chamberIds: [3], species: [{ woodTypeId: f.wood, tons: "5" }], startDocDate: "2026-03-05", createdBy: "test",
+    });
+    const wages = async () => [await f.direct(first.id), await f.direct(second.id), await f.direct(third!)];
+    assert.deepEqual(await wages(), ["150.00", "75.00", "75.00"]);
+    // Typed again, and with less pay than the closed run has already.
+    await f.day("2026-03-05");
+    assert.deepEqual(await wages(), ["150.00", "75.00", "75.00"]);
+    assert.equal(await accountBalance(f.q, A.LaborPeriod), 0n);
+    await f.day("2026-03-05", undefined, { dayRate: "120" });
+    assert.deepEqual(await wages(), ["150.00", "0.00", "0.00"]);
+    assert.equal(await accountBalance(f.q, A.LaborPeriod), -30_00n);
+    await assertBooksSurviveBackup(f.q);
+  });
+
   it("refuses to close a run before a day whose wage it already has", async () => {
     const f = await factory();
     const run = await load(f, 1, "5", "2026-03-02");

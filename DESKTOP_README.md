@@ -1,77 +1,63 @@
-# eid erp on a factory PC
+# On the factory PC
 
-## How to run
+## The first start
 
-Double-click **PlantLedger.exe**. No Node, Docker, or Python install.
+1. Copy **PlantLedger.exe** to the desktop and double-click it. Nothing else has to be installed. The first start takes up to a minute.
+2. Windows may warn, because the file has no paid certificate. Choose **More info**, then **Run anyway**.
+3. The program asks for a password. Choose one, write it down and keep it safe. The user name is on the same page.
+4. In **Settings** (الإعدادات), type the address, the tax number and the phones. They are printed on the export papers.
+5. In **Settings**, choose the **Second folder** (المجلد الثاني) for the backups: a USB stick, or a folder that a cloud program copies.
 
-First launch creates the data folder, applies database migrations, then opens the books. If there is no user yet, create the plant admin on the sign-in screen (same as before).
+## The first day
 
-Windows Defender may scan the file the first time. That is normal. We do not ship an Authenticode certificate yet, so SmartScreen may warn; that is not a virus.
+1. Add the workers on the **Labor** page (العمالة).
+2. Open **First day of the books** (بداية الدفاتر). Choose the day, and type what the factory had that morning: money, debts, wood, full kilns, charcoal, empty bags, machines and cars. **Check** (راجع), then **Start the books** (ابدأ الدفاتر).
+3. Type two or three old runs from the notebooks as a test, and compare their cost with your own numbers.
+4. After the test, **Empty the books** (تفريغ الدفاتر) on the same page. The books are saved first. Names, prices, settings and the page you typed stay, and the numbers start at 1 again.
 
-## Where data lives
+This page is there until the first month is closed.
 
-The `.exe` is the program. **Your stock, lots, cut dates, and users are not inside it.**
+## Every evening
 
-Default (installed / copied to Program Files or Desktop):
+Open the **Day page** (اليومية), type the notebooks, **Check the day** (مراجعة اليوم), then **Post the day** (ترحيل اليوم). All lines go into the books, or none does and the program says which line is wrong. A page that is not posted is kept. Mark a day without work with **No work on this day** (لا عمل في هذا اليوم).
+
+After the last day of a month, open **Close the month** (إقفال الشهر). It lists what is missing and shows the result.
+
+## Where everything is
 
 ```
 %AppData%\PlantLedger\
-  plant\              live books (PGLite — embedded Postgres files)
-  container-files\    scanned BL / invoice PDFs
-  backups\
+  plant\              the books
+  container-files\    scanned papers
+  backups\            one file for each day it was used
+  before-upgrade\     the books before a new version opened them
   logs\
-  plant.lock          stops a second copy writing the same books
 ```
 
-Portable (USB / shared folder): put `portable.lock` next to `PlantLedger.exe`. Data is then:
+In Settings, **Open data folder** goes there. To carry the books on a USB disk instead, put an empty file named `portable.lock` beside the program. The books are then in the folder `data` next to it.
 
-```
-.\data\plant\
-.\data\container-files\
-.\data\backups\
-```
+## Backups
 
-The zip **PlantLedger-Portable** already has `portable.lock`.
+The program saves a backup after every posted day, after a month is closed, and when it closes. It goes to `backups` and to the second folder, with the scanned papers. It keeps every file of the last 30 days, and after that the last one of each month. **Home** shows when the last one was made, in red when something is wrong.
 
-## Backup
+To go back: Settings, choose a file, **Restore** (استرجاع). The present books are saved first.
 
-In **Settings**:
+## A new version
 
-- **Backup** downloads a JSON snapshot (use this to email or keep a copy).
-- **Backup now** writes `data\backups\erp-YYYYMMDDHHMM.json` (or `%AppData%\PlantLedger\backups\`).
+Close the program, and put the new **PlantLedger.exe** in place of the old one. The books stay where they are. Before a new version opens them the first time, it copies them to `before-upgrade` and keeps the last two copies.
 
-Copy the whole data folder while the app is **closed** if you want a full file-level copy.
+If the new version is bad: close it, rename the folder `plant` to `plant-new`, copy the newest folder of `before-upgrade` in its place, name it `plant`, and use the old program.
 
-## Move to another PC
+## A new PC
 
-1. Close eid erp.
-2. Copy `PlantLedger.exe`.
-3. Copy the data folder (`%AppData%\PlantLedger` or `.\data`).
-4. On the new PC, put the exe where you want it. For a USB-style copy, keep `portable.lock` next to the exe so it keeps using `.\data`.
+1. Start the program there and choose a password.
+2. In Settings, choose the USB stick or the folder with the backups as the second folder.
+3. The files on it are in the list now. **Restore** the newest one. The scanned papers come with it.
 
-## Update
+## A forgotten password
 
-Replace **only** `PlantLedger.exe`. Do not overwrite `plant\`, `data\`, or `backups\`. Newer versions run migrations on startup.
+Close the program. In the folder `plant`, make an empty file named `admin.secret`. The program asks for a new password when it opens.
 
-## What “one file” includes
+## Building it
 
-Inside the exe: the app, the window, Node, Chromium, migrations, empty catalogs.
-
-**Not** inside the exe: live quantities, wood lots, cut dates, customers, passwords, scans.
-
-The portable Windows file is a **self-extracting** exe (Electron). First run unpacks a cache under LocalAppData. You still launch one file. Size of the current build is about **74 MB**.
-
-The local API binds **127.0.0.1 only**. It is not a LAN server. A second double-click focuses the first window.
-
-## Build (developers)
-
-On a machine with Node 22:
-
-```
-npm install
-npm run desktop:build
-```
-
-Output: `dist/desktop/PlantLedger.exe` and `dist/desktop/PlantLedger-Portable\`.
-
-Needs a Windows machine or electron-builder’s Windows toolchain (Wine on Linux) to produce the `.exe`. This Linux preview keeps serving the same web app as before.
+On a PC with Node 22: `npm install`, then `npm run desktop:build`. The file is `dist/desktop/PlantLedger.exe`. On Linux the same command works, but Windows does not show the icon on the file in some places.

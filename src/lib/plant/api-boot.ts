@@ -6,6 +6,7 @@ import { localTodayISO } from "./dates";
 import { audit, ensureStaff, type Json, requireRole } from "./posting";
 import { rateOn } from "./rates";
 import { bookOpenMonths, closedMonths, monthFigures, openMonths } from "./month-close";
+import { openingState } from "./opening-stock";
 import { getQ, withTx, withTxIf } from "./tx";
 import { formatCents, parseCents } from "./decimal";
 import { PlantError } from "./errors";
@@ -87,6 +88,8 @@ export const bootstrapPlant = createServerFn({ method: "GET" })
           packSizes,
           /** Percent the bank takes today for a payment by transfer. */
           bankFee: (await rateOn(q, "BankFee", "", localTodayISO())) ?? "0",
+          /** The books are not started, or their first month is still open. */
+          opening: await openingState(q),
           /** The first month with anything in it, for the choice of months above the lists. */
           firstMonth: (await q<{ m: string | null }>(`select to_char(min(doc_date), 'YYYY-MM') as m from journal_entries`))[0]?.m ?? localTodayISO().slice(0, 7),
           demo: isPlantDemo(),
@@ -379,7 +382,4 @@ export const createWoodType = createServerFn({ method: "POST" })
     }
   });
 
-export const getPublicConfig = createServerFn({ method: "GET" }).handler(async () => {
-  return { demo: isPlantDemo(), signupOpen: false };
-});
 

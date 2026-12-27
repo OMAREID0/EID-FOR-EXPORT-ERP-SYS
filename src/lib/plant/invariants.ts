@@ -6,11 +6,11 @@ import {
   parseRate6,
   parseTons,
 } from "./decimal.ts";
-import { type Q, accountBalance, walletBalance, workerWagesAccrued } from "./posting.ts";
+import { type Q, money, walletBalance, workerBalances } from "./posting.ts";
 import { centerPnl, internalCorrected, internalHeld } from "./center-pnl.ts";
 import { companyPnl } from "./company-pnl.ts";
 import type { Name } from "./doc-names.ts";
-import { customerMoves, supplierMoves } from "./party-balance.ts";
+import { partyTotals } from "./party-balance.ts";
 import { balanceSides } from "./report-queries.ts";
 import { WALLETS, walletAccount, ACCOUNTS } from "./types.ts";
 
@@ -43,6 +43,14 @@ export const CHECK_NAMES: Record<(typeof STRUCTURAL_CHECKS)[number], Name> = {
 export async function runInvariantChecks(q: Q, wanted?: readonly string[]): Promise<CheckResult[]> {
   const out: CheckResult[] = [];
   const push = (id: string, ok: boolean, detail: string) => out.push({ id, ok, detail });
+  // Every account is added up once, for all the checks that compare with it.
+  let ledger: Promise<Map<string, bigint>> | null = null;
+  const ledgerOf = async (account: string) => {
+    ledger ??= q<{ code: string; v: string }>(
+      `select account_code as code, sum(debit - credit)::text as v from journal_lines group by account_code`,
+    ).then((rows) => new Map(rows.map((r) => [r.code, money(r.v)])));
+    return (await ledger).get(account) ?? 0n;
+  };
   const check = async (id: string, run: () => Promise<void>) => {
     if (wanted && !wanted.includes(id)) return;
     try {
@@ -154,7 +162,7 @@ export async function runInvariantChecks(q: Q, wanted?: readonly string[]): Prom
 
   await check("T10", async () => {
     const vault = await walletBalance(q, "Vault");
-    const book = await accountBalance(q, ACCOUNTS.CashVault);
+    const book = await ledgerOf(ACCOUNTS.CashVault);
     push(
       "T10",
       vault === book && vault === DEMO.vaultAfterSale,
@@ -266,7 +274,7 @@ export async function runInvariantChecks(q: Q, wanted?: readonly string[]): Prom
         if (Math.round(lv * 100) / 100 !== bc) ok = false;
       }
     }
-    const charcoal = await accountBalance(q, ACCOUNTS.CharcoalInventory);
+    const charcoal = await ledgerOf(ACCOUNTS.CharcoalInventory);
     if (charcoal !== DEMO.charcoalAfterSaleSift) ok = false;
     detail += `inventory book=${formatCents(charcoal)}`;
     push("T16", ok, detail);
@@ -340,15 +348,15 @@ export async function runInvariantChecks(q: Q, wanted?: readonly string[]): Prom
     const vault = await walletBalance(q, "Vault");
     if (vault !== DEMO.vaultAfterSale) issues.push(`vault ${formatCents(vault)}`);
 
-    const ar = await accountBalance(q, ACCOUNTS.AR);
+    const ar = await ledgerOf(ACCOUNTS.AR);
     if (ar !== DEMO.ar) issues.push(`AR ${formatCents(ar)}`);
 
-    const ap = await accountBalance(q, ACCOUNTS.AP);
+    const ap = await ledgerOf(ACCOUNTS.AP);
     // AP is credit-normal: accountBalance is Dr-Cr so AP live is negative of liability
     const apCredit = -ap;
     if (apCredit !== DEMO.supplierBalanceAfterPay) issues.push(`AP ${formatCents(apCredit)}`);
 
-    const wip = await accountBalance(q, ACCOUNTS.WIP);
+    const wip = await ledgerOf(ACCOUNTS.WIP);
     if (wip !== 0n) issues.push(`WIP ${formatCents(wip)}`);
 
     push(
@@ -386,7 +394,7 @@ export async function runInvariantChecks(q: Q, wanted?: readonly string[]): Prom
     let ok = true;
     for (const wallet of WALLETS) {
       const screen = await walletBalance(q, wallet);
-      const book = await accountBalance(q, walletAccount(wallet));
+      const book = await ledgerOf(walletAccount(wallet));
       if (screen !== book) ok = false;
       parts.push(`${wallet} screen ${formatCents(screen)} ledger ${formatCents(book)}`);
     }
@@ -399,7 +407,7 @@ export async function runInvariantChecks(q: Q, wanted?: readonly string[]): Prom
               (count(*) + (select count(*) from batch_wood_layers))::int as n
          from wood_lots`,
     );
-    const woodBook = await accountBalance(q, ACCOUNTS.WoodInventory);
+    const woodBook = await ledgerOf(ACCOUNTS.WoodInventory);
     const woodStock = BigInt(String(wood[0]?.v ?? "0"));
     // Books from before lots carried a value rounded each lot and each issue, by up to a piastre.
     const gap = woodBook > woodStock ? woodBook - woodStock : woodStock - woodBook;
@@ -407,14 +415,14 @@ export async function runInvariantChecks(q: Q, wanted?: readonly string[]): Prom
       `select coalesce(sum(value_piastres), 0)::text as v from charcoal_lots`,
     );
     const coalStock = BigInt(String(coal[0]?.v ?? "0"));
-    const coalBook = await accountBalance(q, ACCOUNTS.CharcoalInventory);
+    const coalBook = await ledgerOf(ACCOUNTS.CharcoalInventory);
     const open = await q<{ v: string }>(
       `select ((select coalesce(sum(fifo_wood_cost + total_direct_cost), 0) from production_batches where status <> 'Closed')
              + (select coalesce(sum(c.amount - c.expensed_piastres / 100.0), 0) from export_container_costs c
                  where c.asset_account = '1350' and c.reversed_on is null))::numeric(18,2)::text as v`,
     );
     const work = parseCents(String(open[0]?.v ?? "0"));
-    const workBook = await accountBalance(q, ACCOUNTS.WIP);
+    const workBook = await ledgerOf(ACCOUNTS.WIP);
     push(
       "T21",
       gap <= BigInt(wood[0]?.n ?? 0) && coalStock === coalBook && work === workBook,
@@ -426,11 +434,13 @@ export async function runInvariantChecks(q: Q, wanted?: readonly string[]): Prom
     const rows = await q<{ pay: number; kiln: number; container: number }>(
       `select
          (select count(*) from daily_labor_logs l
-           where l.computed_pay <> coalesce((select sum(s.amount) from labor_shares s where s.log_id = l.id), 0))::int as pay,
+            left join (select log_id, sum(amount) as v from labor_shares group by log_id) s on s.log_id = l.id
+           where l.computed_pay <> coalesce(s.v, 0))::int as pay,
          (select count(*) from production_batches b
-           where coalesce((select sum(s.amount) from labor_shares s where s.batch_id = b.id), 0)
-              <> coalesce((select sum(c.amount) from batch_direct_costs c
-                            where c.batch_id = b.id and c.source_type = 'Labor'), 0))::int as kiln,
+            left join (select batch_id, sum(amount) as v from labor_shares group by batch_id) s on s.batch_id = b.id
+            left join (select batch_id, sum(amount) as v from batch_direct_costs where source_type = 'Labor' group by batch_id) c
+              on c.batch_id = b.id
+           where coalesce(s.v, 0) <> coalesce(c.v, 0))::int as kiln,
          (select count(*) from export_shipments e
            where coalesce((select sum(s.amount) from labor_shares s where s.shipment_id = e.id), 0)
               <> coalesce((select sum(c.amount) from export_container_costs c
@@ -452,19 +462,19 @@ export async function runInvariantChecks(q: Q, wanted?: readonly string[]): Prom
     const corrected = await internalCorrected(q);
     const lots = await q<{ id: number }>(
       `select l.id from charcoal_lots l
-        where l.internal_piastres <> (select coalesce(sum(m.internal_piastres), 0) from internal_moves m where m.lot_id = l.id)`,
+         left join (select lot_id, sum(internal_piastres) as v from internal_moves group by lot_id) m on m.lot_id = l.id
+        where l.internal_piastres <> coalesce(m.v, 0)`,
     );
     // The hand-over of a closed run is its bags at the market price it was closed with. A run that
     // was finished before there were hand-overs, and opened again since, starts with a Reopen.
     const runs = await q<{ id: number }>(
       `select b.id from production_batches b
-        cross join lateral (select sum(m.cost_piastres) as cost, sum(m.cost_piastres + m.internal_piastres) as price
-                              from internal_moves m
-                             where m.batch_id = b.id and m.kind in ('HandOver', 'Reopen')) m
-        cross join lateral (select sum(round(s.bags * s.market_price * 100)) as price, bool_and(s.market_price is not null) as priced
-                              from batch_species s where s.batch_id = b.id) s
-        where b.status = 'Closed' and s.priced
-          and (select f.kind from internal_moves f where f.batch_id = b.id order by f.id limit 1) = 'HandOver'
+        join (select batch_id, sum(cost_piastres) as cost, sum(cost_piastres + internal_piastres) as price,
+                     (array_agg(kind order by id))[1] as first
+                from internal_moves where batch_id is not null and kind in ('HandOver', 'Reopen') group by batch_id) m on m.batch_id = b.id
+        join (select batch_id, sum(round(bags * market_price * 100)) as price, bool_and(market_price is not null) as priced
+                from batch_species group by batch_id) s on s.batch_id = b.id
+        where b.status = 'Closed' and s.priced and m.first = 'HandOver'
           and (m.cost <> round(b.total_batch_cost * 100) or m.price <> s.price)`,
     );
     const split = c.factory.profit + c.trading.profit - c.admin - (held - corrected);
@@ -490,7 +500,7 @@ export async function runInvariantChecks(q: Q, wanted?: readonly string[]): Prom
     );
     const costs = BigInt(held?.costs ?? "0");
     const goods = BigInt(held?.goods ?? "0");
-    const book = await accountBalance(q, ACCOUNTS.ContainersNotInvoiced);
+    const book = await ledgerOf(ACCOUNTS.ContainersNotInvoiced);
     push(
       "T24",
       costs + goods === book,
@@ -508,7 +518,7 @@ export async function runInvariantChecks(q: Q, wanted?: readonly string[]): Prom
                                from packing_moves p where p.item_id = i.id) m`,
     );
     const value = BigInt(stock?.v ?? "0");
-    const book = await accountBalance(q, ACCOUNTS.PackingMaterials);
+    const book = await ledgerOf(ACCOUNTS.PackingMaterials);
     push("T25", stock?.wrong === 0 && value === book, `Empty bags in stock ${formatCents(value)} ledger ${formatCents(book)}`);
   });
 
@@ -525,16 +535,12 @@ export async function runInvariantChecks(q: Q, wanted?: readonly string[]): Prom
   });
 
   await check("T27", async () => {
-    const total = (lines: { amount: string }[]) => lines.reduce((sum, l) => sum + parseCents(l.amount), 0n);
-    const owedToSuppliers = total(await supplierMoves(q));
-    const owedByCustomers = total(await customerMoves(q));
-    const workers = await q<{ id: number }>(`select id from workers`);
-    let owedToWorkers = 0n;
-    for (const w of workers) owedToWorkers += await workerWagesAccrued(q, w.id);
+    const { suppliers: owedToSuppliers, customers: owedByCustomers } = await partyTotals(q);
+    const owedToWorkers = (await workerBalances(q)).reduce((sum, w) => sum + parseCents(w.balance), 0n);
     const books = {
-      suppliers: -(await accountBalance(q, ACCOUNTS.AP)),
-      customers: await accountBalance(q, ACCOUNTS.AR),
-      workers: -(await accountBalance(q, ACCOUNTS.WagesPayable)),
+      suppliers: -(await ledgerOf(ACCOUNTS.AP)),
+      customers: await ledgerOf(ACCOUNTS.AR),
+      workers: -(await ledgerOf(ACCOUNTS.WagesPayable)),
     };
     push(
       "T27",
@@ -552,8 +558,8 @@ export async function runInvariantChecks(q: Q, wanted?: readonly string[]): Prom
     const value = parseCents(assets?.value ?? "0");
     const taken = parseCents(assets?.taken ?? "0");
     const books = {
-      value: await accountBalance(q, ACCOUNTS.FixedAssets),
-      taken: -(await accountBalance(q, ACCOUNTS.AccumulatedDepreciation)),
+      value: await ledgerOf(ACCOUNTS.FixedAssets),
+      taken: -(await ledgerOf(ACCOUNTS.AccumulatedDepreciation)),
     };
     push(
       "T28",

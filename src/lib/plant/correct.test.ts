@@ -4,6 +4,7 @@ import { centerPnl } from "./center-pnl.ts";
 import { companyPnl } from "./company-pnl.ts";
 import { dashboardViews } from "./dashboard.ts";
 import { customerMoves, supplierBalanceCents, supplierMoves } from "./party-balance.ts";
+import { inMonth, paperDay } from "./month-list.ts";
 import { closePeriod } from "./periods.ts";
 import {
   accountBalance,
@@ -41,6 +42,7 @@ import {
   startLine,
   unshipContainer,
   walletBalance,
+  withSetting,
   workerWagesAccrued,
 } from "./posting.ts";
 import { assertBooksSurviveBackup, assertRefused, giveRates, makeTestDb } from "./test-db.ts";
@@ -487,6 +489,30 @@ describe("a document of a closed month", () => {
     assert.deepEqual(row, { d: "2026-04-01" });
     const marks = await b.q<{ d: string | null }>(`select corrects_on::text as d from journal_entries where doc_date = '2026-04-01'`);
     assert.deepEqual(marks, [{ d: "2026-03-20" }, { d: "2026-03-20" }]);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("is found in its own month, on its own page of the notebook, however often it is put right", async () => {
+    const b = await books();
+    await postWoodDelivery(b.q, truck(b));
+    await run(b);
+    const { id } = await withSetting(b.q, "app.source_note", "sales · 4", () => postSale(b.q, sale(b)));
+    await b.closeMarch();
+    const list = () => b.q<{ id: number; day: string; note: string }>(
+      `select st.id, ${paperDay("Sale", "st")}::text as day, st.source_note as note from sales_transactions st
+        where st.reversed_on is null and ${inMonth(paperDay("Sale", "st"))}`,
+      ["2026-03"],
+    );
+    const { id: second } = await correctSale(b.q, id, sale(b, { unitPrice: "210" }));
+    assert.deepEqual(await list(), [{ id: second, day: "2026-03-12", note: "sales · 4" }]);
+    // April is closed too. The form opens with the day of the paper.
+    await closePeriod(b.q, { periodId: await b.id(`select id from fiscal_periods where code = '2026-04'`), closedBy: "test" });
+    const { id: third } = await correctSale(b.q, second, sale(b, { unitPrice: "220" }));
+    assert.deepEqual(await list(), [{ id: third, day: "2026-03-12", note: "sales · 4" }]);
+    const marks = await b.q(
+      `select distinct doc_date::text as posted, corrects_on::text as day from journal_entries where doc_date >= '2026-04-01' order by 1`,
+    );
+    assert.deepEqual(marks, [{ posted: "2026-04-01", day: "2026-03-12" }, { posted: "2026-05-01", day: "2026-03-12" }]);
     await assertBooksSurviveBackup(b.q);
   });
 

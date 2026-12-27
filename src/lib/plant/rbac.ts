@@ -109,6 +109,7 @@ export function primaryNav(role: Role): { to: string; key: string }[] {
 export function navFor(role: Role): { to: string; key: string; child?: boolean }[] {
   const items: { to: string; key: string; need: Permission | Permission[]; child?: boolean }[] = [
     { to: "/", key: "home", need: role === "SiteSupervisor" ? "chambers" : "dashboard" },
+    { to: "/opening", key: "openingPage", need: "openings" },
     { to: "/daily", key: "dailyEntry", need: "daily" },
     { to: "/chambers", key: "chambers", need: "chambers" },
     { to: "/attendance", key: "labor", need: "attendance" },

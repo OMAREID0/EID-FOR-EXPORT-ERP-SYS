@@ -86,6 +86,7 @@ export const MOVEMENT_TABLES = [
   "asset_depreciation",
   "day_drafts",
   "month_snapshots",
+  "opening_items",
 ] as const;
 
 /**
@@ -131,6 +132,10 @@ export function backupChecksum(dump: Record<string, unknown>): string {
 }
 
 export function assertBackupChecksum(dump: Record<string, unknown>): void {
+  // Any other file would leave the books empty: a table that a file does not hold is emptied.
+  if (!Array.isArray(dump.journal_entries) || !Array.isArray(dump.company_settings)) {
+    throw new PlantError("BACKUP_FILE", "This is not a backup file of the program.");
+  }
   if (dump.checksum == null && dump.schemaVersion == null) return;
   if (dump.checksum !== backupChecksum(dump)) {
     throw new PlantError("BACKUP_CHECKSUM", "Backup checksum does not match. Restore refused.");
@@ -225,24 +230,30 @@ export async function restoreBooks(q: Q, dump: Record<string, unknown>): Promise
   }
 }
 
+/** One row at a time, the books of three years take minutes. */
+const ROWS_AT_ONCE = 500;
+
 async function insertTable(q: Q, table: string, rows: unknown) {
   if (!Array.isArray(rows)) return;
+  // An older file has fewer columns. The ones it does not name keep what the table gives them.
+  const alike = new Map<string, object[]>();
   for (const row of rows) {
     if (!row || typeof row !== "object") continue;
-    const obj = row as Record<string, unknown>;
-    const keys = Object.keys(obj).filter((key) => obj[key] !== undefined);
+    const keys = Object.entries(row).flatMap(([key, value]) => (value === undefined ? [] : [key]));
     if (!keys.length) continue;
-    for (const key of keys) {
-      if (!/^[a-z_][a-z0-9_]*$/.test(key)) {
-        throw new PlantError("VALIDATION", "Unexpected backup column.");
-      }
+    if (keys.some((key) => !/^[a-z_][a-z0-9_]*$/.test(key))) throw new PlantError("VALIDATION", "Unexpected backup column.");
+    const columns = keys.map((key) => `"${key}"`).join(", ");
+    const group = alike.get(columns);
+    if (group) group.push(row);
+    else alike.set(columns, [row]);
+  }
+  for (const [columns, group] of alike) {
+    for (let from = 0; from < group.length; from += ROWS_AT_ONCE) {
+      await q(
+        `insert into ${table} (${columns}) select ${columns} from jsonb_populate_recordset(null::${table}, $1::text::jsonb)`,
+        [JSON.stringify(group.slice(from, from + ROWS_AT_ONCE))],
+      );
     }
-    const cols = keys.map((key) => `"${key}"`).join(", ");
-    const params = keys.map((_, i) => `$${i + 1}`).join(", ");
-    await q(
-      `insert into ${table} (${cols}) values (${params})`,
-      keys.map((key) => obj[key]),
-    );
   }
 }
 
@@ -289,6 +300,11 @@ const NUMBERS_IN_LEDGER: Record<string, string[]> = {
   export_container_costs: ["ContainerCost", "ContainerCostReverse"],
   export_payments: ["ExportPayment", "ExportPaymentReverse"],
 };
+
+/** The books are empty, so invoice 1 is the next one. */
+export async function restartNumbers(q: Q) {
+  for (const table of MOVEMENT_TABLES) await resetSerial(q, table);
+}
 
 async function resetSerial(q: Q, table: string) {
   const hasId = await q(

@@ -4,7 +4,7 @@ import { type Q, money, one, tons } from "./posting-core.ts";
 import { settledCostPerBag } from "./posting-wood.ts";
 
 export type CostPart = {
-  kind: "Wood" | "Unloading" | "Wages" | "Bought" | "Overhead";
+  kind: "Before" | "Wood" | "Unloading" | "Wages" | "Bought" | "Overhead";
   /** The words typed with a bought cost. Empty for the other parts. */
   label: string;
   amount: string;
@@ -89,7 +89,11 @@ export async function costTrace(q: Q, batchId: number, known?: Counts): Promise<
     { kind: "Wages", label: "", amount: wages },
     ...lines
       .filter((l) => l.source_type !== "Labor" && l.source_type !== "Overhead")
-      .map((l) => ({ kind: "Bought" as const, label: l.description || l.category, amount: money(l.amount) })),
+      .map((l) =>
+        l.source_type === "Opening"
+          ? { kind: "Before" as const, label: "", amount: money(l.amount) }
+          : { kind: "Bought" as const, label: l.description || l.category, amount: money(l.amount) },
+      ),
     { kind: "Overhead", label: "", amount: overhead },
   ];
   const total = raw.reduce((sum, p) => sum + p.amount, 0n);

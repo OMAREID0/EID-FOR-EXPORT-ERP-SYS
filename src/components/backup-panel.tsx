@@ -18,16 +18,26 @@ const localTime = (iso: string) => {
   return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`;
 };
 
-/** One line for Home and Settings. Red when the last try failed or is old. */
+/** How the backups are, for Home and Settings. Red when the last try failed or is old. */
 export function BackupLine({ state }: { state: State }) {
   const { tr } = usePlant();
-  const bad = state.error != null || state.late;
+  const time = (at: string) => <span dir="ltr" className="tabular">{localTime(at)}</span>;
+  const first = state.error != null || state.late;
+  const second = state.secondError != null || state.secondLate;
+  const there = tr(state.secondAt ? "secondCopyAt" : "secondCopyNever").split("{date}");
   return (
-    <p className={cn("text-sm", bad ? "text-danger" : "text-ink-soft")}>
-      {state.goodAt ? <>{tr("lastBackup")}: <span dir="ltr" className="tabular">{localTime(state.goodAt)}</span>. </> : `${tr("noBackupYet")} `}
-      {state.error ? `${tr("backupFailed")} ${state.error} ` : state.goodAt && state.late ? `${tr("backupLate")} ` : ""}
-      {state.second ? "" : tr("oneFolderOnly")}
-    </p>
+    <>
+      <p className={cn("text-sm", first ? "text-danger" : "text-ink-soft")}>
+        {state.goodAt ? <>{tr("lastBackup")}: {time(state.goodAt)}. </> : `${tr("noBackupYet")} `}
+        {state.error ? `${tr("backupFailed")} ${errorText(state.error)}` : state.goodAt && state.late ? tr("backupLate") : ""}
+        {state.second ? "" : ` ${tr("oneFolderOnly")}`}
+      </p>
+      {second ? (
+        <p className="text-sm text-danger">
+          {tr("secondCopyFailed")} {there[0]}{state.secondAt ? time(state.secondAt) : null}{there[1] ?? ""} {state.secondError ? errorText(state.secondError) : null}
+        </p>
+      ) : null}
+    </>
   );
 }
 
@@ -35,10 +45,14 @@ export function BackupLine({ state }: { state: State }) {
 async function readPicked(file: globalThis.File): Promise<Record<string, unknown>> {
   const bytes = new Uint8Array(await file.slice(0, 2).arrayBuffer());
   const zipped = bytes[0] === 0x1f && bytes[1] === 0x8b;
-  const text = zipped
-    ? await new Response(file.stream().pipeThrough(new DecompressionStream("gzip"))).text()
-    : await file.text();
-  return JSON.parse(text) as Record<string, unknown>;
+  try {
+    const text = zipped
+      ? await new Response(file.stream().pipeThrough(new DecompressionStream("gzip"))).text()
+      : await file.text();
+    return JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    throw new Error("This is not a backup file of the program.");
+  }
 }
 
 export function BackupPanel() {
@@ -65,7 +79,7 @@ export function BackupPanel() {
     void save(async () => {
       const { lost } = await work();
       toast.success(tr("restored"));
-      if (lost.length) toast.error(tr("lostScans").replace("{list}", lost.join(", ")));
+      if (lost.length) toast.error(tr("lostScans").replace("{list}", lost.join(", ")), { duration: Infinity, closeButton: true });
       await reload();
       await load();
     });

@@ -3,6 +3,7 @@ import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { RatesPanel } from "@/components/rates-panel";
 import { BackupPanel } from "@/components/backup-panel";
+import { PasswordPanel } from "@/components/password-panel";
 import { Button, Card, Field, Input, PageHead, PageStack, confirmAction } from "@/components/ui";
 import { getDesktopInfo, getInvariants, resetDemoBooks, saveSettings, zeroAllBooks } from "@/lib/plant/api";
 import { createFileRoute } from "@tanstack/react-router";
@@ -94,6 +95,7 @@ function Inner() {
       </Card>
       <RatesPanel />
       <BackupPanel />
+      {demo ? null : <PasswordPanel />}
       {demo ? (
       <Card>
         <div className="page-actions" style={{ justifyContent: "start" }}>

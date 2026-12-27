@@ -1,4 +1,4 @@
-import { mkdirSync, unlinkSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, unlinkSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { plantFilesDir } from "./persist.ts";
 import { PlantError } from "./errors.ts";
@@ -49,7 +49,11 @@ export function writeContainerFile(shipmentId: number, fileId: number, bytes: Bu
 }
 
 export function readContainerFile(shipmentId: number, storedName: string): Buffer {
-  return readFileSync(join(containerFilesRoot(), String(shipmentId), storedName));
+  const file = join(containerFilesRoot(), String(shipmentId), storedName);
+  if (!existsSync(file)) {
+    throw new PlantError("NOT_FOUND", "This scanned paper is not on this PC. Choose the folder of your backups in Settings, and it comes back.", 404);
+  }
+  return readFileSync(file);
 }
 
 export function removeContainerFile(shipmentId: number, storedName: string) {

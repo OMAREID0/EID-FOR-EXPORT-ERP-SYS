@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { hashPassword } from "better-auth/crypto";
+import { hashPassword, verifyPassword } from "better-auth/crypto";
+import { PlantError } from "../plant/errors.ts";
 import { SOLE_ADMIN_EMAIL, SOLE_ADMIN_USERNAME } from "./sole-admin.ts";
 
 type Sql = {
@@ -58,4 +59,20 @@ export async function syncSoleAdmin(sql: Sql, password: string | undefined): Pro
   );
   await sql.query(`update plant_staff set is_active = false where user_id <> $1`, [id]);
   await sql.query(`delete from "session" where "userId" <> $1`, [id]);
+}
+
+const OWN_LOGIN = `"providerId" = 'credential' and "userId" = (select id from "user" where lower(email) = $1)`;
+
+/** A new password for the one account. */
+export async function setPassword(sql: Sql, password: string): Promise<void> {
+  if (password.length < 8) throw new PlantError("VALIDATION", "Choose a password of 8 letters or digits at least.");
+  await sql.query(`update "account" set password = $2, "updatedAt" = now() where ${OWN_LOGIN}`, [
+    SOLE_ADMIN_EMAIL,
+    await hashPassword(password),
+  ]);
+}
+
+export async function isPassword(sql: Sql, password: string): Promise<boolean> {
+  const [login] = await sql.query<{ password: string | null }>(`select password from "account" where ${OWN_LOGIN}`, [SOLE_ADMIN_EMAIL]);
+  return login?.password != null && (await verifyPassword({ hash: login.password, password }));
 }

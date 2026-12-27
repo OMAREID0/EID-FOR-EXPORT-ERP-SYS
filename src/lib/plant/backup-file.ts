@@ -6,11 +6,13 @@
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -23,10 +25,13 @@ import { PlantError } from "./errors.ts";
 type Dump = Record<string, unknown>;
 
 export type BackupState = {
-  /** When everything was last saved in every folder. */
+  /** When the books were last saved on this PC. */
   goodAt: string | null;
   /** Why the last try failed. */
   error: string | null;
+  /** The same for the second folder. A disk that is not there today does not stop the copy on this PC. */
+  secondAt?: string | null;
+  secondError?: string | null;
   checksum: string | null;
   file: string | null;
 };
@@ -49,8 +54,12 @@ export function backupState(folder: string): BackupState {
 }
 
 function keepState(folder: string, state: BackupState): BackupState {
-  mkdirSync(folder, { recursive: true });
-  writeFileSync(join(folder, STATE_FILE), JSON.stringify(state, null, 2), "utf8");
+  try {
+    writeFileSync(join(folder, STATE_FILE), JSON.stringify(state, null, 2), "utf8");
+  } catch (e) {
+    // A full disk: the answer still says so.
+    console.error("[plant] backup state:", e);
+  }
   return state;
 }
 
@@ -61,8 +70,13 @@ function stampOf(d: Date): string {
 
 /** Written under another name first, so a power cut never leaves half a file that looks whole. */
 function writeWhole(file: string, bytes: Buffer) {
-  writeFileSync(`${file}.part`, bytes);
-  renameSync(`${file}.part`, file);
+  try {
+    writeFileSync(`${file}.part`, bytes);
+    renameSync(`${file}.part`, file);
+  } catch (e) {
+    rmSync(`${file}.part`, { force: true });
+    throw e;
+  }
 }
 
 function parseBackup(bytes: Buffer): Dump {
@@ -78,6 +92,8 @@ const timeOf = (name: string) => {
   const m = NAME.exec(name)!;
   return `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}`;
 };
+/** Files of the same second are numbered: none, 1, 2. */
+const turnOf = (name: string) => Number(NAME.exec(name)![7]?.slice(1) ?? 0);
 
 /** The files in a folder, the newest first. */
 export function listBackupFiles(folder: string): BackupFile[] {
@@ -85,7 +101,7 @@ export function listBackupFiles(folder: string): BackupFile[] {
   return readdirSync(folder)
     .filter((name) => NAME.test(name))
     .map((name) => ({ name, at: timeOf(name), size: statSync(join(folder, name)).size }))
-    .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : a.name < b.name ? 1 : -1));
+    .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : turnOf(b.name) - turnOf(a.name)));
 }
 
 /** Read a file of the backups folder and check its seal. */
@@ -127,7 +143,10 @@ function copyScan(from: string, to: string, stamp: string) {
 type ScanRow = { shipment_id: number; stored_name: string };
 const scansOf = (dump: Dump) => (dump.export_container_files ?? []) as ScanRow[];
 
-/** Scans are never changed after they are saved, so the ones already copied are only looked at. */
+/**
+ * Scans are never changed after they are saved, so the ones already copied are only looked at. One
+ * that is only in the second folder comes back: the books were put back on a new PC without it.
+ */
 function copyNewScans(dump: Dump, from: string, to: string, stamp: string): string[] {
   const lost: string[] = [];
   for (const row of scansOf(dump)) {
@@ -135,7 +154,8 @@ function copyNewScans(dump: Dump, from: string, to: string, stamp: string): stri
     const source = join(from, ...place);
     const target = join(to, ...place);
     if (!existsSync(source)) {
-      if (!existsSync(target)) lost.push(place.join("/"));
+      if (existsSync(target)) copyScan(target, source, stamp);
+      else lost.push(place.join("/"));
     } else if (!existsSync(target) || statSync(target).size !== statSync(source).size) {
       copyScan(source, target, stamp);
     }
@@ -151,23 +171,40 @@ export type BackupPlace = {
   scans: string;
 };
 
-/** Write the books into each folder, and read every copy back. Returns the name of the file. */
-function writeBooks(dump: Dump, folders: string[], stamp: string, ending = ""): string {
-  const taken = (name: string) => folders.some((folder) => existsSync(join(folder, name)));
+/** Write the books into a folder, and read the file back. Returns its name. */
+function writeBooks(dump: Dump, folder: string, stamp: string, ending = ""): string {
   let name = `erp-${stamp}${ending}.json.gz`;
-  for (let n = 1; taken(name); n += 1) name = `erp-${stamp}-${n}${ending}.json.gz`;
-  const bytes = gzipSync(JSON.stringify(dump));
-  for (const folder of folders) {
-    writeWhole(join(folder, name), bytes);
-    if (readBackupFile(folder, name).checksum !== dump.checksum) {
-      throw new PlantError("BACKUP_COPY", `The backup in ${folder} is not the same as the books.`);
-    }
+  for (let n = 1; existsSync(join(folder, name)); n += 1) name = `erp-${stamp}-${n}${ending}.json.gz`;
+  writeWhole(join(folder, name), gzipSync(JSON.stringify(dump)));
+  if (readBackupFile(folder, name).checksum !== dump.checksum) {
+    throw new PlantError("BACKUP_COPY", `The backup in ${folder} is not the same as the books.`);
   }
   return name;
 }
 
+/** What stopped a copy, in words he can act on. */
+function whyNot(e: unknown, folder: string): string {
+  const code = (e as NodeJS.ErrnoException | null)?.code ?? "";
+  if (code === "ENOSPC") return new PlantError("BACKUP_FULL", `There is no room left in ${folder}. Make some room, then back up again.`).message;
+  if (["EACCES", "EPERM", "EROFS"].includes(code)) {
+    return new PlantError("BACKUP_FOLDER", `The program may not write in ${folder}. Choose another folder, or let it write there.`).message;
+  }
+  return e instanceof Error ? e.message : String(e);
+}
+
+/** Whether a folder already has these books in this file. */
+function holds(folder: string, file: string | null, dump: Dump): boolean {
+  if (!file || !existsSync(join(folder, file))) return false;
+  try {
+    return readBackupFile(folder, file).checksum === dump.checksum;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Save the books. The answer says how it went, and Home shows it. When the books did not change
+ * Save the books on this PC, and then in the second folder. Each one is tried whatever happens
+ * to the other. The answer says how it went, and Home shows it. When the books did not change
  * since the last good backup, that file is still the backup of today.
  */
 export function saveBackup(
@@ -177,29 +214,49 @@ export function saveBackup(
 ): BackupState {
   const now = options.now ?? new Date();
   const old = backupState(place.folder);
-  const folders = [place.folder, place.second].filter(Boolean);
+  const saveIn = (folder: string) => {
+    const file = options.onlyIfChanged && holds(folder, old.file, dump) ? old.file! : writeBooks(dump, folder, stampOf(now));
+    removeOldFiles(folder, now);
+    return file;
+  };
+  let state: BackupState = { ...old, error: null, secondAt: place.second ? (old.secondAt ?? null) : null, secondError: null };
   try {
     mkdirSync(place.folder, { recursive: true });
-    if (place.second && !existsSync(place.second)) {
-      throw new PlantError("BACKUP_FOLDER", `The second backup folder is not there: ${place.second}`);
-    }
-    const same = old.file != null && old.checksum === dump.checksum && folders.every((f) => existsSync(join(f, old.file!)));
-    const file = options.onlyIfChanged && same ? old.file! : writeBooks(dump, folders, stampOf(now));
-    if (place.second) {
-      const lost = copyNewScans(dump, place.scans, join(place.second, SCANS), stampOf(now));
-      if (lost.length) throw new PlantError("BACKUP_SCANS", `Scanned papers are missing on this PC: ${lost.join(", ")}`);
-    }
-    for (const folder of folders) removeOldFiles(folder, now);
-    return keepState(place.folder, { goodAt: now.toISOString(), error: null, checksum: String(dump.checksum), file });
+    state = { ...state, file: saveIn(place.folder), goodAt: now.toISOString(), checksum: String(dump.checksum) };
   } catch (e) {
-    return keepState(place.folder, { ...old, error: e instanceof Error ? e.message : String(e) });
+    state.error = whyNot(e, place.folder);
   }
+  if (place.second) {
+    try {
+      if (!existsSync(place.second)) throw new PlantError("BACKUP_FOLDER", `The second backup folder is not there: ${place.second}`);
+      // A new PC: the files there are the real books, and an empty one on top of them would hide them.
+      if (!(dump.journal_entries as unknown[]).length && listBackupFiles(place.second).length) {
+        throw new PlantError("BACKUP_EMPTY", `The books here are still empty, so the files in ${place.second} were left as they are. To go on with them, restore one from the list.`);
+      }
+      saveIn(place.second);
+      const lost = copyNewScans(dump, place.scans, join(place.second, SCANS), stampOf(now));
+      // The books are there. A paper that is lost for good must not look like a backup that never works.
+      state.secondAt = now.toISOString();
+      if (lost.length) throw new PlantError("BACKUP_SCANS", `Scanned papers are missing on this PC: ${lost.join(", ")}`);
+    } catch (e) {
+      state.secondError = whyNot(e, place.second);
+    }
+  }
+  return keepState(place.folder, state);
 }
 
 /** The books that a restore is about to replace. Kept on this PC for good. */
 export function saveBeforeRestore(dump: Dump, folder: string, now = new Date()): string {
   mkdirSync(folder, { recursive: true });
-  return writeBooks(dump, [folder], stampOf(now), "-before-restore");
+  return writeBooks(dump, folder, stampOf(now), "-before-restore");
+}
+
+/** The scans of books that are emptied stay on this PC, next to the file of those books. */
+export function setScansAside(scans: string, folder: string, now = new Date()) {
+  if (!existsSync(scans) || !readdirSync(scans).length) return;
+  const place = join(folder, `${SCANS}-${stampOf(now)}`);
+  cpSync(scans, place, { recursive: true });
+  rmSync(scans, { recursive: true, force: true });
 }
 
 /** The scans of a restored file, from the folder it was in. Returns the ones that are nowhere. */

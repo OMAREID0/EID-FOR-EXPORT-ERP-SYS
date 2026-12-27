@@ -51,10 +51,6 @@ function mapRow(r: Row): PartyMove {
   };
 }
 
-function sumMoves(lines: PartyMove[]): Cents {
-  return lines.reduce((s, l) => s + parseCents(l.amount), 0n);
-}
-
 /**
  * A document that was corrected or cancelled shows twice: on its own date, and again on the day
  * it was taken back, with the opposite sign.
@@ -63,13 +59,11 @@ const twice = (doc: string) =>
   `cross join lateral (values (${doc}.doc_date, 1, ''), (${doc}.reversed_on, -1, ' taken back')) t(day, sign, note)`;
 
 const SUPPLIER_LINES = `
-  select party_id, name, id, id as number, doc_date::text as doc_date, doc_date::text as since, kind, bags, amount::text as amount,
-         null as invoice, notebook from (
-    select o.party_id, s.name, o.id, o.doc_date, 'Opening' as kind,
+    select o.party_id, s.name, o.id, t.day as doc_date, 'Opening' || t.note as kind,
            0::numeric as bags,
-           case when o.direction = 'Credit' then o.amount else -o.amount end as amount, o.source_note as notebook
+           t.sign * case when o.direction = 'Credit' then o.amount else -o.amount end as amount, o.source_note as notebook
       from opening_balances o
-      join suppliers s on s.id = o.party_id
+      join suppliers s on s.id = o.party_id ${twice("o")}
      where o.party_type = 'Supplier'
     union all
     select d.supplier_id, s.name, d.id, t.day, 'Delivery' || t.note, 0, t.sign * d.total_amount, d.source_note
@@ -116,22 +110,14 @@ const SUPPLIER_LINES = `
     union all
     select p.supplier_id, s.name, p.id, t.day, 'Payment' || t.note, 0, -t.sign * p.amount, p.source_note
       from supplier_payments p join suppliers s on s.id = p.supplier_id ${twice("p")}
-  ) x
-  where ($1::int is null or party_id = $1) and doc_date is not null and amount <> 0
-  order by doc_date, kind, id
 `;
 
 const CUSTOMER_LINES = `
-  select party_id, name, id, doc_date::text as doc_date, kind, bags, amount::text as amount, invoice, notebook,
-         case when $1::int is null then id when kind like 'Sale%' and kind not like 'Sale receipt%' then plant_paper_number('Sale', id)
-              when kind like 'Export%' and kind not like 'Export receipt%' then plant_paper_number('ExportInvoice', id) else id end as number,
-         case kind when 'Sale' then plant_day_of('Sale', id, doc_date) when 'Export' then plant_day_of('ExportInvoice', id, doc_date)
-              else doc_date end::text as since from (
-    select o.party_id, c.name, o.id, o.doc_date, 'Opening' as kind,
+    select o.party_id, c.name, o.id, t.day as doc_date, 'Opening' || t.note as kind,
            0::numeric as bags,
-           case when o.direction = 'Debit' then o.amount else -o.amount end as amount, null::text as invoice, o.source_note as notebook
+           t.sign * case when o.direction = 'Debit' then o.amount else -o.amount end as amount, null::text as invoice, o.source_note as notebook
       from opening_balances o
-      join customers c on c.id = o.party_id
+      join customers c on c.id = o.party_id ${twice("o")}
      where o.party_type = 'Customer'
     union all
     select s.customer_id, c.name, s.id, t.day, 'Sale' || t.note, t.sign * s.quantity_bags, t.sign * s.revenue, 'Sale ' || s.id, s.source_note
@@ -167,36 +153,62 @@ const CUSTOMER_LINES = `
     union all
     select p.customer_id, c.name, p.id, t.day, 'Receipt' || t.note, 0, -t.sign * p.amount, null, p.source_note
       from customer_payments p join customers c on c.id = p.customer_id ${twice("p")}
-  ) x
-  where ($1::int is null or party_id = $1) and doc_date is not null and amount <> 0
-  order by doc_date, kind, id
 `;
 
+const LIVE = "($1::int is null or party_id = $1) and doc_date is not null and amount <> 0";
+
+/** Every line of one supplier, or of all of them, in the order of the days. */
 export async function supplierMoves(q: Q, supplierId?: number): Promise<PartyMove[]> {
-  const rows = await q<Row>(SUPPLIER_LINES, [supplierId ?? null]);
+  const rows = await q<Row>(
+    `select party_id, name, id, id as number, doc_date::text as doc_date, doc_date::text as since, kind, bags, amount::text as amount,
+            null as invoice, notebook
+       from (${SUPPLIER_LINES}) x where ${LIVE} order by doc_date, kind, id`,
+    [supplierId ?? null],
+  );
   return rows.map(mapRow);
 }
 
 export async function customerMoves(q: Q, customerId?: number): Promise<PartyMove[]> {
-  const rows = await q<Row>(CUSTOMER_LINES, [customerId ?? null]);
+  const rows = await q<Row>(
+    `select party_id, name, id, doc_date::text as doc_date, kind, bags, amount::text as amount, invoice, notebook,
+            case when $1::int is null then id when kind in ('Sale', 'Sale taken back') then plant_paper_number('Sale', id)
+                 when kind in ('Export', 'Export taken back') then plant_paper_number('ExportInvoice', id) else id end as number,
+            case kind when 'Sale' then plant_day_of('Sale', id, doc_date) when 'Export' then plant_day_of('ExportInvoice', id, doc_date)
+                 else doc_date end::text as since
+       from (${CUSTOMER_LINES}) x where ${LIVE} order by doc_date, kind, id`,
+    [customerId ?? null],
+  );
   return rows.map(mapRow);
 }
 
+/** The sum of the same lines, for one or for all. The database adds them up, so it stays fast with years of sales. */
+async function balancesOf(q: Q, lines: string, partyId?: number): Promise<Map<number, Cents>> {
+  const rows = await q<{ party_id: number; balance: string }>(
+    `select party_id, sum(amount)::numeric(18,2)::text as balance from (${lines}) x where ${LIVE} group by party_id`,
+    [partyId ?? null],
+  );
+  return new Map(rows.map((r) => [Number(r.party_id), parseCents(r.balance)]));
+}
+
 export async function supplierBalanceCents(q: Q, supplierId: number): Promise<Cents> {
-  return sumMoves(await supplierMoves(q, supplierId));
+  return (await balancesOf(q, SUPPLIER_LINES, supplierId)).get(supplierId) ?? 0n;
 }
 
 export async function customerBalanceCents(q: Q, customerId: number): Promise<Cents> {
-  return sumMoves(await customerMoves(q, customerId));
+  return (await balancesOf(q, CUSTOMER_LINES, customerId)).get(customerId) ?? 0n;
+}
+
+/** What all suppliers are owed, and what all customers owe. */
+export async function partyTotals(q: Q): Promise<{ suppliers: Cents; customers: Cents }> {
+  const sum = (by: Map<number, Cents>) => [...by.values()].reduce((total, v) => total + v, 0n);
+  return { suppliers: sum(await balancesOf(q, SUPPLIER_LINES)), customers: sum(await balancesOf(q, CUSTOMER_LINES)) };
 }
 
 export async function supplierBalances(q: Q): Promise<{ id: number; name: string; balance: string }[]> {
   const people = await q<{ id: number; name: string }>(
     `select id, name from suppliers order by name`,
   );
-  const lines = await supplierMoves(q);
-  const by = new Map<number, Cents>();
-  for (const l of lines) by.set(l.partyId, (by.get(l.partyId) ?? 0n) + parseCents(l.amount));
+  const by = await balancesOf(q, SUPPLIER_LINES);
   return people.map((p) => ({
     id: Number(p.id),
     name: p.name,
@@ -210,9 +222,7 @@ export async function customerBalances(
   const people = await q<{ id: number; name: string; customer_type: string; phone: string }>(
     `select id, name, customer_type, phone from customers order by name`,
   );
-  const lines = await customerMoves(q);
-  const by = new Map<number, Cents>();
-  for (const l of lines) by.set(l.partyId, (by.get(l.partyId) ?? 0n) + parseCents(l.amount));
+  const by = await balancesOf(q, CUSTOMER_LINES);
   return people.map((p) => ({
     id: Number(p.id),
     name: p.name,

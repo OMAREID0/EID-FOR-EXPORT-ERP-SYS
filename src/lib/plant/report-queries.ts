@@ -5,7 +5,7 @@ import { containerFigures } from "./container-books.ts";
 import { type Cents, divAway, formatCents, formatScaled, parseCents, parseScaled } from "./decimal.ts";
 import { localTodayISO } from "./dates.ts";
 import { CASH_ABOUT } from "./cash-about.ts";
-import { type Name, docName } from "./doc-names.ts";
+import { type Name, accountName, docName } from "./doc-names.ts";
 import type { DictKey } from "./i18n.ts";
 import { type PartyMove, customerMoves, supplierMoves } from "./party-balance.ts";
 import { type Q, money } from "./posting-core.ts";
@@ -116,20 +116,6 @@ const profit: Run = async (q, range) => {
   );
 };
 
-/** The Arabic names are in the accounts themselves. */
-const ACCOUNT_EN: Record<string, string> = {
-  "1100": "Vault", "1110": "Bank", "1120": "Second bank", "1130": "Shop cash box",
-  "1200": "Customers owe", "1210": "Export rebates to receive", "1300": "Wood in the yard", "1350": "Kilns in progress",
-  "1400": "Charcoal in the store", "1410": "Empty bags", "1420": "Containers without an invoice",
-  "1500": "Assets", "1590": "Value the assets lost",
-  "2100": "Owed to suppliers", "2200": "Wages owed", "2300": "Income tax owed",
-  "3000": "Money the owner put in", "3100": "Money the owner took", "3900": "Opening balances",
-  "4100": "Charcoal sold, at its cost", "4150": "Wood count differences", "4160": "Overhead charged to the kilns",
-  "5100": "Wages not of one kiln", "5200": "Factory expenses", "5300": "Costs of containers", "5400": "Bank fees",
-  "5500": "Factory assets, their monthly part", "5510": "Trading assets, their monthly part",
-  "5600": "Office expenses", "5610": "Manager salaries", "5700": "Charcoal count differences", "5710": "Selling costs",
-};
-export const accountName = (code: string, ar: string): Name => ({ en: ACCOUNT_EN[code] ?? code, ar });
 const CENTER: Record<string, DictKey> = { Factory: "theFactory", Trading: "theTrading", Admin: "adminCosts" };
 
 /** What the period cost, by kind. The sum is the cost in the markup of the month. */
@@ -497,7 +483,7 @@ const paySheet: Run = async (q, { from, to }) => {
                                - case when p.reversed_on between $1 and $2 then p.amount else 0 end), 0)
                from payroll_payouts p where p.worker_id = w.id)::text as paid,
             ((select coalesce(sum(case direction when 'Credit' then amount else -amount end), 0) from opening_balances
-               where party_type = 'Worker' and party_id = w.id and doc_date <= $2)
+               where party_type = 'Worker' and party_id = w.id and doc_date <= $2 and (reversed_on is null or reversed_on > $2))
            + (select coalesce(sum(computed_pay), 0) from daily_labor_logs where worker_id = w.id and doc_date <= $2)
            - (select coalesce(sum(amount), 0) from payroll_payouts
                where worker_id = w.id and doc_date <= $2 and (reversed_on is null or reversed_on > $2)))::text as owed

@@ -3,7 +3,7 @@ import { Button, Field, Input } from "@/components/ui";
 import { authClient, authEnabled, rememberBearer } from "@/lib/auth/client";
 import { SignInGate } from "@/lib/auth/gates";
 import { loginToEmail } from "@/lib/auth/sole-admin";
-import { getPublicConfig } from "@/lib/plant/api";
+import { getSignInPage, saveFirstPassword } from "@/lib/plant/api";
 import { t, type Lang } from "@/lib/plant/i18n";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
@@ -80,21 +80,94 @@ function LoginCard() {
   );
 }
 
+const NOT_REACHED = "Sign-in did not reach the books. Try again.";
+
+async function signIn(email: string, password: string) {
+  if (!authEnabled) throw new Error("Sign-in is disabled");
+  let r = await authClient.signIn.email({ email, password });
+  const first = r.error as { message?: string; status?: number } | null;
+  if (first && (first.message === "HTTPError" || first.status === 500)) {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    r = await authClient.signIn.email({ email, password });
+  }
+  if (r.error) {
+    const raw = r.error.message || "";
+    throw new Error(raw && raw !== "HTTPError" ? raw : NOT_REACHED);
+  }
+  const token = (r.data as { token?: string } | null)?.token;
+  if (token) rememberBearer(token);
+}
+
+const whyNot = (ex: unknown) => {
+  const raw = ex instanceof Error ? ex.message : "";
+  return errorText(raw && raw !== "HTTPError" ? raw : NOT_REACHED);
+};
+
+type PageState = Awaited<ReturnType<typeof getSignInPage>>;
+
+/** The first time on a PC there is no password yet, so he chooses one. */
 function LoginForm({ lang }: { lang: Lang }) {
+  const [page, setPage] = useState<PageState | null>(null);
+  useEffect(() => {
+    void getSignInPage().then(setPage).catch(() => undefined);
+  }, []);
+  if (page?.firstTime) return <FirstPassword lang={lang} username={page.username} />;
+  return <SignInForm lang={lang} demo={page?.demo ?? false} />;
+}
+
+function FirstPassword({ lang, username }: { lang: Lang; username: string }) {
+  const [password, setPassword] = useState("");
+  const [again, setAgain] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const nav = useNavigate();
+  const differ = !password.startsWith(again);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setErr(null);
+    if (password !== again) {
+      setErr(t(lang, "passwordsDiffer"));
+      return;
+    }
+    setBusy(true);
+    try {
+      await saveFirstPassword({ data: { password } });
+      await signIn(loginToEmail(username)!, password);
+      nav({ to: "/" });
+    } catch (ex) {
+      setErr(whyNot(ex));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="form-stack mt-6">
+      <p className="text-sm">{t(lang, "firstTimeHere")} {t(lang, "passwordRule")}</p>
+      <Field label={t(lang, "username")} tone="rail">
+        <Input value={username} readOnly dir="ltr" autoComplete="username" />
+      </Field>
+      <Field label={t(lang, "password")} tone="rail">
+        <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" minLength={8} required />
+      </Field>
+      <Field label={t(lang, "passwordAgain")} tone="rail" error={differ ? t(lang, "passwordsDiffer") : null}>
+        <Input type="password" value={again} onChange={(e) => setAgain(e.target.value)} autoComplete="new-password" required />
+      </Field>
+      {err ? <p className="text-sm text-ember">{err}</p> : null}
+      <Button type="submit" className="w-full" disabled={busy}>{t(lang, "startUsing")}</Button>
+    </form>
+  );
+}
+
+function SignInForm({ lang, demo }: { lang: Lang; demo: boolean }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [userErr, setUserErr] = useState<string | null>(null);
   const [passErr, setPassErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [demo, setDemo] = useState(false);
   const nav = useNavigate();
-
-  useEffect(() => {
-    void getPublicConfig()
-      .then((c) => setDemo(c.demo))
-      .catch(() => undefined);
-  }, []);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -114,23 +187,10 @@ function LoginForm({ lang }: { lang: Lang }) {
       return;
     }
     try {
-      if (!authEnabled) throw new Error("Sign-in is disabled");
-      let r = await authClient.signIn.email({ email, password });
-      const first = r.error as { message?: string; status?: number } | null;
-      if (first && (first.message === "HTTPError" || first.status === 500)) {
-        await new Promise((resolve) => setTimeout(resolve, 400));
-        r = await authClient.signIn.email({ email, password });
-      }
-      if (r.error) {
-        const raw = r.error.message || "";
-        throw new Error(raw && raw !== "HTTPError" ? raw : "Sign-in did not reach the books. Try again.");
-      }
-      const token = (r.data as { token?: string } | null)?.token;
-      if (token) rememberBearer(token);
+      await signIn(email, password);
       nav({ to: "/" });
     } catch (ex) {
-      const raw = ex instanceof Error ? ex.message : "";
-      setErr(errorText(raw && raw !== "HTTPError" ? raw : "Sign-in did not reach the books. Try again."));
+      setErr(whyNot(ex));
     } finally {
       setBusy(false);
     }

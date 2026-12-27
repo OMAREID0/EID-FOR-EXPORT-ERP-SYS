@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { companyPnl } from "./company-pnl.ts";
-import { closeDraft, dayLists, dayStatuses, markNoWork, postDay, saveDraft } from "./daily.ts";
+import { closeDraft, dayFigures, dayLists, dayStatuses, markNoWork, postDay, saveDraft } from "./daily.ts";
 import type { DayBody, DayRow, DaySection } from "./day-rows.ts";
 import { closePeriod } from "./periods.ts";
 import {
   accountBalance,
+  correctPlain,
   createContainer,
   postExpense,
   postOpening,
@@ -141,6 +142,52 @@ describe("posting a whole day", () => {
     await assertBooksSurviveBackup(f.q);
   });
 
+  it("shares a line's pay over a kiln that is emptied and the ones that are filled on the same day", async () => {
+    const f = await factory();
+    await f.post({
+      wood: [{ supplier: f.supplier, wood: f.lemon, kg: "60000", price: "1", ageUnit: "NOW" }],
+      loads: [{ kiln: "5", wood: f.lemon, kg: "10000" }],
+    }, "2026-03-02");
+    const said = String((await f.q<{ id: number }>(`insert into workers (name, base_daily_rate) values ('Said', 90) returning id`))[0]!.id);
+    const day = await f.post({
+      finished: [{ kiln: "5", bags: "100", bag: f.bag }],
+      loads: [{ kiln: "L2", wood: f.lemon, kg: "10000" }],
+      // It is the new wood that burns.
+      steps: [{ kiln: "5", step: "InProgress" }],
+      labor: [
+        { worker: f.ali, attendance: "Full", work: "Line:2" }, { worker: f.omar, attendance: "Full", work: "Line:2" },
+        { worker: said, attendance: "Full", work: "Chamber:6" },
+      ],
+    });
+    assert.deepEqual(day.problems, []);
+    // 500 over the old run of kiln 5 and the four new ones. Said only worked on kiln 6.
+    assert.deepEqual(
+      await f.q(`select chamber_id as kiln, status, total_direct_cost::text as wages from production_batches order by chamber_id, id`),
+      [
+        { kiln: 5, status: "Closed", wages: "100.00" }, { kiln: 5, status: "InProgress", wages: "100.00" },
+        { kiln: 6, status: "Loading", wages: "190.00" }, { kiln: 7, status: "Loading", wages: "100.00" },
+        { kiln: 8, status: "Loading", wages: "100.00" },
+      ],
+    );
+    assert.equal((await companyPnl(f.q, all)).expenses, 0n);
+    await assertBooksSurviveBackup(f.q);
+  });
+
+  it("asks for the rest of a line that was begun, whatever was typed first", async () => {
+    const f = await factory();
+    const typed = await f.post({
+      labor: [
+        { worker: f.ali, attendance: "", night: "1", work: "General" }, { worker: f.omar, attendance: "", bonus: "100", work: "General" },
+      ],
+      spent: [{ category: f.fuel, amount: "", paid: "CashVault", note: "diesel for the loader" }],
+      wood: [{ supplier: f.supplier, wood: f.lemon, kg: "", price: "", ageUnit: "NOW", unloading: "300", unloadingPaid: "CashVault" }],
+    });
+    assert.deepEqual(typed.problems.map((p) => [p.key, p.field, p.what]), [
+      ["wood1", "kg", "missing"], ["wood1", "price", "missing"], ["labor1", "attendance", "missing"], ["labor2", "attendance", "missing"],
+      ["spent1", "amount", "missing"],
+    ]);
+  });
+
   it("names every line that cannot be posted, and saves nothing", async () => {
     const f = await factory();
     const before = await f.q(`select count(*)::int as n from journal_entries`);
@@ -178,6 +225,27 @@ describe("posting a whole day", () => {
     const fine = await f.post({ cash: [...cash, { what: "move", box: "CashVault", toBox: "Shop", amount: "50" }] });
     assert.deepEqual(fine.problems, []);
     assert.equal(await walletBalance(f.q, "Shop"), 0n);
+  });
+
+  it("says when a box was short on a day that is typed late", async () => {
+    const f = await factory();
+    // He put money in on the 10th. On the 5th he took more than the vault held then.
+    assert.deepEqual((await f.post({ cash: [{ what: "putIn", amount: "50000", box: "CashVault" }] }, "2026-03-10")).warnings, []);
+    const late = await f.post({ cash: [{ what: "took", amount: "120000", box: "CashVault" }] }, "2026-03-05");
+    assert.deepEqual(late.problems, []);
+    assert.deepEqual(late.warnings, [{ section: "cash", key: "", what: "boxBelowZero", box: "Vault", text: "-20000.00" }]);
+  });
+
+  it("does not count money that was typed wrong and taken back the same day", async () => {
+    const f = await factory();
+    const diesel = (amount: string) => ({
+      docDate: "2026-03-10", categoryId: Number(f.fuel), amount, paymentMethod: "CashVault" as const, description: "", chamberId: null,
+      batchId: null, createdBy: "test",
+    });
+    const { id } = await postExpense(f.q, diesel("4000"));
+    await correctPlain(f.q, "Expense", id, diesel("3600"), postExpense);
+    const vault = (await dayFigures(f.q, "2026-03-10")).boxes.find((b) => b.wallet === "Vault")!;
+    assert.deepEqual([vault.came, vault.went, vault.end], ["0.00", "3600.00", "96400.00"]);
   });
 
   it("finds wood the books did not know before the kilns take it", async () => {
@@ -227,6 +295,14 @@ describe("the lists of the page", () => {
     assert.equal(lists.kilns.find((k) => k.id === 4)!.run, null);
     assert.deepEqual(lists.stock, [{ grade_id: Number(f.raw), kg: "20.000", bags: 7 }]);
     assert.deepEqual(lists.workers.map((w) => [w.id, w.work, w.typed]), [[Number(f.ali), "Chamber:5,Sorting", false], [Number(f.omar), null, false]]);
+
+    // A page that is typed late shows the kilns as they were on its day.
+    assert.deepEqual((await f.post({ finished: [{ kiln: "5", bags: "80", bag: f.bag }] }, "2026-03-12")).problems, []);
+    const kiln5 = async (day: string) => {
+      const { run, open } = (await dayLists(f.q, day)).kilns.find((k) => k.id === 5)!;
+      return [run != null, open];
+    };
+    assert.deepEqual([await kiln5("2026-03-08"), await kiln5("2026-03-10"), await kiln5("2026-03-13")], [[false, false], [true, false], [false, false]]);
   });
 });
 

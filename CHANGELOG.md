@@ -1,8 +1,34 @@
 # Changelog
 
-Product handbook: [README.md](README.md). Posting math and worked examples: [DOCS.md](DOCS.md).
+The program: [README.md](README.md). On the factory PC: [DESKTOP_README.md](DESKTOP_README.md). The books: [DOCS.md](DOCS.md).
 
-## 2026-12-28 — the day page, month close, backup, Arabic
+## 11.0.0 — 2026-12-27 — the first day, and the program for the factory PC
+
+- **The first day of the books.** One page for what the factory had: money, debts, wood with its age, kilns that are full, charcoal, empty bags, machines and cars. It stands against the opening balances, so it is never profit. New names of suppliers and customers are added by themselves. A line can be added or taken back until the first month is closed.
+- **Empty the books after a test.** The books are saved first. Names, prices, settings and the page of the first day stay, and the numbers start at 1 again.
+- **The desktop program opens.** The build left out three files of the database and refused every sign-in. Each build is now started once on empty books before it is packed: a sign-in, a backup, and the end.
+- **He chooses his own password** the first time, and can change it in Settings.
+- **Before a new version opens the books, it copies them.** The last two copies are kept, and an older program does not open newer books.
+- **Backups:** the copy on this PC is made whatever happens to the second folder, and each says how it went. A restore of three years takes seconds. It brings the scans of the containers from the second folder, and refuses a file that is not a backup.
+- **Faster:** posting a day, the book checks and the reports stay quick after years.
+- **The company is EID FOR EXPORT** on the papers. The sample name and address are gone.
+
+Found by the review of the last step and fixed:
+
+- A line typed while the day was being posted brought the whole day back, and it was posted twice. Nothing can be typed now until the answer is there.
+- Going to the next day while a day was being posted emptied that next day.
+- A kiln emptied and filled again on one day got the whole pay of its line, and the rest looked like a profit.
+- A worker with only night work, a bonus or a deduction, and any line with only a note, was left out without a word.
+- Without the USB stick nothing was saved on the PC either.
+- A corrected sale of a closed month left the list of its month, and a corrected document lost its notebook page.
+- The date boxes of the desktop program showed the month before the day.
+- The totals of a day counted money twice when a document was corrected on the same day.
+- A day typed late can leave a cash box below zero on that day. The page says so now.
+- The list for closing a month asked to count wood that came after it, and named the good thing where something was missing.
+
+---
+
+## 2026-12-27 — the day page, month close, backup, Arabic
 
 - **One page for the whole day.** Each notebook is a small table: wood in, charcoal and empty bags bought, kilns loaded, steps, kilns finished, sorting, wages, shop, sales, containers, spending, money, and what is left. He checks the day, then posts it. All lines go into the books or none does, and a refused line says why. A page that is not posted is kept as a draft. A day without work can be marked.
 - **The notebook and page** of every line follow it to the cash book, the statements and the sales reports.

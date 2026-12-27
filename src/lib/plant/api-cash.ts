@@ -22,6 +22,7 @@ import {
   walletBalance,
   walletOpeningBook,
 } from "./posting";
+import { paperDay } from "./month-list";
 import { getQ, withTx } from "./tx";
 import { CASH_METHODS, type CashMethod, type Wallet, WALLETS } from "./types";
 
@@ -243,7 +244,7 @@ export const listAssets = createServerFn({ method: "GET" })
         disposal_amount: string | null;
         replaces_id: number | null;
       }>(
-        `select a.id, a.doc_date::text as doc_date, a.name, a.center, a.value::text as value, a.start_month::text as start_month,
+        `select a.id, ${paperDay("Asset", "a")}::text as doc_date, a.name, a.center, a.value::text as value, a.start_month::text as start_month,
                 a.life_months, a.payment_method, a.supplier_id, a.notes, a.disposed_on::text as disposed_on,
                 a.disposal_amount::text as disposal_amount, a.replaces_id,
                 (select coalesce(sum(d.amount), 0) from asset_depreciation d where d.asset_id = a.id)::text as taken

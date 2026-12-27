@@ -17,8 +17,16 @@ export const getBackupState = createServerFn({ method: "GET" })
     try {
       await actor(await getQ(), context.userId, "settings");
       const { state, place } = await currentBackup();
-      const late = !state.goodAt || Date.now() - Date.parse(state.goodAt) > LATE_DAYS * 86_400_000;
-      return { goodAt: state.goodAt, error: state.error, late, second: place.second };
+      const late = (at: string | null | undefined) => !at || Date.now() - Date.parse(at) > LATE_DAYS * 86_400_000;
+      return {
+        goodAt: state.goodAt,
+        error: state.error,
+        late: late(state.goodAt),
+        second: place.second,
+        secondAt: state.secondAt ?? null,
+        secondError: state.secondError ?? null,
+        secondLate: Boolean(place.second) && late(state.secondAt),
+      };
     } catch (e) {
       fail(e);
     }
@@ -46,7 +54,8 @@ export const saveBackupNow = createServerFn({ method: "POST" })
     try {
       await actor(await getQ(), context.userId, "settings");
       const state = await runBackup();
-      if (state.error) throw new PlantError("BACKUP_FAILED", state.error);
+      const error = state.error ?? state.secondError;
+      if (error) throw new PlantError("BACKUP_FAILED", error);
       return { goodAt: state.goodAt };
     } catch (e) {
       fail(e);

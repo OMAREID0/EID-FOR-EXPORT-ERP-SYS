@@ -781,7 +781,7 @@ export async function purchaseIsUsed(q: Q, purchaseId: number): Promise<boolean>
 /** "sale 14 (20), sorting order 3 (5)". Counts are listed too, unless they are left out. */
 export async function usersOfCharcoal(q: Q, lotIds: number[], show = { counts: true }): Promise<string> {
   const rows = await q<{ who: string; bags: string }>(
-    `select 'sale ' || c.sale_id as who, sum(c.bags)::text as bags
+    `select 'sale ' || plant_paper_number('Sale', c.sale_id) as who, sum(c.bags)::text as bags
        from sale_lines_consumed c join sales_transactions s on s.id = c.sale_id
       where c.charcoal_lot_id = any($1::int[]) and s.reversed_on is null group by c.sale_id
      union all
@@ -859,7 +859,7 @@ export async function correctUsedPurchase(
   await assertCameBefore(
     q,
     { was: lot.came_on, now: received },
-    `select s.doc_date as day, 'sale ' || s.id as who
+    `select s.doc_date as day, 'sale ' || plant_paper_number('Sale', s.id) as who
        from sale_lines_consumed c join sales_transactions s on s.id = c.sale_id
       where c.charcoal_lot_id = any($1::int[]) and s.reversed_on is null
      union all

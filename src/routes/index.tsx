@@ -38,7 +38,7 @@ type PlantBootCompany = {
 } | null | undefined;
 
 function AdminHome({ company }: { company: PlantBootCompany }) {
-  const { tr, allow, lang } = usePlant();
+  const { tr, allow, lang, boot } = usePlant();
   const now = new Date();
   const currentYear = now.getFullYear();
   const years = [currentYear - 2, currentYear - 1, currentYear];
@@ -83,6 +83,12 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
           </Select>
         </div>
       </header>
+
+      {boot && !boot.opening.startedOn && allow("openings") ? (
+        <Card>
+          <Link to="/opening" className="text-accent underline">{tr("startHere")}</Link>
+        </Card>
+      ) : null}
 
       {data?.now || data?.waiting.length || backup ? (
         <Card>
