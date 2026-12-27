@@ -1,15 +1,15 @@
 import {
   type Cents,
   allocateByWeight,
+  bagsTimesCostPerBag,
   bagsTimesPrice,
-  bagsToTons,
   formatCents,
   formatKg,
   formatScaled,
-  formatTons,
   parseCents,
   parseKg,
   parseScaled,
+  shareOfValue,
   tonsTimesPrice,
 } from "./decimal.ts";
 import { assertDocumentDate } from "./dates.ts";
@@ -43,7 +43,6 @@ import {
   audit,
   cashBankLines,
   findNonceId,
-  kg,
   money,
   one,
   postJournal,
@@ -55,13 +54,14 @@ import {
 
 export { assertWalletCovers, walletBalance };
 import {
-  applyCharcoalTakes,
   applyCharcoalGives,
-  bookAutoSift,
-  tieTakesToLotValue,
-  loadSiftPercent,
+  applyCharcoalTakes,
+  internalOfFoundBags,
   loadYardLots,
-} from "./posting-sales.ts";
+  logCharcoalMoves,
+  movesOf,
+} from "./charcoal-stock.ts";
+import { bookAutoSift, loadSiftPercent } from "./posting-sales.ts";
 import { releaseContainerWages } from "./posting-labor.ts";
 
 export { planPack, yardBagsFromNetKg };
@@ -488,9 +488,9 @@ export async function shipContainer(
   });
   const lots = await loadYardLots(q, plan.sourceKgText);
   const fifo = consumeCharcoalFifo(lots, plan.yardBags);
-  const fifoLines = await tieTakesToLotValue(q, fifo.lines);
-  const consumedValue = fifoLines.reduce((sum, line) => sum + line.cogsCents, 0n);
-  await applyCharcoalTakes(q, fifoLines);
+  const fifoLines = fifo.lines;
+  const consumedValue = fifo.totalCogs;
+  const taken = await applyCharcoalTakes(q, fifoLines);
   const sifted = await bookAutoSift(q, {
     yardBags: plan.yardBags,
     bagWeightKg: plan.sourceKgText,
@@ -502,6 +502,17 @@ export async function shipContainer(
     sourceId: args.shipmentId,
     dustBags: plan.dustBags,
   });
+
+  await logCharcoalMoves(
+    q,
+    { kind: "Sold", docDate: args.shipDate, sourceType: "Shipment", sourceId: args.shipmentId },
+    taken.map((t, i) => ({
+      lotId: t.lotId,
+      bags: -t.bags,
+      costCents: -sifted.cogsLines[i]!.cogsCents,
+      internalCents: -t.internalCents,
+    })),
+  );
 
   const firstLot = fifoLines[0];
   if (firstLot) {
@@ -813,7 +824,24 @@ export async function reverseContainer(
               dustCents,
             )[index]!,
         }));
-  await applyCharcoalGives(q, gives);
+  const sold = await movesOf(q, "Shipment", args.shipmentId);
+  await applyCharcoalGives(
+    q,
+    gives.map((give) => ({
+      ...give,
+      internalCents: -(sold.find((m) => m.lotId === give.lotId)?.internalCents ?? 0n),
+    })),
+  );
+  await logCharcoalMoves(
+    q,
+    { kind: "Reversal", docDate: args.docDate, sourceType: "Shipment", sourceId: args.shipmentId },
+    sold.map((m) => ({
+      lotId: m.lotId,
+      bags: -m.bags,
+      costCents: -m.costCents,
+      internalCents: -m.internalCents,
+    })),
+  );
   await q(`delete from auto_sift_events where source_type = 'Shipment' and source_id = $1`, [
     args.shipmentId,
   ]);
@@ -1169,6 +1197,7 @@ export async function deleteContainerFile(q: Q, args: { fileId: number }) {
 
 /* ─────────────── adjustments ─────────────── */
 
+/** Bags missing or found by a count. A Trading cost or gain, at the real cost of the lot. */
 export async function postAdjustment(
   q: Q,
   args: {
@@ -1181,15 +1210,9 @@ export async function postAdjustment(
   },
 ) {
   assertDocumentDate(args.docDate);
-  const lot = await one<{
-    bags_remaining: string;
-    cost_per_bag: string;
-    bag_weight_kg: string;
-    value_piastres: string;
-  }>(
+  const lot = await one<{ bags_remaining: string; cost_per_bag: string; value_piastres: string }>(
     q,
-    `select bags_remaining::text as bags_remaining, cost_per_bag, bag_weight_kg,
-            value_piastres::text as value_piastres
+    `select bags_remaining::text as bags_remaining, cost_per_bag, value_piastres::text as value_piastres
        from charcoal_lots where id = $1`,
     [args.lotId],
   );
@@ -1202,29 +1225,38 @@ export async function postAdjustment(
   if (remaining3 + delta3 < 0n) {
     throw new PlantError("INSUFFICIENT_BAGS", "Not enough bags on the lot.");
   }
-  const abs3 = delta3 < 0n ? -delta3 : delta3;
-  const absBags = Number(formatScaled(abs3, 3));
-  const stored = BigInt(lot.value_piastres);
-  let cogs = (await import("./decimal.ts")).bagsTimesCostPerBag(absBags, rate6(lot.cost_per_bag));
-  if (delta3 < 0n && remaining3 + delta3 === 0n && stored >= 0n) cogs = stored;
-  const tns = bagsToTons(absBags, kg(lot.bag_weight_kg));
-  const deltaText = formatScaled(delta3, 3);
-  const signed = delta3 < 0n ? -cogs : cogs;
-  await q(
-    `update charcoal_lots
-        set bags_remaining = bags_remaining + $2::numeric,
-            tons_remaining = tons_remaining + $3::numeric,
-            value_piastres = value_piastres + $4::bigint
-      where id = $1`,
-    [args.lotId, deltaText, delta3 < 0n ? `-${formatTons(tns)}` : formatTons(tns), signed.toString()],
-  );
+  const missing = delta3 < 0n;
+  const bags = Number(formatScaled(missing ? -delta3 : delta3, 3));
+  const cost = missing
+    ? shareOfValue(BigInt(lot.value_piastres), -delta3, remaining3)
+    : bagsTimesCostPerBag(bags, rate6(lot.cost_per_bag));
+  let internal: Cents;
+  if (missing) {
+    const [taken] = await applyCharcoalTakes(q, [{ lotId: args.lotId, bags, cogsCents: cost }]);
+    internal = taken!.internalCents;
+  } else {
+    internal = await internalOfFoundBags(q, args.lotId, bags);
+    await applyCharcoalGives(q, [{ lotId: args.lotId, bags, valueCents: cost, internalCents: internal }]);
+  }
   const row = await one<{ id: number }>(
     q,
     `insert into inventory_adjustments (doc_date, lot_id, bags_delta, reason, cogs_amount, user_id)
      values ($1,$2,$3,$4,$5,$6) returning id`,
-    [args.docDate, args.lotId, args.bagsDelta, args.reason, formatCents(cogs), args.userId],
+    [args.docDate, args.lotId, args.bagsDelta, args.reason, formatCents(cost), args.userId],
   );
-  if (args.bagsDelta < 0) {
+  await logCharcoalMoves(
+    q,
+    { kind: "Count", docDate: args.docDate, sourceType: "Adjustment", sourceId: row.id },
+    [
+      {
+        lotId: args.lotId,
+        bags: missing ? -bags : bags,
+        costCents: missing ? -cost : cost,
+        internalCents: missing ? -internal : internal,
+      },
+    ],
+  );
+  if (cost !== 0n) {
     await postJournal(q, {
       sourceType: "Adjustment",
       sourceId: row.id,
@@ -1232,20 +1264,8 @@ export async function postAdjustment(
       createdBy: args.userId,
       memo: args.reason,
       lines: [
-        { account: ACCOUNTS.FactoryExpenses, debit: cogs, credit: 0n },
-        { account: ACCOUNTS.CharcoalInventory, debit: 0n, credit: cogs },
-      ],
-    });
-  } else {
-    await postJournal(q, {
-      sourceType: "Adjustment",
-      sourceId: row.id,
-      docDate: args.docDate,
-      createdBy: args.userId,
-      memo: args.reason,
-      lines: [
-        { account: ACCOUNTS.CharcoalInventory, debit: cogs, credit: 0n },
-        { account: ACCOUNTS.FactoryExpenses, debit: 0n, credit: cogs },
+        { account: ACCOUNTS.StockCount, debit: missing ? cost : 0n, credit: missing ? 0n : cost },
+        { account: ACCOUNTS.CharcoalInventory, debit: missing ? 0n : cost, credit: missing ? cost : 0n },
       ],
     });
   }

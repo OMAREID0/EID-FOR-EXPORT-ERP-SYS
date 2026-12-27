@@ -72,8 +72,7 @@ describe("purchase cost and wood stage", () => {
       () =>
         startBatch(q, {
           chamberId: 1,
-          woodTypeId: wood.id,
-          woodConsumedTons: "1.0000",
+          species: [{ woodTypeId: wood.id, tons: "1.0000" }],
           startDocDate: "2026-03-04",
           createdBy: "test",
         }),
@@ -83,8 +82,7 @@ describe("purchase cost and wood stage", () => {
     await moveWoodStage(q, { lotId: lot.id, stage: "Ready", docDate: "2026-03-05", createdBy: "test" });
     const started = await startBatch(q, {
       chamberId: 1,
-      woodTypeId: wood.id,
-      woodConsumedTons: "1.0000",
+      species: [{ woodTypeId: wood.id, tons: "1.0000" }],
       startDocDate: "2026-03-06",
       createdBy: "test",
     });

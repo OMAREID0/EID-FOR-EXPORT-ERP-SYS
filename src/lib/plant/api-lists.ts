@@ -393,7 +393,7 @@ export const listInventory = createServerFn({ method: "GET" })
         payment_method: string;
       }>(
         `select p.id, p.doc_date, s.name as supplier, g.name_en as grade, g.name_ar as grade_ar,
-                p.bag_weight_kg, p.bags, p.price_per_bag, p.total_amount, p.payment_method
+                p.bag_weight_kg, p.bags::float8 as bags, p.price_per_bag, p.total_amount, p.payment_method
          from charcoal_purchases p
          join suppliers s on s.id = p.supplier_id
          join charcoal_grades g on g.id = p.grade_id
@@ -559,7 +559,7 @@ export const listDust = createServerFn({ method: "GET" })
         revenue: string;
         amount_paid: string;
       }>(
-        `select st.id, st.doc_date, c.name as customer, st.quantity_bags, st.revenue, st.amount_paid
+        `select st.id, st.doc_date, c.name as customer, st.quantity_bags::float8 as quantity_bags, st.revenue, st.amount_paid
            from sales_transactions st
            join customers c on c.id = st.customer_id
            join charcoal_grades g on g.id = st.grade_id

@@ -15,12 +15,13 @@ import {
   type Q,
   settledCostPerBag,
   settleWoodPile,
+  setBatchOutput,
   setBatchStatus,
   startBatch,
   tonsSinceSettled,
 } from "./posting.ts";
 import { supplierBalanceCents } from "./party-balance.ts";
-import { assertBooksSurviveBackup, makeTestDb } from "./test-db.ts";
+import { assertBooksSurviveBackup, giveRates, makeTestDb } from "./test-db.ts";
 import { ACCOUNTS as A } from "./types.ts";
 
 const by = { createdBy: "test", notes: "" };
@@ -28,6 +29,7 @@ const code = (expected: string) => (e: unknown) => e instanceof PlantError && e.
 
 async function books() {
   const { q } = await makeTestDb();
+  await giveRates(q);
   const wood = (await q<{ id: number }>(`select id from wood_types order by id limit 1`))[0]!.id;
   const supplier = (await q<{ id: number }>(`insert into suppliers (name) values ('Wood man') returning id`))[0]!.id;
   await postOpening(q, {
@@ -47,19 +49,15 @@ async function deliver(b: Books, docDate: string, weightTons: string, pricePerTo
 }
 
 async function load(b: Books, chamberId: number, woodConsumedTons: string, startDocDate: string) {
-  return startBatch(b.q, { chamberId, woodTypeId: b.wood, woodConsumedTons, startDocDate, createdBy: "test" });
+  return startBatch(b.q, { chamberId, species: [{ woodTypeId: b.wood, tons: woodConsumedTons }], startDocDate, createdBy: "test" });
 }
 
 async function close(q: Q, batchId: number, endDocDate: string, bags = 100) {
   for (const status of ["InProgress", "Cooling", "Unloading"] as const) {
     await setBatchStatus(q, { batchId, status, userId: "test" });
   }
-  const grade = (await q<{ id: number }>(`select id from charcoal_grades order by id limit 1`))[0]!.id;
   const kg = (await q<{ kg: string }>(`select kg from bag_weights where is_active order by kg limit 1`))[0]!.kg;
-  await q(
-    `update production_batches set total_bags_produced = $2, bag_weight_kg = $3, charcoal_grade_id = $4 where id = $1`,
-    [batchId, bags, kg, grade],
-  );
+  await setBatchOutput(q, { batchId, totalBags: bags, bagWeightKg: String(kg), endDocDate });
   await closeBatch(q, { batchId, closedBy: "test", acceptAbnormalYield: true, endDocDate });
 }
 

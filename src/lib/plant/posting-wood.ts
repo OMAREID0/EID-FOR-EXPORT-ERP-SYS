@@ -52,7 +52,8 @@ async function assertNothingLater(q: Q, woodTypeId: number, docDate: string) {
   const later = await q<{ d: string }>(
     `select max(d)::text as d from (
        select doc_date as d from wood_deliveries where wood_type_id = $1
-       union all select start_doc_date from production_batches where wood_type_id = $1
+       union all select b.start_doc_date from production_batches b
+                   join batch_species s on s.batch_id = b.id where s.wood_type_id = $1
        union all select doc_date from wood_settlements where wood_type_id = $1) x
       where d > $2::date`,
     [woodTypeId, docDate],
@@ -216,8 +217,9 @@ function isBigDifference(difference: bigint, used: bigint): boolean {
 export async function tonsSinceSettled(q: Q, woodTypeId: number): Promise<bigint> {
   const last = await lastWoodCount(q, woodTypeId);
   const rows = await q<{ t: string }>(
-    `select coalesce(sum(wood_consumed_tons), 0)::text as t from production_batches
-      where wood_type_id = $1 and ($2::date is null or start_doc_date > $2::date)`,
+    `select coalesce(sum(s.tons), 0)::text as t
+       from batch_species s join production_batches b on b.id = s.batch_id
+      where s.wood_type_id = $1 and ($2::date is null or b.start_doc_date > $2::date)`,
     [woodTypeId, last?.docDate ?? null],
   );
   return tons(rows[0]?.t);
@@ -245,6 +247,7 @@ export type WoodCountRow = {
 /**
  * Every count day with the runs that used the pile since the count before it. The difference
  * is shared over those runs by tons, to show what a bag really cost. The runs do not change.
+ * In a kiln with several species, each species is settled with its own pile.
  */
 export async function settledCostPerBag(q: Q, woodTypeId?: number): Promise<WoodCountRow[]> {
   const days = await q<{
@@ -266,6 +269,7 @@ export async function settledCostPerBag(q: Q, woodTypeId?: number): Promise<Wood
   );
   const runs = await q<{
     id: number;
+    row_id: number;
     chamber_id: number;
     wood_type_id: number;
     start_doc_date: string;
@@ -273,14 +277,12 @@ export async function settledCostPerBag(q: Q, woodTypeId?: number): Promise<Wood
     status: string;
     total: string;
     bags: number | null;
-    cost_per_bag: string | null;
   }>(
-    `select id, chamber_id, wood_type_id, start_doc_date::text as start_doc_date,
-            wood_consumed_tons::text as tons, status, total_batch_cost::text as total,
-            total_bags_produced as bags, cost_per_bag::text as cost_per_bag
-       from production_batches
-      where $1::int is null or wood_type_id = $1
-      order by start_doc_date, id`,
+    `select b.id, b.chamber_id, s.id as row_id, s.wood_type_id, b.start_doc_date::text as start_doc_date,
+            s.tons::text as tons, b.status, (s.wood_cost + s.shared_cost)::text as total, s.bags
+       from batch_species s join production_batches b on b.id = s.batch_id
+      where $1::int is null or s.wood_type_id = $1
+      order by b.start_doc_date, b.id, s.id`,
     [woodTypeId ?? null],
   );
   const taken = new Set<number>();
@@ -288,11 +290,11 @@ export async function settledCostPerBag(q: Q, woodTypeId?: number): Promise<Wood
     .map((day): WoodCountRow => {
       const used = runs.filter(
         (run) =>
-          !taken.has(run.id) &&
+          !taken.has(run.row_id) &&
           run.wood_type_id === day.wood_type_id &&
           run.start_doc_date.slice(0, 10) <= day.doc_date.slice(0, 10),
       );
-      for (const run of used) taken.add(run.id);
+      for (const run of used) taken.add(run.row_id);
       const value = money(day.value);
       const weights = used.map((run) => tons(run.tons));
       const usedTons = weights.reduce((sum, w) => sum + w, 0n);
@@ -312,7 +314,7 @@ export async function settledCostPerBag(q: Q, woodTypeId?: number): Promise<Wood
           chamberId: run.chamber_id,
           tons: run.tons,
           share: formatCents(shares[i]!),
-          costPerBag: run.status === "Closed" ? run.cost_per_bag : null,
+          costPerBag: run.status === "Closed" && run.bags ? formatRate6(costPerBag6(money(run.total), run.bags)) : null,
           settledCostPerBag:
             run.status === "Closed" && run.bags
               ? formatRate6(costPerBag6(money(run.total) + shares[i]!, run.bags))

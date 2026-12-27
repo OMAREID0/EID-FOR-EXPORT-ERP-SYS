@@ -93,7 +93,7 @@ function SalesInner() {
                 <td>{String(s.doc_date).slice(0, 10)}</td>
                 <td>{String(s.customer)}</td>
                 <td>{lang === "ar" ? String(s.grade_ar ?? s.grade) : String(s.grade)}</td>
-                <td className="tabular">{String(s.quantity_bags)}</td>
+                <td className="tabular">{Number(s.quantity_bags)}</td>
                 <td><Money value={String(s.amount_paid)} /></td>
                 <td>
                   <Money value={formatCents(remaining)} />

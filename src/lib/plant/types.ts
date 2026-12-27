@@ -112,6 +112,7 @@ export const ACCOUNTS = {
   DepreciationTrading: "5510",
   AdminExpenses: "5600",
   ManagerSalaries: "5610",
+  StockCount: "5700",
   IncomeTax: "5900",
 } as const;
 

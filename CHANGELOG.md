@@ -2,6 +2,22 @@
 
 Product handbook: [README.md](README.md). Posting math and worked examples: [DOCS.md](DOCS.md).
 
+## 2026-12-27 — kilns, overhead, Factory and Trading
+
+- **Several species in one kiln.** Each keeps the cost of its own wood. Other costs and the bags are shared by tons, and each species gets its own lot.
+- **Start a whole line** in one step. Each kiln shows its step (loading, in progress, cooling, unloading) and how long it has been in it.
+- **Average bag weight** measured at packing decides tons and yield. Stock is still found by the listed bag size.
+- **Factory overhead** per ton of wood is charged to each run when it finishes, from a dated rate. Settings has a small form to work out the first rate.
+- **Factory and Trading profit.** Finished charcoal is handed over at the market price of that day. Reports shows both centers, Admin, the profit on charcoal not sold yet, and the company. Nothing of this is posted.
+- **Cost of a run, line by line**: wood, unloading, wages, bought costs, overhead, the cost after the wood count, and the figure worked out by hand.
+- **Reopen a finished run** from the Chambers page. Its lots are kept as cancelled.
+- **Missing and found bags** are a Trading cost (5700), no longer a Factory expense.
+- **Check T23**: Factory + Trading − Admin − profit on unsold charcoal = company. T21 also covers open kilns and containers.
+- A new test types random months in a random order and checks every figure after each document.
+- Fixed: a sale that needed part of a bag left over by a container was refused with a database error.
+
+---
+
 ## 2026-12-27 — wallets, wood and labor
 
 - **Four cash boxes.** The vault, two banks and the shop box. Every payment, receipt, opening and count can use any of them. An unknown one is refused.

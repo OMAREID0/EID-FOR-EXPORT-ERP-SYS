@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { makeTestDb } from "./test-db.ts";
+import { giveRates, makeTestDb } from "./test-db.ts";
 import { companyPnl } from "./company-pnl.ts";
 import { runStructuralChecks } from "./invariants.ts";
 import {
@@ -11,6 +11,7 @@ import { ACCOUNTS as A } from "./types.ts";
 
 async function yard() {
   const { q } = await makeTestDb();
+  await giveRates(q);
   await q(`insert into suppliers (name) values ('S')`);
   const buyer = (await q<{ id: number }>(
     `insert into customers (name, customer_type) values ('Buyer', 'Export') returning id`,
@@ -20,14 +21,14 @@ async function yard() {
     notes: "", createdBy: "test",
   });
   const run = (await startBatch(q, {
-    chamberId: 1, woodTypeId: 1, woodConsumedTons: "10", startDocDate: "2026-04-02", createdBy: "test",
+    chamberId: 1, species: [{ woodTypeId: 1, tons: "10" }], startDocDate: "2026-04-02", createdBy: "test",
   })).id;
   for (const status of ["InProgress", "Cooling", "Unloading"] as const) {
     await setBatchStatus(q, { batchId: run, status, userId: "test" });
   }
   const close = async (bags: number) => {
     await setBatchOutput(q, {
-      batchId: run, totalBags: bags, bagWeightKg: "20.000", charcoalGradeId: 1, endDocDate: "2026-04-15",
+      batchId: run, totalBags: bags, bagWeightKg: "20.000", endDocDate: "2026-04-15",
     });
     await closeBatch(q, { batchId: run, closedBy: "test", acceptAbnormalYield: true, endDocDate: "2026-04-15" });
   };
@@ -47,7 +48,9 @@ describe("steps that can happen again", () => {
       assert.equal(await accountBalance(q, A.WIP), 2_000_000n);
       await close(bags);
     }
-    const lot = await q<{ bags: string }>(`select bags_remaining::int::text as bags from charcoal_lots`);
+    const lot = await q<{ bags: string }>(
+      `select bags_remaining::int::text as bags from charcoal_lots where cancelled_on is null`,
+    );
     assert.deepEqual(lot, [{ bags: "155" }]);
     assert.equal(await accountBalance(q, A.WIP), 0n);
     assert.equal(await accountBalance(q, A.CharcoalInventory), 2_000_000n);

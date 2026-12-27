@@ -2,7 +2,7 @@ import {
   type Cents,
   type Rate6,
   type Tons4,
-  charcoalCogsLines,
+  bagsTimesCostPerBag,
   formatTons,
   parseScaled,
   shareOfValue,
@@ -26,6 +26,8 @@ export type CharcoalLotSnap = {
   id: number;
   bagsRemaining: number;
   costPerBag6: Rate6;
+  /** Money left in the lot. Without it, bags × cost per bag is used. */
+  valueCents?: Cents;
   closedDocDate: string;
 };
 
@@ -101,14 +103,17 @@ export function consumeCharcoalFifo(lots: CharcoalLotSnap[], needBags: number) {
     return a.id - b.id;
   });
   let needLeft = need3;
-  const raw: { lotId: number; bags: number; costPerBag6: Rate6 }[] = [];
+  const lines: { lotId: number; bags: number; cogsCents: Cents }[] = [];
   for (const lot of remaining) {
     if (needLeft === 0n) break;
     const avail3 = parseScaled(String(lot.bagsRemaining), 3);
     if (avail3 <= 0n) continue;
     const take3 = avail3 < needLeft ? avail3 : needLeft;
     const bagsNum = Number(formatBags(take3));
-    raw.push({ lotId: lot.id, bags: bagsNum, costPerBag6: lot.costPerBag6 });
+    const value = lot.valueCents ?? bagsTimesCostPerBag(lot.bagsRemaining, lot.costPerBag6);
+    const cogsCents = shareOfValue(value, take3, avail3);
+    lines.push({ lotId: lot.id, bags: bagsNum, cogsCents });
+    lot.valueCents = value - cogsCents;
     lot.bagsRemaining = Number(formatBags(avail3 - take3));
     needLeft -= take3;
   }
@@ -118,7 +123,6 @@ export function consumeCharcoalFifo(lots: CharcoalLotSnap[], needBags: number) {
       "Insufficient charcoal bags for that grade and bag weight.",
     );
   }
-  const lines = charcoalCogsLines(raw);
   const totalCogs = lines.reduce((s, l) => s + l.cogsCents, 0n);
   return { lines, totalCogs };
 }

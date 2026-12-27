@@ -37,7 +37,7 @@ export const bootstrapPlant = createServerFn({ method: "GET" })
               `select id, name_en, name_ar, weight_kg, unit_price, is_active, code from bag_types where is_active order by weight_kg, id`,
             ),
             q<{ id: number; code: string; name_en: string; name_ar: string; account_code: string }>(
-              `select id, code, name_en, name_ar, account_code from expense_categories order by id`,
+              `select id, code, name_en, name_ar, account_code from expense_categories where not is_system order by id`,
             ),
             q<{ id: number; name_en: string; name_ar: string; status: string }>(
               `select id, name_en, name_ar, status from chambers order by id`,
@@ -182,18 +182,20 @@ export const getHomeSnapshot = createServerFn({ method: "GET" })
         batch_id: number | null;
         wood_type: string | null;
         wood_type_ar: string | null;
-        wood_code: string | null;
         wood_tons: string | null;
         start_doc_date: string | null;
         batch_status: string | null;
+        step_date: string | null;
       }>(
-        `select c.id, c.name_en, c.name_ar, c.status,
-                b.id as batch_id, wt.name_en as wood_type, wt.name_ar as wood_type_ar, wt.code as wood_code,
-                b.wood_consumed_tons as wood_tons,
-                b.start_doc_date, b.status as batch_status
+        `select c.id, c.name_en, c.name_ar, c.status, b.id as batch_id,
+                (select string_agg(t.name_en, ' + ' order by s.id) from batch_species s
+                   join wood_types t on t.id = s.wood_type_id where s.batch_id = b.id) as wood_type,
+                (select string_agg(t.name_ar, ' + ' order by s.id) from batch_species s
+                   join wood_types t on t.id = s.wood_type_id where s.batch_id = b.id) as wood_type_ar,
+                b.wood_consumed_tons as wood_tons, b.start_doc_date, b.status as batch_status,
+                (select max(p.doc_date) from batch_steps p where p.batch_id = b.id and p.status = b.status)::text as step_date
          from chambers c
          left join production_batches b on b.chamber_id = c.id and b.status <> 'Closed'
-         left join wood_types wt on wt.id = b.wood_type_id
          order by c.id`,
       );
       const wood = await q<{ code: string; name_en: string; name_ar: string; tons: string }>(

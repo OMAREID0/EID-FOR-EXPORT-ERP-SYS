@@ -219,8 +219,7 @@ describe("wood delivery lots", () => {
     });
     const batch = await startBatch(q, {
       chamberId: 1,
-      woodTypeId: wt.id,
-      woodConsumedTons: "10.0000",
+      species: [{ woodTypeId: wt.id, tons: "10.0000" }],
       startDocDate: "2026-09-13",
       createdBy: "test",
     });
@@ -255,8 +254,7 @@ describe("wood delivery lots", () => {
     });
     await startBatch(q, {
       chamberId: 2,
-      woodTypeId: wt.id,
-      woodConsumedTons: "1.0000",
+      species: [{ woodTypeId: wt.id, tons: "1.0000" }],
       startDocDate: "2026-09-13",
       createdBy: "test",
     });
@@ -264,8 +262,7 @@ describe("wood delivery lots", () => {
       () =>
         startBatch(q, {
           chamberId: 3,
-          woodTypeId: wt.id,
-          woodConsumedTons: "1.0000",
+          species: [{ woodTypeId: wt.id, tons: "1.0000" }],
           startDocDate: "2026-09-13",
           createdBy: "test",
         }),

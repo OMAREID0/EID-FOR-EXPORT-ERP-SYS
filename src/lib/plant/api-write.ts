@@ -4,7 +4,6 @@ import { z } from "zod";
 import { PlantError } from "./errors";
 import {
   addBatchDirectCost,
-  closeBatch,
   finishBatch,
   postCustomerPayment,
   postExpense,
@@ -35,17 +34,17 @@ import {
   addContainerFile,
   deleteContainerFile,
   reopenBatch,
-  setBatchOutput,
   setBatchStatus,
   setChamberMaintenance,
-  startBatch,
+  startLine,
 } from "./posting";
+import { costTrace, loadCounts } from "./cost-trace";
 import { LABOR_KINDS } from "./labor-targets";
+import { deleteRate, RATE_KINDS, type RateKind, saveRate } from "./rates";
 import { can } from "./rbac";
 import { getQ, withTx } from "./tx";
 import {
   ATTENDANCE,
-  type BatchStatus,
   CASH_METHODS,
   PARTY_TYPES,
   PAYMENT_METHODS,
@@ -217,9 +216,8 @@ export const saveStartBatch = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator(
     z.object({
-      chamberId: z.number(),
-      woodTypeId: z.number(),
-      woodConsumedTons: z.string(),
+      chamberIds: z.array(z.number()).min(1),
+      species: z.array(z.object({ woodTypeId: z.number(), tons: z.string() })).min(1),
       startDocDate: z.string(),
     }),
   )
@@ -227,7 +225,7 @@ export const saveStartBatch = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "startBatch");
-        return startBatch(q, { ...data, createdBy: s.userId });
+        return startLine(q, { ...data, createdBy: s.userId });
       });
     } catch (e) {
       fail(e);
@@ -236,35 +234,12 @@ export const saveStartBatch = createServerFn({ method: "POST" })
 
 export const saveBatchStatus = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator(z.object({ batchId: z.number(), status: z.enum(["Loading", "InProgress", "Cooling", "Unloading", "Closed"]) }))
+  .validator(z.object({ batchId: z.number(), status: z.enum(["InProgress", "Cooling", "Unloading"]), docDate: z.string() }))
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "startBatch");
-        await setBatchStatus(q, { batchId: data.batchId, status: data.status as BatchStatus, userId: s.userId });
-        return { ok: true };
-      });
-    } catch (e) {
-      fail(e);
-    }
-  });
-
-export const saveBatchOutput = createServerFn({ method: "POST" })
-  .middleware([authMiddleware])
-  .validator(
-    z.object({
-      batchId: z.number(),
-      totalBags: z.number(),
-      bagWeightKg: z.string(),
-      charcoalGradeId: z.number(),
-      endDocDate: z.string(),
-    }),
-  )
-  .handler(async ({ context, data }) => {
-    try {
-      return await withTx(async (q) => {
-        await actor(q, context.userId, "closeBatch");
-        await setBatchOutput(q, data);
+        await setBatchStatus(q, { ...data, userId: s.userId });
         return { ok: true };
       });
     } catch (e) {
@@ -317,26 +292,37 @@ export const getWoodTakePreview = createServerFn({ method: "GET" })
 
 export const getClosePreview = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
-  .validator(z.object({ batchId: z.number() }))
+  .validator(
+    z.object({
+      batchId: z.number(),
+      totalBags: z.number().optional(),
+      bagWeightKg: z.string().optional(),
+      averageBagKg: z.string().optional(),
+      endDocDate: z.string().optional(),
+      marketPrices: z.array(z.object({ woodTypeId: z.number(), price: z.string() })).optional(),
+      overheadRate: z.string().optional(),
+    }),
+  )
   .handler(async ({ context, data }) => {
     try {
       const q = await getQ();
       const s = await actor(q, context.userId, "closeBatch");
-      const p = await previewCloseBatch(q, data.batchId);
-      if (!can(s.role, "seeCost")) {
-        return {
-          ...p,
-          fifoWoodCost: null,
-          totalDirectCost: null,
-          totalBatchCost: null,
-          costPerBag: null,
-          charcoalValue: null,
-          yieldPercent: null,
-          costs: p.costs.map((c) => ({ ...c, amount: null })),
-          layers: p.layers.map((l) => ({ ...l, unitCost: null, layerCost: null })),
-        };
-      }
-      return p;
+      const { batchId, ...input } = data;
+      const p = await previewCloseBatch(q, batchId, input);
+      if (can(s.role, "seeCost")) return p;
+      return {
+        ...p,
+        fifoWoodCost: null,
+        directCost: null,
+        overheadRate: null,
+        overhead: null,
+        totalBatchCost: null,
+        costPerBag: null,
+        costs: p.costs.map((c) => ({ ...c, amount: null })),
+        species: p.species.map((x) => ({
+          ...x, woodCost: null, cost: null, costPerBag: null, marketPrice: null, internal: null,
+        })),
+      };
     } catch (e) {
       fail(e);
     }
@@ -349,8 +335,10 @@ export const saveFinishBatch = createServerFn({ method: "POST" })
       batchId: z.number(),
       totalBags: z.number(),
       bagTypeId: z.number(),
-      charcoalGradeId: z.number(),
+      averageBagKg: z.string().optional(),
       endDocDate: z.string(),
+      marketPrices: z.array(z.object({ woodTypeId: z.number(), price: z.string() })).optional(),
+      overheadRate: z.string().optional(),
     }),
   )
   .handler(async ({ context, data }) => {
@@ -368,24 +356,66 @@ export const saveFinishBatch = createServerFn({ method: "POST" })
     }
   });
 
-export const saveCloseBatch = createServerFn({ method: "POST" })
+/** Closed runs, newest first, with the cost of a bag before and after its wood was counted. */
+export const listKilnRuns = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
-  .validator(
-    z.object({
-      batchId: z.number(),
-      endDocDate: z.string(),
-      acceptAbnormalYield: z.boolean(),
-    }),
-  )
+  .validator(z.object({ limit: z.number().int().min(1).max(500) }))
+  .handler(async ({ context, data }) => {
+    try {
+      const q = await getQ();
+      await actor(q, context.userId, "seeCost");
+      const rows = await q<{ id: number }>(
+        `select id from production_batches where status = 'Closed' order by end_doc_date desc, id desc limit $1`,
+        [data.limit],
+      );
+      const counts = await loadCounts(q);
+      const runs = [];
+      for (const row of rows) runs.push(await costTrace(q, row.id, counts));
+      return runs;
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const saveRateValue = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ kind: z.enum(RATE_KINDS), key: z.string(), fromDate: z.string(), value: z.string() }))
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
-        const s = await actor(q, context.userId, "closeBatch");
-        if (data.acceptAbnormalYield && s.role !== "Admin") {
-          throw new PlantError("FORBIDDEN", "Only Admin can accept abnormal yield.", 403);
-        }
-        return closeBatch(q, { ...data, closedBy: s.userId });
+        const s = await actor(q, context.userId, "settings");
+        return saveRate(q, { ...data, createdBy: s.userId });
       });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const removeRateValue = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ id: z.number() }))
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actor(q, context.userId, "settings");
+        await deleteRate(q, { id: data.id, createdBy: s.userId });
+        return { ok: true };
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const listRates = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .handler(async ({ context }) => {
+    try {
+      const q = await getQ();
+      await actor(q, context.userId, "settings");
+      return q<{ id: number; kind: RateKind; key: string; from_date: string; value: string }>(
+        `select id, kind, key, from_date::text as from_date, value::text as value from dated_rates
+          order by kind, key, from_date desc`,
+      );
     } catch (e) {
       fail(e);
     }

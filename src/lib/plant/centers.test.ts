@@ -1,0 +1,175 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { centerPnl, internalHeld } from "./center-pnl.ts";
+import {
+  createContainer,
+  finishBatch,
+  postAdjustment,
+  postExpense,
+  postLaborLog,
+  postOpening,
+  postSale,
+  postWoodDelivery,
+  reopenBatch,
+  reverseContainer,
+  shipContainer,
+  startBatch,
+} from "./posting.ts";
+import { saveRate } from "./rates.ts";
+import { assertBooksSurviveBackup, giveRates, makeTestDb } from "./test-db.ts";
+import { ACCOUNTS as A } from "./types.ts";
+
+const by = { createdBy: "test", notes: "" };
+const all = { from: null, to: null };
+const march = { from: "2026-03-01", to: "2026-03-31" };
+const april = { from: "2026-04-01", to: "2026-04-30" };
+
+/** 100 bags that cost 100 each, handed over at the given market price. */
+async function books(price: string) {
+  const { q } = await makeTestDb();
+  await giveRates(q, price);
+  await q(`update company_settings set sift_percent = 0 where id = 1`);
+  const id = async (sql: string) => (await q<{ id: number }>(sql))[0]!.id;
+  const wood = await id(`select id from wood_types where code = 'lemon'`);
+  const grade = await id(`select id from charcoal_grades where code = 'lemon'`);
+  const bag = await id(`select id from bag_types where weight_kg = 20 order by id limit 1`);
+  const supplier = await id(`insert into suppliers (name) values ('S') returning id`);
+  const buyer = await id(`insert into customers (name, customer_type) values ('B', 'Export') returning id`);
+  await postOpening(q, {
+    partyType: "Vault", partyId: null, accountCode: A.CashVault, docDate: "2026-03-01",
+    amount: 100_000_00n, direction: "Debit", createdBy: "test",
+  });
+  await postWoodDelivery(q, {
+    ...by, docDate: "2026-03-01", supplierId: supplier, woodTypeId: wood, weightTons: "50", pricePerTon: "1000",
+  });
+  const run = async (chamberId = 1, endDocDate = "2026-03-08") => {
+    const batch = await startBatch(q, {
+      chamberId, species: [{ woodTypeId: wood, tons: "10" }], startDocDate: "2026-03-02", createdBy: "test",
+    });
+    await finishBatch(q, { batchId: batch.id, totalBags: 100, bagTypeId: bag, endDocDate, closedBy: "test" });
+    return batch.id;
+  };
+  const sell = (quantityBags: number, unitPrice: string, docDate = "2026-03-10") =>
+    postSale(q, {
+      ...by, docDate, customerId: buyer, gradeId: grade, bagWeightKg: "20", quantityBags, unitPrice,
+      amountPaid: "0", paymentMethod: "CreditOnAccount",
+    });
+  const figures = async (range: typeof march | typeof all = all) => {
+    const c = await centerPnl(q, range);
+    return {
+      factory: c.factory.profit, trading: c.trading.profit, admin: c.admin, change: c.internalChange, company: c.company,
+    };
+  };
+  return { q, buyer, bag, run, sell, figures };
+}
+
+describe("Factory and Trading profit", () => {
+  it("matches the example of the design", async () => {
+    const b = await books("120");
+    await b.run();
+    assert.deepEqual(await b.figures(), { factory: 2_000_00n, trading: 0n, admin: 0n, change: 2_000_00n, company: 0n });
+    await b.sell(60, "150");
+    assert.deepEqual(await b.figures(), {
+      factory: 2_000_00n, trading: 1_800_00n, admin: 0n, change: 800_00n, company: 3_000_00n,
+    });
+    const lot = (await b.q<{ id: number }>(`select id from charcoal_lots`))[0]!.id;
+    await postAdjustment(b.q, {
+      docDate: "2026-03-11", lotId: lot, bagsDelta: -10, reason: "count", userId: "test", role: "Admin",
+    });
+    assert.deepEqual(await b.figures(), {
+      factory: 2_000_00n, trading: 600_00n, admin: 0n, change: 600_00n, company: 2_000_00n,
+    });
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("works when the charcoal cost more than the market price", async () => {
+    const b = await books("80");
+    await b.run();
+    await b.sell(33, "150");
+    // 33 bags leave with 33% of the 2,000 loss.
+    assert.deepEqual(await b.figures(), {
+      factory: -2_000_00n, trading: 2_310_00n, admin: 0n, change: -1_340_00n, company: 1_650_00n,
+    });
+    await b.sell(67, "150");
+    const end = await b.figures();
+    assert.equal(end.change, 0n);
+    assert.equal(end.company, 5_000_00n);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("puts a run finished in one month and opened in the next in both months", async () => {
+    const b = await books("120");
+    const id = await b.run(1, "2026-03-31");
+    await reopenBatch(b.q, { batchId: id, reason: "recount", userId: "test", docDate: "2026-04-02" });
+    assert.equal((await b.figures(march)).factory, 2_000_00n);
+    assert.equal((await b.figures(april)).factory, -2_000_00n);
+    assert.equal(await internalHeld(b.q), 0n);
+    await finishBatch(b.q, { batchId: id, totalBags: 110, bagTypeId: b.bag, endDocDate: "2026-04-03", closedBy: "test" });
+    assert.equal((await b.figures(april)).factory, 1_200_00n);
+    assert.equal((await b.figures()).factory, 3_200_00n);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("gives the internal profit back to the lots when a container is unshipped", async () => {
+    const b = await books("120");
+    await b.run(1);
+    await b.run(2);
+    const box = await createContainer(b.q, {
+      ...by, customerId: b.buyer, docDate: "2026-03-09", containerNo: "", containerType: "20'", sealNo: "", booking: "",
+      vesselBl: "", loadingPort: "", dischargePort: "", incoterm: "FOB", laborNotes: "", sourceBagWeightKg: "20",
+      lines: [{ packSizeKg: "20", bags: 133, unitPrice: "200" }],
+    });
+    await shipContainer(b.q, { shipmentId: box.id, shipDate: "2026-03-10", createdBy: "test" });
+    assert.equal(await internalHeld(b.q), 1_340_00n);
+    await assertBooksSurviveBackup(b.q);
+    await reverseContainer(b.q, { shipmentId: box.id, docDate: "2026-03-11", userId: "test", role: "Admin" });
+    assert.equal(await internalHeld(b.q), 4_000_00n);
+    assert.deepEqual(await b.figures(), { factory: 4_000_00n, trading: 0n, admin: 0n, change: 4_000_00n, company: 0n });
+    const lots = await b.q<{ t: string }>(`select tons_remaining::text as t from charcoal_lots order by id`);
+    assert.deepEqual(lots.map((l) => l.t), ["2.0000", "2.0000"]);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("values bags found by a count at the hand-over price of their lot, even when it was empty", async () => {
+    const b = await books("120");
+    await b.run();
+    await b.sell(100, "150");
+    const lot = (await b.q<{ id: number }>(`select id from charcoal_lots`))[0]!.id;
+    await postAdjustment(b.q, {
+      docDate: "2026-03-11", lotId: lot, bagsDelta: 5, reason: "found", userId: "test", role: "Admin",
+    });
+    assert.equal(await internalHeld(b.q), 100_00n);
+    // Found: 5 bags at 120 is a Trading gain of 600, of which 500 is real.
+    assert.deepEqual(await b.figures(), {
+      factory: 2_000_00n, trading: 3_600_00n, admin: 0n, change: 100_00n, company: 5_500_00n,
+    });
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("shares the Admin costs by the dated percent and keeps every center's own expenses", async () => {
+    const b = await books("120");
+    await b.run();
+    const category = async (code: string) =>
+      (await b.q<{ id: number }>(`select id from expense_categories where code = $1`, [code]))[0]!.id;
+    const expense = async (code: string, amount: string) =>
+      postExpense(b.q, {
+        docDate: "2026-03-05", categoryId: await category(code), amount, paymentMethod: "CashVault", description: "",
+        chamberId: null, batchId: null, createdBy: "test",
+      });
+    await expense("Water", "300");
+    await expense("Admin", "1000");
+    const worker = (await b.q<{ id: number }>(
+      `insert into workers (name, base_daily_rate) values ('Sorter', 200) returning id`,
+    ))[0]!.id;
+    await postLaborLog(b.q, { ...by, docDate: "2026-03-05", workerId: worker, attendance: "Full", targets: [{ kind: "Sorting" }] });
+    await saveRate(b.q, { kind: "AdminShare", key: "Factory", fromDate: "2026-03-01", value: "30", createdBy: "test" });
+    const c = await centerPnl(b.q, march);
+    assert.equal(c.factory.profit, 1_700_00n);
+    assert.equal(c.trading.profit, -200_00n);
+    assert.equal(c.factory.afterAdmin, 1_400_00n);
+    assert.equal(c.trading.afterAdmin, -900_00n);
+    assert.equal(c.company, -1_500_00n);
+    assert.equal(c.factory.profit + c.trading.profit - c.admin - c.internalChange, c.company);
+    await assertBooksSurviveBackup(b.q);
+  });
+});

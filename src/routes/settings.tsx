@@ -1,5 +1,6 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
+import { RatesPanel } from "@/components/rates-panel";
 import { Button, Card, Field, Input, PageHead, PageStack, backupFileName, confirmAction, downloadText } from "@/components/ui";
 import { backupJson, backupToFolder, closeFiscalPeriod, getDesktopInfo, getInvariants, listFiscalPeriods, reopenFiscalPeriod, resetDemoBooks, restoreJson, reversePlantDocument, saveSettings, zeroAllBooks } from "@/lib/plant/api";
 import { createFileRoute } from "@tanstack/react-router";
@@ -102,6 +103,7 @@ function Inner() {
           <input type="hidden" name="ymax" defaultValue={c?.yield_warn_max ?? "40"} />
         </form>
       </Card>
+      <RatesPanel />
       <Card>
         <div className="page-actions" style={{ justifyContent: "start" }}>
           <Button

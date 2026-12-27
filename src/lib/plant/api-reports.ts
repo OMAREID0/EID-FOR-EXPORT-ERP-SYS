@@ -1,7 +1,10 @@
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { z } from "zod";
-import { dashboardViews } from "./dashboard";
+import { centerPnl } from "./center-pnl";
+import { monthlyMarkup } from "./company-pnl";
+import { dashboardViews, monthRange } from "./dashboard";
+import { formatCents } from "./decimal";
 import { runStructuralChecks } from "./invariants";
 import { can } from "./rbac";
 import { getQ, withTx } from "./tx";
@@ -24,6 +27,42 @@ export const getInvariants = createServerFn({ method: "GET" })
       const q = await getQ();
       await actor(q, context.userId, "settings");
       return runStructuralChecks(q);
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+/** Factory, Trading and company profit for one month, or for all time. */
+export const getCenterProfit = createServerFn({ method: "GET" })
+  .middleware([authMiddleware])
+  .validator(z.object({ year: z.number(), month: z.number().nullable() }))
+  .handler(async ({ context, data }) => {
+    try {
+      const q = await getQ();
+      await actor(q, context.userId, "seeProfit");
+      const c = await centerPnl(q, data.month == null ? { from: null, to: null } : monthRange({ year: data.year, month: data.month }));
+      return {
+        factory: {
+          handOver: formatCents(c.factory.handOver),
+          realCost: formatCents(c.factory.realCost),
+          expenses: formatCents(c.factory.expenses),
+          overheadCharged: formatCents(c.factory.overheadCharged),
+          profit: formatCents(c.factory.profit),
+          afterAdmin: formatCents(c.factory.afterAdmin),
+        },
+        trading: {
+          sales: formatCents(c.trading.sales),
+          goods: formatCents(c.trading.goods),
+          counts: formatCents(c.trading.counts),
+          expenses: formatCents(c.trading.expenses),
+          profit: formatCents(c.trading.profit),
+          afterAdmin: formatCents(c.trading.afterAdmin),
+        },
+        admin: formatCents(c.admin),
+        internalChange: formatCents(c.internalChange),
+        company: formatCents(c.company),
+        markup: monthlyMarkup(c.pnl),
+      };
     } catch (e) {
       fail(e);
     }
@@ -288,7 +327,8 @@ export const getSaleInvoice = createServerFn({ method: "GET" })
           amount_paid: string;
         }>(
           `select st.id, st.doc_date, c.name as customer, c.phone as customer_phone,
-                  g.name_en as grade, g.name_ar as grade_ar, st.bag_weight_kg, st.quantity_bags,
+                  g.name_en as grade, g.name_ar as grade_ar, st.bag_weight_kg,
+                  st.quantity_bags::float8 as quantity_bags,
                   st.unit_price, st.revenue, st.amount_paid
            from sales_transactions st
            join customers c on c.id = st.customer_id

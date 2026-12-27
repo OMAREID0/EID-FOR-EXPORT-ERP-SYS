@@ -1,4 +1,5 @@
 import { DEMO, formatCents, parseCents } from "./decimal.ts";
+import { MOVEMENT_TABLES } from "./backup-tables.ts";
 import { removeAllContainerFiles } from "./container-files.ts";
 import {
   type Q,
@@ -13,6 +14,7 @@ import {
   startBatch,
 } from "./posting.ts";
 import { isPlantDemo, isPlantGoLive } from "./persist.ts";
+import { marketKey, saveRate } from "./rates.ts";
 import { ACCOUNTS } from "./types.ts";
 
 const SEED_USER = "seed-system";
@@ -54,7 +56,7 @@ export async function seedDemo(q: Q) {
   );
 
   const lemon = (await q<{ id: number }>(`select id from wood_types where code = 'lemon'`))[0]!;
-  const casuarina = (await q<{ id: number }>(`select id from charcoal_grades where code = 'casuarina'`))[0]!;
+  const charcoal = (await q<{ id: number }>(`select id from charcoal_grades where code = 'lemon'`))[0]!;
   const fuel = (await q<{ id: number }>(`select id from expense_categories where code = 'Fuel'`))[0]!;
   const covers = (await q<{ id: number }>(`select id from expense_categories where code = 'Covers'`))[0]!;
 
@@ -102,8 +104,7 @@ export async function seedDemo(q: Q) {
 
   const batch = await startBatch(q, {
     chamberId: 1,
-    woodTypeId: lemon.id,
-    woodConsumedTons: "10.0000",
+    species: [{ woodTypeId: lemon.id, tons: "10.0000" }],
     startDocDate: "2026-03-04",
     createdBy: SEED_USER,
   });
@@ -129,13 +130,15 @@ export async function seedDemo(q: Q) {
     createdBy: SEED_USER,
   });
 
+  const rates = { fromDate: "2026-03-01", createdBy: SEED_USER };
+  await saveRate(q, { ...rates, kind: "Overhead", key: "", value: "0" });
+  await saveRate(q, { ...rates, kind: "MarketPrice", key: marketKey("lemon", "20"), value: "180" });
   await setBatchStatus(q, { batchId: batch.id, status: "Cooling", userId: SEED_USER });
   await setBatchStatus(q, { batchId: batch.id, status: "Unloading", userId: SEED_USER });
   await setBatchOutput(q, {
     batchId: batch.id,
     totalBags: 150,
     bagWeightKg: "20.000",
-    charcoalGradeId: casuarina.id,
     endDocDate: "2026-03-08",
   });
   await closeBatch(q, {
@@ -148,7 +151,7 @@ export async function seedDemo(q: Q) {
   await postSale(q, {
     docDate: "2026-03-10",
     customerId: customer.id,
-    gradeId: casuarina.id,
+    gradeId: charcoal.id,
     bagWeightKg: "20.000",
     quantityBags: 100,
     unitPrice: "250.00",
@@ -181,48 +184,8 @@ export async function removeDemoMasters(q: Q): Promise<void> {
        and not exists (select 1 from export_shipments e where e.customer_id = c.id)`,
   );
 }
-const ZERO_TABLES = [
-  "preparation_inputs",
-  "preparation_outputs",
-  "preparation_costs",
-  "labor_allocations",
-  "purchase_costs",
-  "preparation_batches",
-  "journal_lines",
-  "sale_lines_consumed",
-  "sale_payments",
-  "sift_lines_consumed",
-  "shipment_load_consumed",
-  "batch_wood_layers",
-  "batch_direct_costs",
-  "batch_reopens",
-  "shipping_costs",
-  "export_pack_lines",
-  "export_container_costs",
-  "export_container_files",
-  "export_payments",
-  "auto_sift_events",
-  "inventory_adjustments",
-  "sift_documents",
-  "sales_transactions",
-  "customer_payments",
-  "charcoal_lots",
-  "charcoal_purchases",
-  "shipment_loads",
-  "export_shipments",
-  "daily_labor_logs",
-  "payroll_payouts",
-  "expenses_ledger",
-  "wood_lots",
-  "wood_deliveries",
-  "supplier_payments",
-  "production_batches",
-  "treasury_ledger",
-  "journal_entries",
-  "opening_balances",
-  "daily_reconciliation",
-  "audit_log",
-] as const;
+/** Names the owner typed. "Zero all books" keeps them and empties everything else. */
+const MASTERS: readonly string[] = ["company_settings", "suppliers", "customers", "workers", "bag_types"];
 
 export async function zeroPlantBooks(q: Q): Promise<void> {
   await q(`select set_config('app.maintenance', 'on', false)`);
@@ -234,8 +197,8 @@ export async function zeroPlantBooks(q: Q): Promise<void> {
     replica = false;
   }
   try {
-    for (const t of ZERO_TABLES) {
-      await q(`delete from ${t}`);
+    for (const table of [...MOVEMENT_TABLES].reverse()) {
+      if (!MASTERS.includes(table)) await q(`delete from ${table}`);
     }
   } finally {
     if (replica) {

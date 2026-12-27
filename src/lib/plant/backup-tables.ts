@@ -70,6 +70,9 @@ export const MOVEMENT_TABLES = [
   "wood_settlement_lines",
   "labor_shares",
   "owner_moves",
+  "batch_species",
+  "batch_steps",
+  "internal_moves",
 ] as const;
 
 /**
@@ -83,6 +86,7 @@ export const CATALOG_TABLES = [
   "expense_categories",
   "export_pack_sizes",
   "chambers",
+  "dated_rates",
   "fiscal_years",
   "fiscal_periods",
 ] as const;
@@ -188,8 +192,8 @@ export async function restoreBooks(q: Q, dump: Record<string, unknown>): Promise
       await resetSerial(q, table);
     }
     await addMissingEntries(q, builtIn);
-    // Columns an older file does not know, filled by the rule of the migration that added them.
-    await q(`select plant_backfill_0018()`);
+    // What an older file does not know, filled by the rule of the migration that added it.
+    for (const fill of BACKFILLS) await q(`select ${fill}()`);
     await matchKilnsToRuns(q, held.includes("chambers"));
   } finally {
     if (replica) {
@@ -228,6 +232,8 @@ async function insertTable(q: Q, table: string, rows: unknown) {
     );
   }
 }
+
+const BACKFILLS = ["plant_backfill_0018", "plant_backfill_0019"] as const;
 
 /** Lists with a code. The program needs its own entries, such as a grade a later update added. */
 const CODED_LISTS = ["wood_types", "charcoal_grades", "expense_categories"] as const;

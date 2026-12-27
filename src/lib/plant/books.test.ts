@@ -536,8 +536,7 @@ describe("payments the books cannot support", () => {
     });
     const batch = await startBatch(q, {
       chamberId: 2,
-      woodTypeId: lemonId,
-      woodConsumedTons: "1.0000",
+      species: [{ woodTypeId: lemonId, tons: "1.0000" }],
       startDocDate: "2026-04-04",
       createdBy: "test",
     });

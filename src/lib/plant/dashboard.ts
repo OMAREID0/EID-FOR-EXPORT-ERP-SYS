@@ -19,7 +19,7 @@ export type PerformanceSeries = {
   allTime: { revenue: string; spend: string; net: string | null };
 };
 
-function monthRange({ year, month }: { year: number; month: number }) {
+export function monthRange({ year, month }: { year: number; month: number }) {
   const from = `${year}-${String(month).padStart(2, "0")}-01`;
   const last = new Date(Date.UTC(year, month, 0)).getUTCDate();
   const to = `${year}-${String(month).padStart(2, "0")}-${String(last).padStart(2, "0")}`;

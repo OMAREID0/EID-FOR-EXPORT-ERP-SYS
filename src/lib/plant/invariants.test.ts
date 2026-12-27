@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { makeTestDb } from "./test-db.ts";
+import { giveRates, makeTestDb } from "./test-db.ts";
 import { runInvariantChecks } from "./invariants.ts";
 import { closeBatch, postSale, startBatch, type Q } from "./posting.ts";
 import { seedDemo } from "./seed.ts";
@@ -60,7 +60,7 @@ describe("demo seed invariants T1-T17", () => {
     const checks = await runStructuralChecks(q);
     assert.deepEqual(
       checks.map((c) => c.id),
-      ["T1", "T2", "T3", "T8", "T9", "T12", "T13", "T14", "T15", "T18", "T19", "T20", "T21", "T22"],
+      ["T1", "T2", "T3", "T8", "T9", "T12", "T13", "T14", "T15", "T18", "T19", "T20", "T21", "T22", "T23"],
     );
     const failed = checks.filter((c) => !c.ok);
     assert.equal(failed.length, 0, failed.map((f) => `${f.id}: ${f.detail}`).join("\n"));
@@ -76,8 +76,7 @@ describe("demo seed invariants T1-T17", () => {
       () =>
         startBatch(q, {
           chamberId: 2,
-          woodTypeId: lemon.id,
-          woodConsumedTons: "1.0000",
+          species: [{ woodTypeId: lemon.id, tons: "1.0000" }],
           startDocDate: "2026-03-11",
           createdBy: "test",
         }),
@@ -102,8 +101,7 @@ describe("demo seed invariants T1-T17", () => {
     });
     await startBatch(q, {
       chamberId: 1,
-      woodTypeId: lemon.id,
-      woodConsumedTons: "5.0000",
+      species: [{ woodTypeId: lemon.id, tons: "5.0000" }],
       startDocDate: "2026-03-04",
       createdBy: "test",
     });
@@ -111,8 +109,7 @@ describe("demo seed invariants T1-T17", () => {
       () =>
         startBatch(q, {
           chamberId: 1,
-          woodTypeId: lemon.id,
-          woodConsumedTons: "5.0000",
+          species: [{ woodTypeId: lemon.id, tons: "5.0000" }],
           startDocDate: "2026-03-04",
           createdBy: "test",
         }),
@@ -124,14 +121,14 @@ describe("demo seed invariants T1-T17", () => {
   it("T2 rejects over-sale of bags", async () => {
     const { q } = await makeDb();
     await seedDemo(q);
-    const casuarina = (await q<{ id: number }>(`select id from charcoal_grades where code='casuarina'`))[0]!;
+    const lemonCharcoal = (await q<{ id: number }>(`select id from charcoal_grades where code='lemon'`))[0]!;
     const cust = (await q<{ id: number }>(`select id from customers where name='Cairo Grill'`))[0]!;
     await assert.rejects(
       () =>
         postSale(q, {
           docDate: "2026-03-11",
           customerId: cust.id,
-          gradeId: casuarina.id,
+          gradeId: lemonCharcoal.id,
           bagWeightKg: "20.000",
           quantityBags: 80,
           unitPrice: "250.00",
@@ -173,7 +170,7 @@ describe("demo seed invariants T1-T17", () => {
       `select coalesce(sum(bags_remaining),0)::int as b from charcoal_lots`,
     ))[0]!.b;
     const { postCharcoalPurchase } = await import("./posting.ts");
-    const grade = (await q<{ id: number }>(`select id from charcoal_grades where code='casuarina'`))[0]!;
+    const grade = (await q<{ id: number }>(`select id from charcoal_grades where code='lemon'`))[0]!;
     const sup = (await q<{ id: number }>(`select id from suppliers limit 1`))[0]!;
     await postCharcoalPurchase(q, {
       docDate: "2026-03-20",
@@ -215,13 +212,14 @@ describe("demo seed invariants T1-T17", () => {
     assert.equal(r.computedPay, "200.00");
   });
 
-  it("finishBatch takes explicit grade and does not write bag price", async () => {
+  it("finishBatch names the charcoal after its wood and does not write bag price", async () => {
     const { q } = await makeDb();
+    await giveRates(q);
     const { postWoodDelivery, startBatch, finishBatch } = await import("./posting.ts");
     await q(`insert into suppliers (name) values ('X')`);
     const sup = (await q<{ id: number }>(`select id from suppliers`))[0]!;
     const lemon = (await q<{ id: number }>(`select id from wood_types where code='lemon'`))[0]!;
-    const mango = (await q<{ id: number }>(`select id from charcoal_grades where code='mango'`))[0]!;
+    const lemonCharcoal = (await q<{ id: number }>(`select id from charcoal_grades where code='lemon'`))[0]!;
     const bag = (await q<{ id: number; unit_price: string }>(
       `select id, unit_price from bag_types where weight_kg::numeric = 20 order by id limit 1`,
     ))[0]!;
@@ -238,8 +236,7 @@ describe("demo seed invariants T1-T17", () => {
     });
     const started = await startBatch(q, {
       chamberId: 1,
-      woodTypeId: lemon.id,
-      woodConsumedTons: "5.0000",
+      species: [{ woodTypeId: lemon.id, tons: "5.0000" }],
       startDocDate: "2026-03-04",
       createdBy: "test",
     });
@@ -247,7 +244,6 @@ describe("demo seed invariants T1-T17", () => {
       batchId: started.id,
       totalBags: 20,
       bagTypeId: bag.id,
-      charcoalGradeId: mango.id,
       endDocDate: "2026-03-08",
       closedBy: "test",
     });
@@ -256,7 +252,7 @@ describe("demo seed invariants T1-T17", () => {
       `select grade_id from charcoal_lots where batch_id = $1`,
       [started.id],
     ))[0]!;
-    assert.equal(lot.grade_id, mango.id);
+    assert.equal(lot.grade_id, lemonCharcoal.id);
     const after = (await q<{ unit_price: string }>(`select unit_price from bag_types where id = $1`, [bag.id]))[0]!;
     assert.equal(String(after.unit_price), beforePrice);
   });
@@ -280,8 +276,7 @@ describe("demo seed invariants T1-T17", () => {
     });
     const started = await startBatch(q, {
       chamberId: 1,
-      woodTypeId: lemon.id,
-      woodConsumedTons: "2.0000",
+      species: [{ woodTypeId: lemon.id, tons: "2.0000" }],
       startDocDate: "2026-03-04",
       createdBy: "test",
     });
@@ -318,14 +313,14 @@ describe("demo seed invariants T1-T17", () => {
   it("sale nonce replay returns the original id without double consume", async () => {
     const { q } = await makeDb();
     await seedDemo(q);
-    const casuarina = (await q<{ id: number }>(`select id from charcoal_grades where code='casuarina'`))[0]!;
+    const lemonCharcoal = (await q<{ id: number }>(`select id from charcoal_grades where code='lemon'`))[0]!;
     const cust = (await q<{ id: number }>(`select id from customers where name='Cairo Grill'`))[0]!;
     const before = await yardBags(q);
     const { postSale } = await import("./posting.ts");
     const args = {
       docDate: "2026-03-12",
       customerId: cust.id,
-      gradeId: casuarina.id,
+      gradeId: lemonCharcoal.id,
       bagWeightKg: "20.000",
       quantityBags: 10,
       unitPrice: "250.00",
@@ -452,13 +447,13 @@ describe("demo seed invariants T1-T17", () => {
   it("sell 10 more yard bags books dust +2", async () => {
     const { q } = await makeDb();
     await seedDemo(q);
-    const casuarina = (await q<{ id: number }>(`select id from charcoal_grades where code='casuarina'`))[0]!;
+    const lemonCharcoal = (await q<{ id: number }>(`select id from charcoal_grades where code='lemon'`))[0]!;
     const cust = (await q<{ id: number }>(`select id from customers where name='Cairo Grill'`))[0]!;
     const dustBefore = await finesBags(q);
     await postSale(q, {
       docDate: "2026-03-12",
       customerId: cust.id,
-      gradeId: casuarina.id,
+      gradeId: lemonCharcoal.id,
       bagWeightKg: "20.000",
       quantityBags: 10,
       unitPrice: "250.00",
@@ -573,7 +568,7 @@ describe("demo seed invariants T1-T17", () => {
       siftPercent: "15.00",
     });
     assert.equal(packed.yardBags, 176.471);
-    const grade = (await q<{ id: number }>(`select id from charcoal_grades where code='casuarina'`))[0]!;
+    const grade = (await q<{ id: number }>(`select id from charcoal_grades where code='lemon'`))[0]!;
     const sup = (await q<{ id: number }>(`select id from suppliers limit 1`))[0]!;
     await postCharcoalPurchase(q, {
       docDate: "2026-03-20",
@@ -638,7 +633,7 @@ describe("demo seed invariants T1-T17", () => {
       accountBalance,
     } = await import("./posting.ts");
     const { ACCOUNTS } = await import("./types.ts");
-    const grade = (await q<{ id: number }>(`select id from charcoal_grades where code='casuarina'`))[0]!;
+    const grade = (await q<{ id: number }>(`select id from charcoal_grades where code='lemon'`))[0]!;
     void grade;
     const cust = (
       await q<{ id: number }>(

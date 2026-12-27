@@ -7,6 +7,7 @@ import {
   parseTons,
 } from "./decimal.ts";
 import { type Q, accountBalance, walletBalance } from "./posting.ts";
+import { centerPnl, internalHeld } from "./center-pnl.ts";
 import { companyPnl } from "./company-pnl.ts";
 import { WALLETS, walletAccount, ACCOUNTS } from "./types.ts";
 
@@ -183,9 +184,17 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
       `select id, total_batch_cost as total, fifo_wood_cost as fifo, total_direct_cost as direct
        from production_batches where status='Closed'`,
     );
-    const ok = rows.every(
-      (r) => parseCents(r.total) === parseCents(r.fifo) + parseCents(r.direct),
+    const parts = await q<{ id: number }>(
+      `select b.id from production_batches b
+        where b.wood_consumed_tons <> (select coalesce(sum(s.tons), 0) from batch_species s where s.batch_id = b.id)
+           or b.fifo_wood_cost <> (select coalesce(sum(s.wood_cost), 0) from batch_species s where s.batch_id = b.id)
+           or (b.status = 'Closed' and (
+                b.total_direct_cost <> (select coalesce(sum(s.shared_cost), 0) from batch_species s where s.batch_id = b.id)
+             or b.total_bags_produced <> (select coalesce(sum(s.bags), 0) from batch_species s where s.batch_id = b.id)))`,
     );
+    const ok =
+      parts.length === 0 &&
+      rows.every((r) => parseCents(r.total) === parseCents(r.fifo) + parseCents(r.direct));
     push("T13", ok, rows.length ? rows.map((r) => `B${r.id} total=${r.total}`).join("; ") : "no closed batches");
   } catch (e) {
     push("T13", false, String(e));
@@ -198,17 +207,15 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
       kg: string;
       tons: string;
     }>(
-      `select id, total_bags_produced as bags, bag_weight_kg as kg, total_output_tons as tons
+      `select id, total_bags_produced as bags, coalesce(average_bag_kg, bag_weight_kg) as kg, total_output_tons as tons
        from production_batches where status='Closed'`,
     );
     let ok = true;
     for (const r of rows) {
-      const expect = (BigInt(r.bags) * parseTons(String(Number(r.kg).toFixed(3))) ) / 100n;
       // bag kg is 3dp; parse as kg then bagsToTons
       const { bagsToTons, parseKg } = await import("./decimal.ts");
       const calc = bagsToTons(Number(r.bags), parseKg(String(r.kg)));
       if (parseTons(String(r.tons)) !== calc) ok = false;
-      void expect;
     }
     push("T14", ok, rows.length ? rows.map((r) => `B${r.id} tons=${r.tons}`).join("; ") : "no closed batches");
   } catch (e) {
@@ -405,10 +412,17 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
     );
     const coalStock = BigInt(String(coal[0]?.v ?? "0"));
     const coalBook = await accountBalance(q, ACCOUNTS.CharcoalInventory);
+    const open = await q<{ v: string }>(
+      `select ((select coalesce(sum(fifo_wood_cost + total_direct_cost), 0) from production_batches where status <> 'Closed')
+             + (select coalesce(sum(c.amount), 0) from export_container_costs c
+                  join export_shipments e on e.id = c.shipment_id where e.status = 'Preparing'))::text as v`,
+    );
+    const work = parseCents(String(open[0]?.v ?? "0"));
+    const workBook = await accountBalance(q, ACCOUNTS.WIP);
     push(
       "T21",
-      gap <= BigInt(wood[0]?.n ?? 0) && coalStock === coalBook,
-      `Wood stock ${formatCents(woodStock)} ledger ${formatCents(woodBook)}; charcoal stock ${formatCents(coalStock)} ledger ${formatCents(coalBook)}`,
+      gap <= BigInt(wood[0]?.n ?? 0) && coalStock === coalBook && work === workBook,
+      `Wood stock ${formatCents(woodStock)} ledger ${formatCents(woodBook)}; charcoal stock ${formatCents(coalStock)} ledger ${formatCents(coalBook)}; open kilns and containers ${formatCents(work)} ledger ${formatCents(workBook)}`,
     );
   } catch (e) {
     push("T21", false, String(e));
@@ -440,14 +454,31 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
     push("T22", false, String(e));
   }
 
+  try {
+    const c = await centerPnl(q, { from: null, to: null });
+    const held = await internalHeld(q);
+    const lots = await q<{ id: number }>(
+      `select l.id from charcoal_lots l
+        where l.internal_piastres <> (select coalesce(sum(m.internal_piastres), 0) from internal_moves m where m.lot_id = l.id)`,
+    );
+    const split = c.factory.profit + c.trading.profit - c.admin - held;
+    push(
+      "T23",
+      lots.length === 0 && split === c.company,
+      `Factory ${formatCents(c.factory.profit)} + Trading ${formatCents(c.trading.profit)} − Admin ${formatCents(c.admin)} − profit on unsold charcoal ${formatCents(held)} = company ${formatCents(c.company)}`,
+    );
+  } catch (e) {
+    push("T23", false, String(e));
+  }
+
   return out;
 }
 
 /** Settings health. Demo pins T6, T7, T10, T11, T16, and T17 stay in npm test. */
 export const RESTORE_CHECKS = ["T1", "T2", "T3", "T8", "T9", "T12", "T13", "T14", "T15", "T18"] as const;
 
-/** T19 to T22 compare the screens with the ledger. They warn, and never block a restore. */
-export const STRUCTURAL_CHECKS = [...RESTORE_CHECKS, "T19", "T20", "T21", "T22"] as const;
+/** T19 to T23 compare the screens with the ledger. They warn, and never block a restore. */
+export const STRUCTURAL_CHECKS = [...RESTORE_CHECKS, "T19", "T20", "T21", "T22", "T23"] as const;
 
 async function runChecks(q: Q, ids: readonly string[]): Promise<CheckResult[]> {
   const all = await runInvariantChecks(q);

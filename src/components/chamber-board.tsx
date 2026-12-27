@@ -1,36 +1,11 @@
+import { KilnRuns, RunModal, StartModal, stepName } from "@/components/kiln-forms";
 import { usePlant } from "@/components/plant-state";
-import {
-  Badge,
-  Button,
-  Card,
-  CardGrid,
-  DateInput,
-  Field,
-  Input,
-  Modal,
-  Money,
-  PageHead,
-  PageStack,
-  Select,
-  WeightInput,
-  WeightPair,
-  confirmAction,
-  todayISO,
-} from "@/components/ui";
-import { methodOptions, type PayMethod } from "@/components/wallet-options";
-import {
-  getClosePreview,
-  getHomeSnapshot,
-  getWoodTakePreview,
-  saveDirectCost,
-  saveFinishBatch,
-  saveStartBatch,
-} from "@/lib/plant/api";
-import { costPerBag6, formatRate6, parseCents } from "@/lib/plant/decimal";
+import { Badge, Button, Card, CardGrid, PageHead, PageStack, WeightPair } from "@/components/ui";
+import { getHomeSnapshot } from "@/lib/plant/api";
 import { chamberLabel, locName } from "@/lib/plant/i18n";
-import { formatWeightFromKg, kgInputToTons, weightLabel } from "@/lib/plant/units";
+import { formatWeightFromKg } from "@/lib/plant/units";
 import { Link } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 type Snap = Awaited<ReturnType<typeof getHomeSnapshot>>;
@@ -62,9 +37,17 @@ function Board({
   snap: Snap;
   onRefresh: () => Promise<void>;
 }) {
-  const { tr, lang, allow, boot, reload } = usePlant();
-  const [startFor, setStartFor] = useState<number | null>(null);
+  const { tr, lang, allow, reload } = usePlant();
+  const [startFor, setStartFor] = useState<number[] | null>(null);
+  const [version, setVersion] = useState(0);
   const [runFor, setRunFor] = useState<number | null>(null);
+  async function saved() {
+    setStartFor(null);
+    setRunFor(null);
+    setVersion((v) => v + 1);
+    await reload();
+    await onRefresh();
+  }
   const line1 = snap.chambers.filter((c) => c.id <= 4);
   const line2 = snap.chambers.filter((c) => c.id > 4);
 
@@ -122,25 +105,10 @@ function Board({
         </Card>
       </CardGrid>
 
-      <StartModal
-        chamberId={startFor}
-        onClose={() => setStartFor(null)}
-        onSaved={async () => {
-          setStartFor(null);
-          await reload();
-          await onRefresh();
-        }}
-        types={(boot?.woodTypes ?? []) as { id: number; name_en: string; name_ar: string }[]}
-      />
-      <RunModal
-        batchId={runFor}
-        onClose={() => setRunFor(null)}
-        onSaved={async () => {
-          setRunFor(null);
-          await reload();
-          await onRefresh();
-        }}
-      />
+      <KilnRuns refresh={version} onReopened={() => void saved()} />
+
+      <StartModal kilns={startFor} onClose={() => setStartFor(null)} onSaved={() => void saved()} />
+      <RunModal batchId={runFor} onClose={() => setRunFor(null)} onSaved={() => void saved()} />
     </PageStack>
   );
 }
@@ -153,12 +121,19 @@ function KilnLine({
 }: {
   title: string;
   chambers: ChamberRow[];
-  onStart: (id: number) => void;
+  onStart: (ids: number[]) => void;
   onOpen: (batchId: number) => void;
 }) {
+  const { tr, allow } = usePlant();
+  const free = chambers.filter((c) => !c.batch_id && c.status === "Available").map((c) => c.id);
   return (
     <section className="kiln-line">
-      <h2 className="kiln-line-title">{title}</h2>
+      <div className="split-row">
+        <h2 className="kiln-line-title">{title}</h2>
+        {free.length > 1 && allow("startBatch") ? (
+          <Button type="button" variant="ghost" onClick={() => onStart(free)}>{tr("startLine")}</Button>
+        ) : null}
+      </div>
       <div className="kiln-line-grid">
         {chambers.map((c) => (
           <ChamberCard key={c.id} chamber={c} onStart={onStart} onOpen={onOpen} />
@@ -174,7 +149,7 @@ function ChamberCard({
   onOpen,
 }: {
   chamber: ChamberRow;
-  onStart: (id: number) => void;
+  onStart: (ids: number[]) => void;
   onOpen: (batchId: number) => void;
 }) {
   const { tr, lang, allow } = usePlant();
@@ -188,13 +163,19 @@ function ChamberCard({
     <article className="kiln-card">
       <p className="chamber-title font-display text-xl">{chamberLabel(lang, c.id)}</p>
       <StatusBadge status={display} running={running} />
+      {running ? (
+        <p className="text-xs text-ink-soft">
+          {stepName(tr, c.batch_status)}
+          {c.step_date ? ` · ${daysRunning(c.step_date)} ${tr("daysInStep")}` : ""}
+        </p>
+      ) : null}
       {running && allow("closeBatch") ? (
         <Button type="button" className="kiln-card-btn" onClick={() => onOpen(c.batch_id!)}>
           {tr("open")}
         </Button>
       ) : null}
       {!running && !maint && allow("startBatch") ? (
-        <Button type="button" className="kiln-card-btn" onClick={() => onStart(c.id)}>
+        <Button type="button" className="kiln-card-btn" onClick={() => onStart([c.id])}>
           {tr("start")}
         </Button>
       ) : null}
@@ -265,358 +246,5 @@ export function RunningKilns() {
         </ul>
       )}
     </Card>
-  );
-}
-
-function StartModal({
-  chamberId,
-  onClose,
-  onSaved,
-  types,
-}: {
-  chamberId: number | null;
-  onClose: () => void;
-  onSaved: () => void;
-  types: { id: number; name_en: string; name_ar: string }[];
-}) {
-  const { tr, lang } = usePlant();
-  const [woodTypeId, setWoodTypeId] = useState<number>(types[0]?.id ?? 1);
-  const [weight, setWeight] = useState("10000");
-  const [date, setDate] = useState(todayISO());
-  const [busy, setBusy] = useState(false);
-  const [preview, setPreview] = useState<Awaited<ReturnType<typeof getWoodTakePreview>> | null>(null);
-  useEffect(() => {
-    if (types[0]) setWoodTypeId(types[0].id);
-  }, [types, chamberId]);
-  useEffect(() => {
-    if (chamberId == null) return;
-    let cancelled = false;
-    const tons = (() => {
-      try {
-        return kgInputToTons(weight);
-      } catch {
-        return "";
-      }
-    })();
-    if (!tons || !woodTypeId) {
-      setPreview(null);
-      return;
-    }
-    void getWoodTakePreview({ data: { woodTypeId, woodConsumedTons: tons, asOfDate: date } })
-      .then((p) => {
-        if (!cancelled) setPreview(p);
-      })
-      .catch(() => {
-        if (!cancelled) setPreview(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [chamberId, woodTypeId, weight, date]);
-  return (
-    <Modal open={chamberId != null} onOpenChange={(o) => !o && onClose()} title={tr("startBatch")}>
-      <form
-        className="form-grid"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          if (chamberId == null) return;
-          setBusy(true);
-          try {
-            const started = await saveStartBatch({
-              data: {
-                chamberId,
-                woodTypeId,
-                woodConsumedTons: kgInputToTons(weight),
-                startDocDate: date,
-              },
-            });
-            toast.success(tr("success"));
-            if (started.countAgain) toast.warning(tr("countAgain"));
-            onSaved();
-          } catch (err) {
-            toast.error(err instanceof Error ? err.message : "Error");
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        <Field label={tr("woodType")}>
-          <Select value={String(woodTypeId)} onChange={(e) => setWoodTypeId(Number(e.target.value))}>
-            {types.map((t) => (
-              <option key={t.id} value={t.id}>{locName(lang, t)}</option>
-            ))}
-          </Select>
-        </Field>
-        <WeightInput label={tr("consumeTons")} value={weight} onChange={setWeight} />
-        <Field label={tr("docDate")}>
-          <DateInput value={date} onChange={(e) => setDate(e.target.value)} />
-        </Field>
-        {preview?.takes?.length ? (
-          <div className="span-all text-sm text-ink-soft">
-            <p className="font-medium text-ink">{tr("issuePreview")}</p>
-            <ul className="mt-1 space-y-1">
-              {preview.takes.map((t) => (
-                <li key={t.lotId}>
-                  Lot {t.lotId} · {tr("cutDate")} {t.cutDate} · {t.ageLabel} ·{" "}
-                  <WeightPair tons={t.takeTons} kgLabel={tr("kg")} tonLabel={tr("ton")} />
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : preview && preview.ok === false ? (
-          <p className="span-all text-sm text-danger">{preview.error}</p>
-        ) : null}
-        <div className="form-actions">
-          <Button type="button" variant="ghost" onClick={onClose}>{tr("cancel")}</Button>
-          <Button type="submit" disabled={busy}>{tr("confirm")}</Button>
-        </div>
-      </form>
-    </Modal>
-  );
-}
-
-function RunModal({
-  batchId,
-  onClose,
-  onSaved,
-}: {
-  batchId: number | null;
-  onClose: () => void;
-  onSaved: () => void;
-}) {
-  const { tr, allow, boot, lang } = usePlant();
-  const [preview, setPreview] = useState<Awaited<ReturnType<typeof getClosePreview>> | null>(null);
-  const bagTypes = boot?.bagTypes ?? [];
-  const grades = boot?.grades ?? [];
-  const [bags, setBags] = useState("150");
-  const [bagTypeId, setBagTypeId] = useState<number>(bagTypes[0]?.id ?? 0);
-  const [gradeId, setGradeId] = useState<number>(grades[0]?.id ?? 0);
-  const [date, setDate] = useState(todayISO());
-  const [expAmt, setExpAmt] = useState("");
-  const [expDesc, setExpDesc] = useState("");
-  const [catId, setCatId] = useState<number>(boot?.categories?.[0]?.id ?? 0);
-  const [pay, setPay] = useState<PayMethod>("CashVault");
-  const [supplierId, setSupplierId] = useState<number>(boot?.suppliers?.[0]?.id ?? 0);
-  const [busy, setBusy] = useState(false);
-  const showMoney = allow("seeCost") || allow("seeMoney");
-
-  async function load() {
-    if (batchId == null) return;
-    const p = await getClosePreview({ data: { batchId } });
-    setPreview(p);
-  }
-
-  useEffect(() => {
-    if (batchId == null) {
-      setPreview(null);
-      return;
-    }
-    void load().catch((e) => toast.error(String(e.message ?? e)));
-  }, [batchId]);
-
-  useEffect(() => {
-    if (batchId == null) return;
-    const list = boot?.bagTypes ?? [];
-    const bt = list.find((b) => b.id === bagTypeId) ?? list[0];
-    if (bt) setBagTypeId(bt.id);
-    if (grades[0] && !gradeId) setGradeId(grades[0].id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [batchId]);
-
-  const closed = preview?.batch.status === "Closed";
-  const bagCount = Number(bags);
-  const costPreview = useMemo(() => {
-    if (!showMoney || !preview?.fifoWoodCost || !preview.totalDirectCost) return null;
-    if (!Number.isInteger(bagCount) || bagCount < 1) return null;
-    try {
-      const wood = parseCents(String(preview.fifoWoodCost));
-      const other = parseCents(String(preview.totalDirectCost));
-      const total = wood + other;
-      return {
-        wood: preview.fifoWoodCost,
-        other: preview.totalDirectCost,
-        total: preview.totalBatchCost,
-        bags: bagCount,
-        costPerBag: formatRate6(costPerBag6(total, bagCount)),
-      };
-    } catch {
-      return null;
-    }
-  }, [showMoney, preview, bagCount]);
-
-  return (
-    <Modal open={batchId != null} onOpenChange={(o) => !o && onClose()} title={`${tr("chamber")} B${batchId ?? ""}`}>
-      {preview ? (
-        <div className="form-stack">
-          <div className="rounded-[var(--radius-md)] bg-bg-sunken p-4">
-            <p className="text-ink-soft">{tr("consumeTons")}</p>
-            <p className="mt-1 font-display text-xl">
-              <WeightPair tons={preview.batch.wood_consumed_tons} kgLabel={tr("kg")} tonLabel={tr("ton")} />
-            </p>
-          </div>
-
-          <div>
-            <h3 className="font-medium">{tr("expenses")}</h3>
-            <ul className="form-stack mt-3">
-              {(preview.costs ?? []).length ? (
-                preview.costs.map((c, i) => (
-                  <li key={i} className="split-row border-t border-line py-2 first:border-t-0">
-                    <span>{c.description || tr("expenses")}</span>
-                    <Money value={c.amount} hide={!showMoney} />
-                  </li>
-                ))
-              ) : (
-                <li className="text-ink-faint">{tr("addExpense")}</li>
-              )}
-            </ul>
-            {!closed && allow("expenses") ? (
-              <form
-                className="form-grid mt-4"
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (batchId == null) return;
-                  if (pay === "CreditOnAccount" && !supplierId) {
-                    toast.error(tr("supplierRequired"));
-                    return;
-                  }
-                  try {
-                    await saveDirectCost({
-                      data: {
-                        batchId,
-                        categoryId: catId,
-                        amount: expAmt,
-                        paymentMethod: pay,
-                        docDate: date,
-                        description: expDesc,
-                        supplierId: pay === "CreditOnAccount" ? supplierId : null,
-                      },
-                    });
-                    toast.success(tr("success"));
-                    setExpAmt("");
-                    setExpDesc("");
-                    await load();
-                  } catch (err) {
-                    toast.error(err instanceof Error ? err.message : "Error");
-                  }
-                }}
-              >
-                <Field label={tr("category")}>
-                  <Select value={String(catId)} onChange={(e) => setCatId(Number(e.target.value))}>
-                    {(boot?.categories ?? []).map((c) => (
-                      <option key={c.id} value={c.id}>{lang === "ar" ? c.name_ar : c.name_en}</option>
-                    ))}
-                  </Select>
-                </Field>
-                <Field label={tr("amount")}>
-                  <Input value={expAmt} onChange={(e) => setExpAmt(e.target.value)} inputMode="decimal" required />
-                </Field>
-                <Field label={tr("paymentMethod")}>
-                  <Select value={pay} onChange={(e) => setPay(e.target.value as typeof pay)}>
-                    {methodOptions(tr, ["CreditOnAccount"])}
-                  </Select>
-                </Field>
-                {pay === "CreditOnAccount" ? (
-                  <Field label={tr("supplier")}>
-                    <Select value={String(supplierId)} onChange={(e) => setSupplierId(Number(e.target.value))}>
-                      {(boot?.suppliers ?? []).map((s) => (
-                        <option key={s.id} value={s.id}>{s.name}</option>
-                      ))}
-                    </Select>
-                  </Field>
-                ) : null}
-                <Field label={tr("description")}>
-                  <Input value={expDesc} onChange={(e) => setExpDesc(e.target.value)} />
-                </Field>
-                <div className="form-actions">
-                  <Button type="submit">{tr("addExpense")}</Button>
-                </div>
-              </form>
-            ) : null}
-          </div>
-
-          {!closed && allow("closeBatch") ? (
-            <form
-              className="form-grid border-t border-line pt-5"
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (batchId == null) return;
-                if (!confirmAction(tr("confirmFinish"))) return;
-                setBusy(true);
-                try {
-                  await saveFinishBatch({
-                    data: {
-                      batchId,
-                      totalBags: Number(bags),
-                      bagTypeId,
-                      charcoalGradeId: gradeId,
-                      endDocDate: date,
-                    },
-                  });
-                  toast.success(tr("success"));
-                  onSaved();
-                } catch (err) {
-                  toast.error(err instanceof Error ? err.message : "Error");
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              <h3 className="span-all font-medium">{tr("finishChamber")}</h3>
-              <Field label={tr("bagsOut")}>
-                <Input value={bags} onChange={(e) => setBags(e.target.value)} inputMode="numeric" required />
-              </Field>
-              <Field label={tr("bagType")}>
-                <Select value={String(bagTypeId)} onChange={(e) => setBagTypeId(Number(e.target.value))}>
-                  {bagTypes.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {locName(lang, b)} · {weightLabel(b.weight_kg, "kg", tr("kg"), tr("ton"))}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label={tr("grade")}>
-                <Select value={String(gradeId)} onChange={(e) => setGradeId(Number(e.target.value))}>
-                  {grades.map((g) => (
-                    <option key={g.id} value={g.id}>{locName(lang, g)}</option>
-                  ))}
-                </Select>
-              </Field>
-              <Field label={tr("docDate")}>
-                <DateInput value={date} onChange={(e) => setDate(e.target.value)} />
-              </Field>
-              {costPreview ? (
-                <dl className="span-all rounded-[var(--radius-md)] bg-bg-sunken p-4 text-sm">
-                  <div className="split-row py-1">
-                    <dt className="text-ink-soft">{tr("woodCost")}</dt>
-                    <dd><Money value={costPreview.wood} /></dd>
-                  </div>
-                  <div className="split-row py-1">
-                    <dt className="text-ink-soft">{tr("otherCosts")}</dt>
-                    <dd><Money value={costPreview.other} /></dd>
-                  </div>
-                  <div className="split-row py-1">
-                    <dt className="text-ink-soft">{tr("totalBatchCost")}</dt>
-                    <dd><Money value={costPreview.total} /></dd>
-                  </div>
-                  <div className="split-row py-1">
-                    <dt className="text-ink-soft">{tr("bagsOut")}</dt>
-                    <dd className="tabular">{costPreview.bags}</dd>
-                  </div>
-                  <div className="split-row py-1">
-                    <dt className="text-ink-soft">{tr("costPerBag")}</dt>
-                    <dd className="tabular">{costPreview.costPerBag}</dd>
-                  </div>
-                </dl>
-              ) : null}
-              <div className="form-actions">
-                <Button type="submit" disabled={busy}>{tr("finishChamber")}</Button>
-              </div>
-            </form>
-          ) : null}
-        </div>
-      ) : (
-        <p>…</p>
-      )}
-    </Modal>
   );
 }

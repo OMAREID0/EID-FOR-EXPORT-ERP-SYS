@@ -18,6 +18,7 @@ import {
 } from "./decimal.ts";
 import { assertDocumentDate } from "./dates.ts";
 import { PlantError } from "./errors.ts";
+import { applyCharcoalTakes, loadCharcoalLots, logCharcoalMoves } from "./charcoal-stock.ts";
 import { consumeCharcoalFifo } from "./fifo.ts";
 import { customerBalanceCents } from "./party-balance.ts";
 import {
@@ -32,11 +33,8 @@ import {
 import {
   type JournalLine,
   type Q,
-  asInt,
-  asStr,
   cashBankLines,
   findNonceId,
-  kg,
   money,
   one,
   postJournal,
@@ -45,124 +43,6 @@ import {
   requireNonce,
 } from "./posting-core.ts";
 
-
-export async function loadCharcoalLots(q: Q, gradeId: number, bagKg: string) {
-  const rows = await q<{
-    id: number;
-    bags_remaining: number;
-    cost_per_bag: string;
-    closed_doc_date: string;
-  }>(
-    `select id, bags_remaining, cost_per_bag, closed_doc_date from charcoal_lots
-     where grade_id = $1 and bag_weight_kg = $2::numeric and bags_remaining > 0
-     order by closed_doc_date, id`,
-    [gradeId, bagKg],
-  );
-  return rows.map((r) => ({
-    id: asInt(r.id),
-    bagsRemaining: Number(r.bags_remaining),
-    costPerBag6: rate6(r.cost_per_bag),
-    closedDocDate: asStr(r.closed_doc_date).slice(0, 10),
-  }));
-}
-
-export async function loadYardLots(q: Q, bagKg: string) {
-  const rows = await q<{
-    id: number;
-    bags_remaining: number;
-    cost_per_bag: string;
-    closed_doc_date: string;
-  }>(
-    `select l.id, l.bags_remaining, l.cost_per_bag, l.closed_doc_date
-       from charcoal_lots l
-       join charcoal_grades g on g.id = l.grade_id
-      where l.bag_weight_kg = $1::numeric
-        and l.bags_remaining > 0
-        and g.code <> 'fines'
-      order by l.closed_doc_date, l.id`,
-    [bagKg],
-  );
-  return rows.map((r) => ({
-    id: asInt(r.id),
-    bagsRemaining: Number(r.bags_remaining),
-    costPerBag6: rate6(r.cost_per_bag),
-    closedDocDate: asStr(r.closed_doc_date).slice(0, 10),
-  }));
-}
-
-/**
- * A take that empties a lot uses the stored piastres, so the lot value hits zero
- * and matches the journal. Earlier takes keep the rounded line.
- */
-export async function tieTakesToLotValue(
-  q: Q,
-  lines: { lotId: number; bags: number; cogsCents: Cents }[],
-): Promise<{ lotId: number; bags: number; cogsCents: Cents }[]> {
-  const out: { lotId: number; bags: number; cogsCents: Cents }[] = [];
-  for (const line of lines) {
-    const lot = await one<{ bags_remaining: string; value_piastres: string }>(
-      q,
-      `select bags_remaining::text as bags_remaining, value_piastres::text as value_piastres
-         from charcoal_lots where id = $1`,
-      [line.lotId],
-    );
-    const left = parseScaled(String(lot.bags_remaining), 3);
-    const take = parseScaled(String(line.bags), 3);
-    const stored = BigInt(lot.value_piastres);
-    if (left === take && stored >= 0n) out.push({ ...line, cogsCents: stored });
-    else out.push(line);
-  }
-  return out;
-}
-
-export async function applyCharcoalTakes(
-  q: Q,
-  takes: { lotId: number; bags: number; cogsCents: Cents }[],
-) {
-  for (const t of takes) {
-    const lot = await one<{ bag_weight_kg: string }>(
-      q,
-      `select bag_weight_kg from charcoal_lots where id = $1`,
-      [t.lotId],
-    );
-    const tns = bagsToTons(t.bags, kg(lot.bag_weight_kg));
-    const bagsText = formatScaled(parseScaled(String(t.bags), 3), 3);
-    await q(
-      `update charcoal_lots
-          set bags_remaining = bags_remaining - $2::numeric,
-              tons_remaining = tons_remaining - $3::numeric,
-              value_piastres = value_piastres - $4::bigint
-        where id = $1`,
-      [t.lotId, bagsText, formatTons(tns), t.cogsCents.toString()],
-    );
-  }
-  const neg = await q<{ id: number }>(`select id from charcoal_lots where bags_remaining < 0`);
-  if (neg.length) throw new PlantError("NEGATIVE_BAGS", "Bags on hand would go negative.");
-}
-
-export async function applyCharcoalGives(
-  q: Q,
-  gives: { lotId: number; bags: number; valueCents?: Cents }[],
-) {
-  for (const t of gives) {
-    const lot = await one<{ bag_weight_kg: string }>(
-      q,
-      `select bag_weight_kg from charcoal_lots where id = $1`,
-      [t.lotId],
-    );
-    const tns = bagsToTons(t.bags, kg(lot.bag_weight_kg));
-    const bagsText = formatScaled(parseScaled(String(t.bags), 3), 3);
-    const add = (t.valueCents ?? 0n).toString();
-    await q(
-      `update charcoal_lots
-          set bags_remaining = bags_remaining + $2::numeric,
-              tons_remaining = tons_remaining + $3::numeric,
-              value_piastres = value_piastres + $4::bigint
-        where id = $1`,
-      [t.lotId, bagsText, formatTons(tns), add],
-    );
-  }
-}
 
 export async function loadSiftPercent(q: Q): Promise<string> {
   const rows = await q<{ sift_percent: string }>(
@@ -376,8 +256,7 @@ export async function postSale(
   const weight = bagsToTons(invoiceBags, bw);
   const lots = await loadCharcoalLots(q, args.gradeId, formatKg(bw));
   const fifo = consumeCharcoalFifo(lots, args.quantityBags);
-  const fifoLines = await tieTakesToLotValue(q, fifo.lines);
-  const consumedValue = fifoLines.reduce((sum, line) => sum + line.cogsCents, 0n);
+  const consumedValue = fifo.totalCogs;
 
   const sale = await one<{ id: number }>(
     q,
@@ -402,16 +281,16 @@ export async function postSale(
       args.quantityBags,
     ],
   );
-  await applyCharcoalTakes(q, fifoLines);
+  const taken = await applyCharcoalTakes(q, fifo.lines);
 
-  let cogsLines = fifoLines;
+  let cogsLines = fifo.lines;
   let totalCogs = consumedValue;
   if (!dustSale) {
     const sifted = await bookAutoSift(q, {
       yardBags: args.quantityBags,
       bagWeightKg: formatKg(bw),
       consumedValue,
-      fifoTakes: fifoLines.map((l) => ({ lotId: l.lotId, bags: l.bags })),
+      fifoTakes: fifo.lines.map((l) => ({ lotId: l.lotId, bags: l.bags })),
       docDate: args.docDate,
       createdBy: args.createdBy,
       sourceType: "Sale",
@@ -429,6 +308,17 @@ export async function postSale(
       [sale.id, l.lotId, l.bags, formatCents(l.cogsCents)],
     );
   }
+
+  await logCharcoalMoves(
+    q,
+    { kind: "Sold", docDate: args.docDate, sourceType: "Sale", sourceId: sale.id },
+    taken.map((t, i) => ({
+      lotId: t.lotId,
+      bags: -t.bags,
+      costCents: -cogsLines[i]!.cogsCents,
+      internalCents: -t.internalCents,
+    })),
+  );
 
   const onAccount = revenue - paid;
   const j: JournalLine[] = [];

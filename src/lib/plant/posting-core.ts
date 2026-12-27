@@ -879,8 +879,9 @@ export async function postCharcoalPurchase(
   await q(
     `insert into charcoal_lots
       (batch_id, purchase_id, grade_id, bag_weight_kg, bags_original, bags_remaining,
-       tons_original, tons_remaining, cost_per_bag, closed_doc_date, value_piastres, origin)
-     values (null,$1,$2,$3,$4,$4,$5,$5,$6,$7,$8,'Purchase')`,
+       tons_original, tons_remaining, cost_per_bag, closed_doc_date, value_piastres, origin, wood_type_id)
+     values (null,$1,$2,$3,$4,$4,$5,$5,$6,$7,$8,'Purchase',
+       (select w.id from wood_types w join charcoal_grades g on g.code = w.code where g.id = $2))`,
     [
       row.id,
       args.gradeId,

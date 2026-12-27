@@ -53,3 +53,14 @@ export async function assertBooksSurviveBackup(q: Q): Promise<void> {
     assert.deepEqual((await runStructuralChecks(books)).filter((check) => !check.ok), []);
   }
 }
+
+/** A run cannot close without them: overhead 0 and one market price for every species and bag. */
+export async function giveRates(q: Q, price = "100"): Promise<void> {
+  await q(
+    `insert into dated_rates (kind, key, from_date, value)
+     select 'MarketPrice', t.code || ':' || w.kg::numeric(18,3)::text, '2026-01-01'::date, $1::numeric
+       from wood_types t cross join bag_weights w
+     union all select 'Overhead', '', '2026-01-01'::date, 0`,
+    [price],
+  );
+}
