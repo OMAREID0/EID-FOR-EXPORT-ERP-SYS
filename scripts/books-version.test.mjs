@@ -40,7 +40,7 @@ describe("a new version of the program", () => {
     books("tables");
     for (const [n, version] of ["11.0.0", "11.1.0", "11.2.0"].entries()) {
       copyBeforeUpgrade({ root, plant, version, now: at(10 + n) });
-      mkdirSync(join(root, "before-upgrade", "half.part"));
+      mkdirSync(join(root, "before-upgrade", "20991231-half"));
     }
     copyBeforeUpgrade({ root, plant, version: "12.0.0", now: at(20) });
     assert.deepEqual(readdirSync(join(root, "before-upgrade")), ["20261212-200000-11.1.0-to-11.2.0", "20261220-200000-11.2.0-to-12.0.0"]);

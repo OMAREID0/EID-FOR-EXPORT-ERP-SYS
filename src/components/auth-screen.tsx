@@ -107,10 +107,12 @@ type PageState = Awaited<ReturnType<typeof getSignInPage>>;
 
 /** The first time on a PC there is no password yet, so he chooses one. */
 function LoginForm({ lang }: { lang: Lang }) {
-  const [page, setPage] = useState<PageState | null>(null);
+  /** Undefined until the books are open, which takes some seconds the first time. */
+  const [page, setPage] = useState<PageState | null>();
   useEffect(() => {
-    void getSignInPage().then(setPage).catch(() => undefined);
+    void getSignInPage().then(setPage).catch(() => setPage(null));
   }, []);
+  if (page === undefined) return <p className="mt-6 text-sm">{t(lang, "openingBooks")}</p>;
   if (page?.firstTime) return <FirstPassword lang={lang} username={page.username} />;
   return <SignInForm lang={lang} demo={page?.demo ?? false} />;
 }

@@ -859,6 +859,7 @@ export const DICT = {
     ckRunsOpen: "Not compared with your notebooks yet",
     ckChecksOpen: "Book checks that are not right",
     boxBelowZero: "{box} ends this day below zero ({text}). A line is missing, or an amount is wrong.",
+    yes: "Yes",
   },
   ar: {
     app: "eid erp",
@@ -1718,6 +1719,7 @@ export const DICT = {
     ckRunsOpen: "لم تتم المقارنة مع دفاترك بعد",
     ckChecksOpen: "فحوص غير سليمة",
     boxBelowZero: "رصيد {box} في نهاية هذا اليوم أقل من الصفر ({text}). هناك سطر ناقص أو مبلغ غير صحيح.",
+    yes: "نعم",
   },
 } as const;
 

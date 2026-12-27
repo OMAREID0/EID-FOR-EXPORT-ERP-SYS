@@ -270,12 +270,15 @@ function createWindow() {
       sandbox: true,
     },
   });
-  mainWindow.once("ready-to-show", () => mainWindow?.show());
+  // The tables of the day page are wide.
+  mainWindow.once("ready-to-show", () => mainWindow?.maximize());
   backupBeforeClosing();
   mainWindow.on("closed", () => {
     mainWindow = null;
   });
-  return mainWindow.loadURL(OPENING);
+  const shown = mainWindow.loadURL(OPENING).catch(() => undefined);
+  // The books do not wait for it longer than this.
+  return Promise.race([shown, new Promise((resolve) => setTimeout(resolve, 3000))]);
 }
 
 function stopChild() {
@@ -291,15 +294,6 @@ function stopChild() {
   }
 }
 
-ipcMain.handle("desktop-info", () => ({
-  version: VERSION,
-  root: paths.root,
-  plant: paths.plant,
-  files: paths.files,
-  backups: paths.backups,
-  portable: Boolean(process.env.PORTABLE_EXECUTABLE_DIR) || existsSync(join(exeDir(), "portable.lock")),
-}));
-
 ipcMain.handle("open-data-folder", () => shell.openPath(paths.root));
 ipcMain.handle("open-backups-folder", () => {
   mkdirSync(paths.backups, { recursive: true });
@@ -309,6 +303,15 @@ ipcMain.handle("open-backups-folder", () => {
 ipcMain.handle("choose-folder", async () => {
   const picked = await dialog.showOpenDialog(mainWindow, { properties: ["openDirectory", "createDirectory"] });
   return picked.canceled ? null : (picked.filePaths[0] ?? null);
+});
+
+// The question box of the browser leaves the page without the keyboard on Windows, so this one asks.
+ipcMain.on("confirm", (event, question, yes, no) => {
+  const choice = dialog.showMessageBoxSync(mainWindow, {
+    type: "question", title: TITLE, message: String(question), buttons: [String(yes), String(no)], defaultId: 0, cancelId: 1, noLink: true,
+  });
+  event.returnValue = choice === 0;
+  mainWindow?.webContents.focus();
 });
 
 // Days as 27/12/2026 in the date boxes, with the digits 0-9, whatever language Windows has.

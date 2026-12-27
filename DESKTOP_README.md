@@ -8,6 +8,8 @@
 4. In **Settings** (الإعدادات), type the address, the tax number and the phones. They are printed on the export papers.
 5. In **Settings**, choose the **Second folder** (المجلد الثاني) for the backups: a USB stick, or a folder that a cloud program copies.
 
+**Books from the old program.** If you typed in the old one in a browser (`npm run start:plant`), its books are in `Data\plant` of that folder. Before the first start, copy that folder to `%AppData%\PlantLedger\plant`. The program copies the old books, then brings them up to date.
+
 ## The first day
 
 1. Add the workers on the **Labor** page (العمالة).
@@ -46,7 +48,7 @@ To go back: Settings, choose a file, **Restore** (استرجاع). The present b
 
 Close the program, and put the new **PlantLedger.exe** in place of the old one. The books stay where they are. Before a new version opens them the first time, it copies them to `before-upgrade` and keeps the last two copies.
 
-If the new version is bad: close it, rename the folder `plant` to `plant-new`, copy the newest folder of `before-upgrade` in its place, name it `plant`, and use the old program.
+If the new version is bad: close it, rename the folder `plant` to `plant-new`, copy the newest folder of `before-upgrade` in its place, name it `plant`, and use the old program again.
 
 ## A new PC
 

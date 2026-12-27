@@ -1,4 +1,5 @@
 /** Backups in Settings: the last one, the second folder, and putting one back. */
+import { desktop } from "@/components/desktop";
 import { errorText } from "@/components/language";
 import { useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
@@ -10,7 +11,6 @@ import { toast } from "sonner";
 
 type State = Awaited<ReturnType<typeof getBackupState>>;
 type File = Awaited<ReturnType<typeof listBackups>>[number];
-type DesktopWindow = { plantDesktop?: { chooseFolder: () => Promise<string | null>; openBackupsFolder: () => void } };
 
 const localTime = (iso: string) => {
   const d = new Date(iso);
@@ -61,7 +61,7 @@ export function BackupPanel() {
   const [state, setState] = useState<State | null>(null);
   const [files, setFiles] = useState<File[]>([]);
   const [folder, setFolder] = useState("");
-  const [desktop, setDesktop] = useState<DesktopWindow["plantDesktop"] | null>(null);
+  const [shell, setShell] = useState<ReturnType<typeof desktop>>(null);
   const picker = useRef<HTMLInputElement>(null);
   const load = useCallback(async () => {
     const now = await getBackupState();
@@ -70,7 +70,7 @@ export function BackupPanel() {
     setFiles(await listBackups());
   }, []);
   useEffect(() => {
-    setDesktop((window as DesktopWindow).plantDesktop ?? null);
+    setShell(desktop());
     void load().catch((e) => toast.error(errorText(e)));
   }, [load]);
 
@@ -106,12 +106,12 @@ export function BackupPanel() {
             <Input dir="ltr" value={folder} onChange={(e) => setFolder(e.target.value)} />
           </Field>
         </div>
-        {desktop ? (
+        {shell ? (
           <Button
             type="button"
             variant="ghost"
             onClick={async () => {
-              const chosen = await desktop.chooseFolder();
+              const chosen = await shell.chooseFolder();
               if (chosen) setFolder(chosen);
             }}
           >
@@ -133,7 +133,7 @@ export function BackupPanel() {
         >
           {tr("backupNow")}
         </Button>
-        {desktop ? <Button variant="ghost" onClick={() => desktop.openBackupsFolder()}>{tr("openBackups")}</Button> : null}
+        {shell ? <Button variant="ghost" onClick={() => shell.openBackupsFolder()}>{tr("openBackups")}</Button> : null}
         <Button variant="ghost" disabled={busy} onClick={() => picker.current?.click()}>{tr("restoreOther")}</Button>
         <input
           ref={picker}

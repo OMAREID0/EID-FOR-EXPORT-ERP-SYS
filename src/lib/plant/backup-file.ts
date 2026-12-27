@@ -68,11 +68,25 @@ function stampOf(d: Date): string {
   return `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}`;
 }
 
+/** On Windows a virus scanner can hold a file for a moment after it was written. */
+function renameWhenFree(from: string, to: string) {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      renameSync(from, to);
+      return;
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code ?? "";
+      if (tries === 20 || !["EPERM", "EACCES", "EBUSY"].includes(code)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
+}
+
 /** Written under another name first, so a power cut never leaves half a file that looks whole. */
 function writeWhole(file: string, bytes: Buffer) {
   try {
     writeFileSync(`${file}.part`, bytes);
-    renameSync(`${file}.part`, file);
+    renameWhenFree(`${file}.part`, file);
   } catch (e) {
     rmSync(`${file}.part`, { force: true });
     throw e;
@@ -133,7 +147,7 @@ function removeOldFiles(folder: string, now: Date) {
 function copyScan(from: string, to: string, stamp: string) {
   if (existsSync(to)) {
     if (statSync(to).size === statSync(from).size && hashOf(to) === hashOf(from)) return;
-    renameSync(to, `${to}.${stamp}`);
+    renameWhenFree(to, `${to}.${stamp}`);
   }
   mkdirSync(dirname(to), { recursive: true });
   copyFileSync(from, to);
@@ -256,7 +270,7 @@ export function setScansAside(scans: string, folder: string, now = new Date()) {
   if (!existsSync(scans) || !readdirSync(scans).length) return;
   const place = join(folder, `${SCANS}-${stampOf(now)}`);
   cpSync(scans, place, { recursive: true });
-  rmSync(scans, { recursive: true, force: true });
+  rmSync(scans, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
 }
 
 /** The scans of a restored file, from the folder it was in. Returns the ones that are nowhere. */

@@ -1,3 +1,4 @@
+import { desktop } from "@/components/desktop";
 import { errorText } from "@/components/language";
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
@@ -28,7 +29,6 @@ function Inner() {
   const [busy, setBusy] = useState(false);
   const [desk, setDesk] = useState<Awaited<ReturnType<typeof getDesktopInfo>> | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
-  const hasShell = typeof window !== "undefined" && Boolean((window as { plantDesktop?: unknown }).plantDesktop);
 
   useEffect(() => {
     void getInvariants().then(setChecks).catch(() => undefined);
@@ -145,17 +145,8 @@ function Inner() {
         </p>
         <p className="mt-1 break-all text-sm">{tr("dataFolder")}: {desk?.root ?? "—"}</p>
         <div className="page-actions mt-3" style={{ justifyContent: "start" }}>
-          {hasShell ? (
-            <Button
-              variant="ghost"
-              type="button"
-              onClick={() => {
-                const api = (window as { plantDesktop?: { openDataFolder: () => void } }).plantDesktop;
-                api?.openDataFolder();
-              }}
-            >
-              {tr("openDataFolder")}
-            </Button>
+          {desktop() ? (
+            <Button variant="ghost" type="button" onClick={() => desktop()?.openDataFolder()}>{tr("openDataFolder")}</Button>
           ) : null}
         </div>
       </Card>

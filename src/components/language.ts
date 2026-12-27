@@ -8,7 +8,7 @@ import { useSyncExternalStore } from "react";
 const KEY = "plant-lang";
 const never = () => () => {};
 
-const currentLang = (): Lang => (typeof document !== "undefined" && document.documentElement.lang === "en" ? "en" : "ar");
+export const currentLang = (): Lang => (typeof document !== "undefined" && document.documentElement.lang === "en" ? "en" : "ar");
 
 /** The page is drawn again, so no old word stays anywhere. */
 export function chooseLang(lang: Lang) {

@@ -1,6 +1,8 @@
-import { displayMoney, displayPrice, displayPriceOrDash } from "@/components/language";
+import { desktop } from "@/components/desktop";
+import { currentLang, displayMoney, displayPrice, displayPriceOrDash } from "@/components/language";
 import { cn } from "@/lib/utils";
 import { latinDigits } from "@/lib/plant/decimal";
+import { t } from "@/lib/plant/i18n";
 import { formatWeightFromKg, formatWeightFromTons } from "@/lib/plant/units";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Branch as DismissableBranch } from "@radix-ui/react-dismissable-layer";
@@ -664,7 +666,8 @@ export function EmptyState({ text, action }: { text: string; action?: ReactNode 
 }
 
 export function confirmAction(message: string): boolean {
-  return typeof window === "undefined" ? false : window.confirm(message);
+  const lang = currentLang();
+  return desktop()?.confirm(message, t(lang, "yes"), t(lang, "cancel")) ?? window.confirm(message);
 }
 
 export function WeightPair({

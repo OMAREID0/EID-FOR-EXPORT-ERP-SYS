@@ -2,13 +2,15 @@
  * Which version of the program opened the books last. A new version changes the tables when it
  * starts, and the one before it cannot read them after that. So the books folder is copied first.
  */
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /** Inside the books folder, so a copy that is put back brings its own version with it. */
 const VERSION_FILE = "program-version.txt";
 const COPIES = "before-upgrade";
 const KEEP = 2;
+/** Written last, so a copy without it is half a copy. Windows may refuse to rename a folder that a virus scanner reads. */
+const WHOLE = "copy-is-whole.txt";
 
 /** @param {string} plant the books folder */
 export function versionOfBooks(plant) {
@@ -32,6 +34,14 @@ export function isOlderThanBooks(plant, version) {
   return false;
 }
 
+function remove(folder) {
+  try {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  } catch {
+    /* it is tried again before the next version */
+  }
+}
+
 function stamp(now) {
   const z = (n) => String(n).padStart(2, "0");
   return `${now.getFullYear()}${z(now.getMonth() + 1)}${z(now.getDate())}-${z(now.getHours())}${z(now.getMinutes())}${z(now.getSeconds())}`;
@@ -49,12 +59,11 @@ export function copyBeforeUpgrade({ root, plant, version, now = new Date() }) {
   if (existsSync(join(plant, "PG_VERSION"))) {
     const place = join(root, COPIES);
     mkdirSync(place, { recursive: true });
-    // Half a copy, from a time the power went.
-    for (const name of readdirSync(place)) if (name.endsWith(".part")) rmSync(join(place, name), { recursive: true, force: true });
+    for (const name of readdirSync(place)) if (!existsSync(join(place, name, WHOLE))) remove(join(place, name));
     copy = join(place, `${stamp(now)}-${before ?? "older"}-to-${version}`);
-    cpSync(plant, `${copy}.part`, { recursive: true });
-    renameSync(`${copy}.part`, copy);
-    for (const name of readdirSync(place).sort().slice(0, -KEEP)) rmSync(join(place, name), { recursive: true, force: true });
+    cpSync(plant, copy, { recursive: true });
+    writeFileSync(join(copy, WHOLE), "");
+    for (const name of readdirSync(place).sort().slice(0, -KEEP)) remove(join(place, name));
   }
   mkdirSync(plant, { recursive: true });
   writeFileSync(join(plant, VERSION_FILE), `${version}\n`, "utf8");
