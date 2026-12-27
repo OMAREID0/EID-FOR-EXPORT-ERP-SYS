@@ -6,7 +6,6 @@
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
-  cpSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -265,21 +264,13 @@ export function saveBeforeRestore(dump: Dump, folder: string, now = new Date()):
   return writeBooks(dump, folder, stampOf(now), "-before-restore");
 }
 
-/** The scans of books that are emptied stay on this PC, next to the file of those books. */
-export function setScansAside(scans: string, folder: string, now = new Date()) {
-  if (!existsSync(scans) || !readdirSync(scans).length) return;
-  const place = join(folder, `${SCANS}-${stampOf(now)}`);
-  cpSync(scans, place, { recursive: true });
-  rmSync(scans, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
-}
-
-/** The scans of a restored file, from the folder it was in. Returns the ones that are nowhere. */
-export function bringScansBack(dump: Dump, folder: string, scans: string, now = new Date()): string[] {
+/** The scans of a restored file, from the folders that may have them. Returns the ones that are nowhere. */
+export function bringScansBack(dump: Dump, folders: string[], scans: string, now = new Date()): string[] {
   const lost: string[] = [];
   for (const row of scansOf(dump)) {
     const place = [String(row.shipment_id), row.stored_name] as const;
-    const source = join(folder, SCANS, ...place);
-    if (existsSync(source)) copyScan(source, join(scans, ...place), stampOf(now));
+    const source = folders.map((folder) => join(folder, SCANS, ...place)).find((file) => existsSync(file));
+    if (source) copyScan(source, join(scans, ...place), stampOf(now));
     else if (!existsSync(join(scans, ...place))) lost.push(place.join("/"));
   }
   return lost;

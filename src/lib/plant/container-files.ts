@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, unlinkSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { plantFilesDir } from "./persist.ts";
@@ -40,10 +41,14 @@ export function assertContainerFile(args: { mime: string; size: number; name: st
   }
 }
 
+/**
+ * Every paper gets a name of its own. The numbers start again when the books are emptied, or when
+ * an older file is put back, and a paper must never take the place of another one.
+ */
 export function writeContainerFile(shipmentId: number, fileId: number, bytes: Buffer): string {
   const dir = join(containerFilesRoot(), String(shipmentId));
   mkdirSync(dir, { recursive: true });
-  const stored = String(fileId);
+  const stored = `${fileId}-${randomBytes(4).toString("hex")}`;
   writeFileSync(join(dir, stored), bytes);
   return stored;
 }

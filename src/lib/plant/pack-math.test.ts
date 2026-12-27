@@ -322,7 +322,11 @@ describe("container cancel, unship, files", () => {
       [created.id],
     );
     assert.equal(listed[0]!.n, 1);
-    const stored = join(containerFilesRoot(), String(created.id), String(added.id));
+    const pathOf = async (id: number) => {
+      const [row] = await q<{ name: string }>(`select stored_name as name from export_container_files where id = $1`, [id]);
+      return join(containerFilesRoot(), String(created.id), row!.name);
+    };
+    const stored = await pathOf(added.id);
     assert.equal(existsSync(stored), true);
     await deleteContainerFile(q, { fileId: added.id });
     assert.equal(existsSync(stored), false);
@@ -335,7 +339,7 @@ describe("container cancel, unship, files", () => {
       base64: png.toString("base64"),
       uploadedBy: "admin",
     });
-    const path2 = join(containerFilesRoot(), String(created.id), String(added2.id));
+    const path2 = await pathOf(added2.id);
     assert.equal(existsSync(path2), true);
     await voidContainer(q, {
       shipmentId: created.id,

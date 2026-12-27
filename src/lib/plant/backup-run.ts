@@ -7,7 +7,6 @@ import {
   readBackupFile,
   saveBackup,
   saveBeforeRestore,
-  setScansAside,
 } from "./backup-file";
 import { backupBooks, restoreBooks } from "./backup-tables";
 import { emptyBooks } from "./opening-stock";
@@ -62,10 +61,13 @@ export async function restoreFrom(dump: Record<string, unknown>, folder: string 
     await ensureCurrentMonths(q);
   });
   await tidyBooks();
-  return bringScansBack(dump, folder ?? place.second, place.scans);
+  return bringScansBack(dump, [folder ?? "", place.second].filter(Boolean), place.scans);
 }
 
-/** Empty the books after a test. They are saved first, and the file is kept for good. Returns its name. */
+/**
+ * Empty the books after a test. They are saved first, and the file is kept for good. Their scanned
+ * papers stay where they are, for the day that file is put back. Returns its name.
+ */
 export async function emptyAfterBackup(userId: string): Promise<string> {
   await last;
   const { place } = await currentBackup();
@@ -74,7 +76,6 @@ export async function emptyAfterBackup(userId: string): Promise<string> {
     await emptyBooks(q, userId);
     return saved;
   });
-  setScansAside(place.scans, place.folder);
   await tidyBooks();
   return file;
 }

@@ -6,13 +6,17 @@ import { costTrace } from "./cost-trace.ts";
 import { dayStatuses } from "./daily.ts";
 import { dashboardViews } from "./dashboard.ts";
 import type { DayBody } from "./day-rows.ts";
+import { backupBooks, restoreBooks } from "./backup-tables.ts";
+import { readContainerFile } from "./container-files.ts";
 import { closeMonth, openMonths } from "./month-close.ts";
 import { correctFirstBalance, emptyBooks, openingItems, openingState, openingWorth, postOpeningPage, readOpeningPage } from "./opening-stock.ts";
 import { customerMoves, supplierBalanceCents } from "./party-balance.ts";
 import {
   accountBalance,
+  addContainerFile,
   cancelDocument,
   cancelLoad,
+  createContainer,
   finishBatch,
   postCustomerPayment,
   postExpense,
@@ -350,5 +354,32 @@ describe("starting the books", () => {
     });
     assert.equal(sale.id, 1);
     await assertBooksSurviveBackup(b.q);
+  });
+
+  it("keeps the scanned papers of the emptied books apart from the new ones", async () => {
+    const b = await books();
+    await b.q(`insert into customers (name, customer_type) values ('Buyer', 'Export')`);
+    /** The first container of the books, and its first paper. */
+    const paper = async (words: string) => {
+      const { id } = await createContainer(b.q, {
+        docDate: "2026-03-05", customerId: 1, containerNo: "C-1", containerType: "40' HC", sealNo: "", booking: "", vesselBl: "",
+        loadingPort: "", dischargePort: "", incoterm: "FOB", laborNotes: "", notes: "", lines: [{ packSizeKg: "20.000", bags: 1 }], createdBy: "test",
+      });
+      const file = await addContainerFile(b.q, {
+        shipmentId: id, fileType: "Other", originalName: "paper.pdf", mime: "application/pdf", base64: Buffer.from(words).toString("base64"), uploadedBy: "test",
+      });
+      return { container: id, file: file.id };
+    };
+    const show = async (container: number) => {
+      const [row] = await b.q<{ name: string }>(`select stored_name as name from export_container_files where shipment_id = $1`, [container]);
+      return readContainerFile(container, row!.name).toString();
+    };
+    const first = await paper("a paper of the test");
+    const saved = JSON.parse(JSON.stringify(await backupBooks(b.q)));
+    await emptyBooks(b.q, "test");
+    assert.deepEqual(await paper("a real paper"), first);
+    assert.equal(await show(first.container), "a real paper");
+    await restoreBooks(b.q, saved);
+    assert.equal(await show(first.container), "a paper of the test");
   });
 });

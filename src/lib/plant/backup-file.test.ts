@@ -49,7 +49,7 @@ describe("backup files", () => {
     const other = await makeTestDb();
     const file = readBackupFile(place.second, state.file!);
     const scans = join(root, "new-pc-scans");
-    assert.deepEqual(bringScansBack(file, place.second, scans), []);
+    assert.deepEqual(bringScansBack(file, [place.second], scans), []);
     assert.equal(readFileSync(join(scans, "7", "3"), "utf8"), "a scanned invoice");
     // The books of the test hold no container, so the paper stays out of the restore itself.
     await restoreBooks(other.q, await seal({ ...file, export_container_files: [] }));
