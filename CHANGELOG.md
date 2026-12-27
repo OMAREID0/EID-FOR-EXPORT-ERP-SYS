@@ -9,7 +9,7 @@ The program: [README.md](README.md). On the factory PC: [DESKTOP_README.md](DESK
 - **The desktop program opens.** The build left out three files of the database and refused every sign-in. Each build is now started once on empty books before it is packed: a sign-in, a backup, and the end.
 - **He chooses his own password** the first time, and can change it in Settings.
 - **Before a new version opens the books, it copies them.** The last two copies are kept, and an older program does not open newer books.
-- **A power cut does not harm the books.** The database left it to Windows when its files reach the disk. In 6 of 6 imitated cuts posted days were lost or the books did not open again. Now every posted line is on the disk before the screen says so: 38 of 38 imitated cuts lost nothing, 22 of them in the middle of the program's own writing.
+- **A power cut does not harm the books.** The database left it to Windows when its files reach the disk. In 6 of 6 imitated cuts posted days were lost or the books did not open again. Now every posted line is on the disk before the screen says so: 52 of 52 imitated cuts lost nothing, 36 of them in the middle of the program's own writing.
 - **When the books do not open,** the program says so and offers the last backup. The damaged books are kept. Home says when a check of the books fails.
 - **Made for Windows:** it waits when a virus scanner holds a file, and closes its books when the window is gone.
 - **Backups:** the copy on this PC is made whatever happens to the second folder, and each says how it went. The list shows the last day in each file. A restore of three years takes seconds. It brings the scans of the containers from the second folder, and refuses a file that is not a backup.

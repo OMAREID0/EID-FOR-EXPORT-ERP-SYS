@@ -9,18 +9,22 @@ import { PGlite } from "@electric-sql/pglite";
 import { NodeFS } from "@electric-sql/pglite/nodefs";
 import { PGLITE_PARSERS } from "../db-parsers.ts";
 
+type OpenFile = { nfd?: number; flags: number };
 type FileLayer = {
-  FS: { filesystems: { NODEFS: { tryFSOperation(work: () => void): void; stream_ops: { fsync?: (file: { nfd?: number }) => number } } } };
+  FS: { filesystems: { NODEFS: { tryFSOperation(work: () => void): void; stream_ops: { fsync?: (file: OpenFile) => number } } } };
 };
+/** The last two bits of the flags of an open file: 0 is for reading only. */
+const WRITING = 3;
 
 class DiskFS extends NodeFS {
   override async init(...args: Parameters<NodeFS["init"]>) {
     const { emscriptenOpts } = await super.init(...args);
     const answerSync = (engine: unknown) => {
       const { NODEFS } = (engine as FileLayer).FS.filesystems;
-      NODEFS.stream_ops.fsync = ({ nfd }) => {
-        // A folder has no number. Its list of files is kept by the disk itself.
-        if (nfd != null) NODEFS.tryFSOperation(() => fsyncSync(nfd));
+      NODEFS.stream_ops.fsync = ({ nfd, flags }) => {
+        // A folder has no number, and its list of files is kept by the disk itself. After a power cut the
+        // engine goes through all its files twice, the first time only reading. Windows would refuse those.
+        if (nfd != null && flags & WRITING) NODEFS.tryFSOperation(() => fsyncSync(nfd));
         return 0;
       };
     };
