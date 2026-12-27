@@ -11,7 +11,7 @@ import { companyPnl, monthlyMarkup, type CompanyPnl } from "./company-pnl.ts";
 import { PlantError } from "./errors.ts";
 import { runStructuralChecks } from "./invariants.ts";
 import { assertPeriodOpen, closePeriod, findPeriodForDate } from "./periods.ts";
-import { postJournal, postWoodDelivery, reversePostedDocument, type JournalLine, type Q } from "./posting.ts";
+import { postJournal, postWoodDelivery, reverseJournal, type JournalLine, type Q } from "./posting.ts";
 import { seedDemo } from "./seed.ts";
 import { ACCOUNTS as A } from "./types.ts";
 
@@ -284,11 +284,9 @@ describe("screens against the ledger", () => {
   it("warns when a reversed sale fixed the ledger but not the vault or the bags", async () => {
     const q = await makeDb();
     await seedDemo(q);
-    const sale = (await q<{ id: number }>(`select id from sales_transactions`))[0]!;
-    await reversePostedDocument(q, {
-      sourceType: "Sale", sourceId: sale.id, docDate: "2026-03-20", createdBy: "test", reason: "typo",
-    });
+    const entry = (await q<{ id: number }>(`select id from journal_entries where source_type = 'Sale'`))[0]!;
+    await reverseJournal(q, { entryId: entry.id, docDate: "2026-03-20", createdBy: "test", reason: "typo" });
     const bad = (await runStructuralChecks(q)).filter((c) => !c.ok).map((c) => c.id);
-    assert.deepEqual(bad, ["T20", "T21"]);
+    assert.deepEqual(bad, ["T20", "T21", "T27"]);
   });
 });

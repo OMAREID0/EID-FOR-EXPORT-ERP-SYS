@@ -89,7 +89,6 @@ describe("one party balance", () => {
       loadingPort: "",
       dischargePort: "",
       incoterm: "FOB",
-      sourceBagWeightKg: "20.000",
       laborNotes: "",
       notes: "",
       lines: [{ packSizeKg: "5.000", bags: 1 }],
@@ -129,14 +128,14 @@ describe("one party balance", () => {
       postExportPayment,
     } = await import("./posting.ts");
     const { customerBalances, customerMoves, customerLedgerCsv } = await import("./party-balance.ts");
-    const grade = (await q<{ id: number }>(`select id from charcoal_grades where code = 'casuarina'`))[0]!;
+    const grade = (await q<{ id: number }>(`select id from charcoal_grades where code = 'natural'`))[0]!;
     await postCharcoalPurchase(q, {
       docDate: "2026-04-03",
       supplierId,
       gradeId: grade.id,
-      bagWeightKg: "20.000",
-      bags: 1,
-      pricePerBag: "2.00",
+      bagWeightKg: "1.000",
+      bags: 20,
+      pricePerBag: "0.10",
       paymentMethod: "CashVault",
       notes: "",
       createdBy: "test",
@@ -166,7 +165,6 @@ describe("one party balance", () => {
       loadingPort: "",
       dischargePort: "",
       incoterm: "FOB",
-      sourceBagWeightKg: "20.000",
       laborNotes: "",
       notes: "",
       lines: [{ packSizeKg: "5.000", bags: 1, unitPrice: "10.00" }],
@@ -271,43 +269,6 @@ describe("month report is the general ledger", () => {
 });
 
 describe("container ship, not a preparing shipment", () => {
-  it("legacy postExportShipment fails before any journal", async () => {
-    const { q } = await books();
-    const { postExportShipment } = await import("./posting.ts");
-    const grade = (await q<{ id: number }>(`select id from charcoal_grades where code = 'casuarina'`))[0]!;
-    const cust = (
-      await q<{ id: number }>(
-        `insert into customers (name, customer_type) values ('Legacy', 'Export') returning id`,
-      )
-    )[0]!;
-    const beforeShips = (await q<{ n: number }>(`select count(*)::int as n from export_shipments`))[0]!.n;
-    const beforeJ = (await q<{ n: number }>(`select count(*)::int as n from journal_entries`))[0]!.n;
-    await assert.rejects(
-      () =>
-        postExportShipment(q, {
-          customerId: cust.id,
-          docDate: "2026-04-04",
-          containerType: "20'",
-          containerNumber: "LEGACY",
-          loadingPort: "",
-          dischargePort: "",
-          bookingRef: "",
-          incoterm: "FOB",
-          currencyUsd: "1.50",
-          revenueEgp: "1.00",
-          notes: "",
-          loads: [{ gradeId: grade.id, bagWeightKg: "20.000", bags: 1 }],
-          costs: [{ kind: "Inland", amount: "0.01", paymentMethod: "CashVault", docDate: "2026-04-04" }],
-          createdBy: "test",
-        }),
-      (e: unknown) => e instanceof PlantError && e.code === "RETIRED",
-    );
-    const ships = (await q<{ n: number }>(`select count(*)::int as n from export_shipments`))[0]!.n;
-    const journals = (await q<{ n: number }>(`select count(*)::int as n from journal_entries`))[0]!.n;
-    assert.equal(ships, beforeShips);
-    assert.equal(journals, beforeJ);
-  });
-
   it("a container cost journal does not reuse the ShippingCost key", async () => {
     const { q, supplierId } = await books();
     const { postJournal, createContainer, postContainerCost } = await import("./posting.ts");
@@ -338,7 +299,6 @@ describe("container ship, not a preparing shipment", () => {
       loadingPort: "",
       dischargePort: "",
       incoterm: "FOB",
-      sourceBagWeightKg: "20.000",
       laborNotes: "",
       notes: "",
       lines: [{ packSizeKg: "5.000", bags: 1 }],
@@ -378,14 +338,14 @@ describe("container ship, not a preparing shipment", () => {
       direction: "Debit",
       createdBy: "test",
     });
-    const grade = (await q<{ id: number }>(`select id from charcoal_grades where code = 'casuarina'`))[0]!;
+    const grade = (await q<{ id: number }>(`select id from charcoal_grades where code = 'natural'`))[0]!;
     await postCharcoalPurchase(q, {
       docDate: "2026-04-02",
       supplierId: supplier.id,
       gradeId: grade.id,
-      bagWeightKg: "20.000",
-      bags: 1,
-      pricePerBag: "2.00",
+      bagWeightKg: "1.000",
+      bags: 20,
+      pricePerBag: "0.10",
       paymentMethod: "CashVault",
       notes: "",
       createdBy: "test",
@@ -406,7 +366,6 @@ describe("container ship, not a preparing shipment", () => {
       loadingPort: "",
       dischargePort: "",
       incoterm: "FOB",
-      sourceBagWeightKg: "20.000",
       laborNotes: "",
       notes: "",
       lines: [{ packSizeKg: "5.000", bags: 1, unitPrice: "10.00" }],
@@ -566,7 +525,6 @@ describe("payments the books cannot support", () => {
       loadingPort: "",
       dischargePort: "",
       incoterm: "FOB",
-      sourceBagWeightKg: "20.000",
       laborNotes: "",
       notes: "",
       lines: [{ packSizeKg: "5.000", bags: 1, unitPrice: "1.00" }],
@@ -797,7 +755,6 @@ describe("payments the books cannot support", () => {
       loadingPort: "",
       dischargePort: "",
       incoterm: "FOB",
-      sourceBagWeightKg: "20.000",
       laborNotes: "",
       notes: "",
       lines: [{ packSizeKg: "5.000", bags: 1 }],
@@ -868,14 +825,14 @@ describe("charcoal on hand ties to 1400", () => {
       direction: "Debit",
       createdBy: "test",
     });
-    const grade = (await q<{ id: number }>(`select id from charcoal_grades where code = 'lemon'`))[0]!;
+    const grade = (await q<{ id: number }>(`select id from charcoal_grades where code = 'natural'`))[0]!;
     await postCharcoalPurchase(q, {
       docDate: "2026-04-02",
       supplierId: supplier.id,
       gradeId: grade.id,
-      bagWeightKg: "20.000",
-      bags: 2,
-      pricePerBag: "5.00",
+      bagWeightKg: "1.000",
+      bags: 40,
+      pricePerBag: "0.25",
       paymentMethod: "CashVault",
       notes: "",
       createdBy: "test",
@@ -896,10 +853,9 @@ describe("charcoal on hand ties to 1400", () => {
       loadingPort: "",
       dischargePort: "",
       incoterm: "FOB",
-      sourceBagWeightKg: "20.000",
       laborNotes: "",
       notes: "",
-      lines: [{ packSizeKg: "1.000", bags: 1, unitPrice: "10.00" }],
+      lines: [{ packSizeKg: "0.500", bags: 1, unitPrice: "10.00" }],
       createdBy: "test",
     });
     await shipContainer(q, { shipmentId: ship.id, shipDate: "2026-04-06", createdBy: "test" });
@@ -915,7 +871,7 @@ describe("charcoal on hand ties to 1400", () => {
     }
     const book = await accountBalance(q, ACCOUNTS.CharcoalInventory);
     assert.equal(stored, book);
-    assert.equal(formatCents(book), "9.75");
+    assert.equal(formatCents(book), "9.87");
     assert.notEqual(naive, book);
     await reverseContainer(q, {
       shipmentId: ship.id,
@@ -1108,7 +1064,6 @@ describe("screen promise", () => {
       loadingPort: "",
       dischargePort: "",
       incoterm: "FOB",
-      sourceBagWeightKg: "20.000",
       laborNotes: "",
       notes: "",
       lines: [{ packSizeKg: "1.000", bags: 1, unitPrice: "0.00" }],
@@ -1511,22 +1466,18 @@ describe("QA-AUTO receipt and shipped customer", () => {
       direction: "Debit",
       createdBy: "qa",
     });
-    const grade = (await q<{ id: number }>(`select id from charcoal_grades where code = 'casuarina'`))[0]!;
+    const grade = (await q<{ id: number }>(`select id from charcoal_grades where code = 'natural'`))[0]!;
     await postCharcoalPurchase(q, {
       docDate: "2026-04-02",
       supplierId: supplier.id,
       gradeId: grade.id,
-      bagWeightKg: "20.000",
-      bags: 1,
-      pricePerBag: "2.00",
+      bagWeightKg: "1.000",
+      bags: 20,
+      pricePerBag: "0.10",
       paymentMethod: "CashVault",
       notes: "",
       createdBy: "qa",
     });
-    const stored = (
-      await q<{ kg: string }>(`select bag_weight_kg::text as kg from charcoal_lots order by id desc limit 1`)
-    )[0]!;
-    assert.equal(stored.kg, "20.000");
     const first = (
       await q<{ id: number }>(
         `insert into customers (name, customer_type, phone) values ('QA-AUTO Export', 'Export', '0101') returning id`,
@@ -1548,7 +1499,6 @@ describe("QA-AUTO receipt and shipped customer", () => {
       loadingPort: "",
       dischargePort: "",
       incoterm: "FOB",
-      sourceBagWeightKg: "20.000",
       laborNotes: "",
       notes: "",
       lines: [{ packSizeKg: "5.000", bags: 1, unitPrice: "10.00" }],

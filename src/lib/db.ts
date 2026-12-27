@@ -1,4 +1,5 @@
 import { pendingMigrations } from "../../scripts/migration-plan.mjs";
+import { PGLITE_PARSERS } from "./db-parsers";
 import { ensurePlantDataDir, isPlantDemo } from "./plant/persist";
 
 /** Which database backend is active. */
@@ -115,11 +116,7 @@ async function createPgliteSql(): Promise<Sql> {
     // One options object: with an undefined first argument PGlite would ignore the second.
     const pg = new PGlite({
       dataDir: dataDir ?? undefined,
-      parsers: {
-        [OID_INT8]: Number,
-        [OID_DATE]: identity,
-        [OID_INTERVAL]: identity,
-      },
+      parsers: PGLITE_PARSERS,
     });
     await pg.waitReady;
     await pg.exec(

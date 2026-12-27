@@ -3,7 +3,8 @@ import { usePlant } from "@/components/plant-state";
 import { Badge, Button, Card, CardGrid, PageHead, PageStack, WeightPair } from "@/components/ui";
 import { getHomeSnapshot } from "@/lib/plant/api";
 import { chamberLabel, locName } from "@/lib/plant/i18n";
-import { formatWeightFromKg } from "@/lib/plant/units";
+import { KILO_BAG } from "@/lib/plant/types";
+import { weightLabel } from "@/lib/plant/units";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -69,6 +70,20 @@ function Board({
         onStart={setStartFor}
         onOpen={setRunFor}
       />
+      {snap.reopened.length ? (
+        <Card>
+          <h3 className="font-medium">{tr("reopenedRuns")}</h3>
+          <p className="mt-1 text-sm text-ink-soft">{tr("reopenedHint")}</p>
+          <ul className="form-stack mt-3 text-sm">
+            {snap.reopened.map((r) => (
+              <li key={r.id} className="split-row">
+                <span>{chamberLabel(lang, r.chamber_id)} · {tr("kilnRun")} {r.id} · {r.end_date?.slice(0, 10)}</span>
+                <Button type="button" variant="ghost" onClick={() => setRunFor(r.id)}>{tr("open")}</Button>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      ) : null}
       <CardGrid>
         <Card>
           <h3 className="text-sm font-medium text-ink-soft">{tr("woodOnHand")}</h3>
@@ -88,15 +103,18 @@ function Board({
           </ul>
         </Card>
         <Card>
-          <h3 className="text-sm font-medium text-ink-soft">{tr("bagsOnHand")}</h3>
+          <h3 className="text-sm font-medium text-ink-soft">{tr("charcoalOnHand")}</h3>
           <ul className="form-stack mt-4 text-sm">
             {snap.bags.filter((b) => b.kg && Number(b.bags) > 0).map((b) => {
-              const w = formatWeightFromKg(b.kg);
-              const unit = w.unit === "ton" ? tr("ton") : tr("kg");
+              const loose = b.kg === KILO_BAG;
               return (
                 <li key={`${b.grade}-${b.kg}`} className="split-row">
                   <span>
-                    {lang === "ar" ? b.grade_ar : b.grade} · {w.value} {unit} · {b.bags} {tr("bags")}
+                    {lang === "ar" ? b.grade_ar : b.grade}
+                    {loose ? null : ` · ${weightLabel(b.kg, "kg", tr("kg"), tr("ton"))}`}
+                  </span>
+                  <span className="tabular">
+                    {loose ? weightLabel(b.bags, "kg", tr("kg"), tr("ton")) : `${b.bags} ${tr("bags")}`}
                   </span>
                 </li>
               );
@@ -108,7 +126,7 @@ function Board({
       <KilnRuns refresh={version} onReopened={() => void saved()} />
 
       <StartModal kilns={startFor} onClose={() => setStartFor(null)} onSaved={() => void saved()} />
-      <RunModal batchId={runFor} onClose={() => setRunFor(null)} onSaved={() => void saved()} />
+      <RunModal batchId={runFor} onClose={() => setRunFor(null)} onSaved={() => void saved()} onChanged={onRefresh} />
     </PageStack>
   );
 }

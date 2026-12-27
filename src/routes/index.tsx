@@ -90,7 +90,10 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
           />
         </Card>
         <Card>
-          <Stat label={tr("bagsOnHand")} value={data ? <span className="tabular">{data.stats?.bags ?? 0}</span> : "…"} />
+          <Stat
+            label={tr("charcoalOnHand")}
+            value={data ? <WeightPair tons={data.stats?.charcoalTons} kgLabel={tr("kg")} tonLabel={tr("ton")} /> : "…"}
+          />
         </Card>
       </CardGrid>
 

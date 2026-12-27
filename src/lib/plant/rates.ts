@@ -58,6 +58,14 @@ export async function saveRate(
 
 /** Closed runs keep the rates they used, so removing one never changes them. */
 export async function deleteRate(q: Q, args: { id: number; createdBy: string }) {
+  const last = await q<{ key: string }>(
+    `select r.key from dated_rates r where r.id = $1 and r.kind = 'GradeValue'
+        and not exists (select 1 from dated_rates o where o.kind = r.kind and o.key = r.key and o.id <> r.id)`,
+    [args.id],
+  );
+  if (last[0]) {
+    throw new PlantError("VALIDATION", "Every grade needs a value to share the cost of sorting. Change it instead.");
+  }
   const row = await one<{ kind: string; key: string; from_date: string; value: string }>(
     q,
     `delete from dated_rates where id = $1 returning kind, key, from_date::text as from_date, value::text as value`,

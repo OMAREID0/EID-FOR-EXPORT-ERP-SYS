@@ -11,7 +11,6 @@ import { getQ, withTx } from "./tx";
 import { actor, actorAny, boot, fail } from "./api-shared";
 import { isPlantDemo, isPlantDesktop, plantBackupsDir, plantDataDir, plantRootDir } from "./persist";
 import { closePeriod, reopenPeriod } from "./periods";
-import { reversePostedDocument } from "./posting";
 import { backupBooks, MOVEMENT_TABLES, restoreBooks } from "./backup-tables";
 import { seedDemo, zeroPlantBooks } from "./seed";
 import { patchCompanySettings } from "./company-settings";
@@ -282,29 +281,6 @@ export const reopenFiscalPeriod = createServerFn({ method: "POST" })
     }
   });
 
-export const reversePlantDocument = createServerFn({ method: "POST" })
-  .middleware([authMiddleware])
-  .validator(
-    z.object({
-      sourceType: z.enum(["WoodDelivery", "Sale", "SupplierPayment", "CustomerPayment"]),
-      sourceId: z.number(),
-      docDate: z.string(),
-      reason: z.string().min(1),
-    }),
-  )
-  .handler(async ({ context, data }) => {
-    try {
-      return await withTx(async (q) => {
-        const s = await actor(q, context.userId, "settings");
-        if (s.role !== "Admin") throw new PlantError("FORBIDDEN", "Only Admin can reverse a posted document.", 403);
-        const reversalId = await reversePostedDocument(q, { ...data, createdBy: s.userId });
-        return { ok: true, reversalId };
-      });
-    } catch (e) {
-      fail(e);
-    }
-  });
-
 export const getSaleInvoice = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .validator(z.object({ id: z.number() }))
@@ -322,13 +298,15 @@ export const getSaleInvoice = createServerFn({ method: "GET" })
           grade_ar: string;
           bag_weight_kg: string;
           quantity_bags: number;
+          bag_count: number | null;
+          average_bag_kg: string | null;
           unit_price: string;
           revenue: string;
           amount_paid: string;
         }>(
           `select st.id, st.doc_date, c.name as customer, c.phone as customer_phone,
                   g.name_en as grade, g.name_ar as grade_ar, st.bag_weight_kg,
-                  st.quantity_bags::float8 as quantity_bags,
+                  st.quantity_bags::float8 as quantity_bags, st.bag_count, st.average_bag_kg::text as average_bag_kg,
                   st.unit_price, st.revenue, st.amount_paid
            from sales_transactions st
            join customers c on c.id = st.customer_id
@@ -344,9 +322,10 @@ export const getSaleInvoice = createServerFn({ method: "GET" })
             amount: string;
             wallet: string;
             notes: string;
+            with_sale: boolean;
           }>(
-            `select id, doc_date, amount::text as amount, wallet, notes
-             from sale_payments where sale_id = $1 order by doc_date, id`,
+            `select id, doc_date, amount::text as amount, wallet, notes, with_sale
+             from sale_payments where sale_id = $1 and reversed_on is null order by doc_date, id`,
             [sale.id],
           )
         : [];
@@ -532,11 +511,14 @@ export const getAttendanceMonth = createServerFn({ method: "GET" })
         bonus: string;
         deduction: string;
         computed_pay: string;
+        day_rate: string | null;
+        night_rate: string;
         night_shift: boolean;
         targets: string;
         notes: string;
       }>(
-        `select worker_id, doc_date, attendance, bonus, deduction, computed_pay, night_shift, targets, notes
+        `select worker_id, doc_date, attendance, bonus, deduction, computed_pay, day_rate, night_rate, night_shift,
+                targets, notes
          from daily_labor_logs
          where doc_date between $1 and $2
          order by doc_date, worker_id`,
@@ -553,11 +535,12 @@ export const getAttendanceMonth = createServerFn({ method: "GET" })
         payment_method: string;
         is_advance: boolean;
       }>(
-        `select p.id, p.doc_date, w.name as worker, p.worker_id, p.amount, p.period_from, p.period_to,
+        `select p.id, p.doc_date, w.name as worker, p.worker_id, p.amount, p.period_from::text as period_from,
+                p.period_to::text as period_to,
                 p.payment_method, p.is_advance
          from payroll_payouts p
          join workers w on w.id = p.worker_id
-         where p.doc_date between $1 and $2
+         where p.doc_date between $1 and $2 and p.reversed_on is null
          order by p.doc_date desc, p.id desc`,
         [from, to],
       );
@@ -566,7 +549,7 @@ export const getAttendanceMonth = createServerFn({ method: "GET" })
            (coalesce((select sum(case when direction='Credit' then amount else -amount end)
                       from opening_balances o where o.party_type='Worker' and o.party_id=w.id),0)
             + coalesce((select sum(computed_pay) from daily_labor_logs l where l.worker_id=w.id),0)
-            - coalesce((select sum(amount) from payroll_payouts p where p.worker_id=w.id),0)
+            - coalesce((select sum(amount) from payroll_payouts p where p.worker_id=w.id and p.reversed_on is null),0)
            )::text as balance
          from workers w order by w.name`,
       );
@@ -581,9 +564,9 @@ export const getAttendanceMonth = createServerFn({ method: "GET" })
       }>(
         `select b.id, b.chamber_id, ch.name_en as chamber, ch.name_ar as chamber_ar,
                 b.start_doc_date::text as start_date,
-                case when b.status = 'Closed' then b.end_doc_date::text end as end_date
+                case when b.status = 'Closed' or b.reopened then b.end_doc_date::text end as end_date
            from production_batches b join chambers ch on ch.id = b.chamber_id
-          where (b.start_doc_date <= $2::date and (b.status <> 'Closed' or b.end_doc_date >= $1::date))
+          where (b.start_doc_date <= $2::date and ((b.status <> 'Closed' and not b.reopened) or b.end_doc_date >= $1::date))
              or exists (select 1 from daily_labor_logs l
                          where l.doc_date between $1 and $2
                            and ('Kiln:' || b.id) = any(string_to_array(l.targets, ',')))
@@ -616,6 +599,8 @@ export const getAttendanceMonth = createServerFn({ method: "GET" })
           bonus: hide ? null : l.bonus,
           deduction: hide ? null : l.deduction,
           computed_pay: hide ? null : l.computed_pay,
+          day_rate: hide ? null : l.day_rate,
+          night_rate: hide ? null : l.night_rate,
         })),
         payouts: hide ? [] : payouts.map((p) => ({ ...p, doc_date: String(p.doc_date).slice(0, 10) })),
         // A worker who left is listed until his account is settled.
@@ -661,7 +646,6 @@ export const getContainer = createServerFn({ method: "GET" })
           amount_paid: string;
           product_cogs: string;
           logistics_cogs: string;
-          source_bag_weight_kg: string;
           labor_notes: string;
           notes: string;
         }>(
@@ -671,7 +655,6 @@ export const getContainer = createServerFn({ method: "GET" })
                   e.loading_port, e.discharge_port, coalesce(e.status,'Preparing') as status,
                   e.doc_date, e.ship_date, e.invoice_date, e.revenue_egp, e.amount_paid,
                   coalesce(e.product_cogs,0) as product_cogs, coalesce(e.logistics_cogs,0) as logistics_cogs,
-                  coalesce(e.source_bag_weight_kg,20) as source_bag_weight_kg,
                   coalesce(e.labor_notes,'') as labor_notes, e.notes
              from export_shipments e join customers c on c.id = e.customer_id
             where e.id = $1`,
@@ -684,8 +667,15 @@ export const getContainer = createServerFn({ method: "GET" })
         bags: number;
         line_net_kg: string;
         unit_price: string;
+        grade_id: number;
+        grade: string;
+        grade_ar: string;
       }>(
-        `select id, pack_size_kg, bags, line_net_kg, unit_price from export_pack_lines where shipment_id = $1 order by id`,
+        `select l.id, l.pack_size_kg, l.bags, l.line_net_kg, l.unit_price, g.id as grade_id, g.name_en as grade,
+                g.name_ar as grade_ar
+           from export_pack_lines l
+           join charcoal_grades g on g.id = coalesce(l.grade_id, (select id from charcoal_grades where code = 'natural'))
+          where l.shipment_id = $1 order by l.id`,
         [data.id],
       );
       const costs = await q<{
@@ -742,10 +732,8 @@ export const getContainer = createServerFn({ method: "GET" })
           slogan_ar: string;
           address: string;
           default_bag_tare_kg: string;
-          sift_percent: string;
         }>(
-          `select legal_name, slogan_en, slogan_ar, address, default_bag_tare_kg,
-                  coalesce(sift_percent,15)::text as sift_percent from company_settings where id=1`,
+          `select legal_name, slogan_en, slogan_ar, address, default_bag_tare_kg from company_settings where id=1`,
         )
       )[0] ?? null;
       const hideMoney = !can(s.role, "seeMoney");

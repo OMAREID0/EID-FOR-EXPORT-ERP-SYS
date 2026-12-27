@@ -73,7 +73,7 @@ export async function costTrace(q: Q, batchId: number, known?: Counts): Promise<
   const lines = await q<{ amount: string; description: string; source_type: string; category: string }>(
     `select d.amount::text as amount, d.description, d.source_type, c.name_en as category
        from batch_direct_costs d join expense_categories c on c.id = d.category_id
-      where d.batch_id = $1 order by d.id`,
+      where d.batch_id = $1 and d.reversed_on is null order by d.id`,
     [batchId],
   );
   const sumOf = (source: string) =>

@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { centerPnl, internalHeld } from "./center-pnl.ts";
+import { closePeriod } from "./periods.ts";
 import {
+  countCharcoal,
   createContainer,
   finishBatch,
-  postAdjustment,
   postExpense,
   postLaborLog,
   postOpening,
   postSale,
+  postSortingOrder,
   postWoodDelivery,
   reopenBatch,
   reverseContainer,
@@ -60,7 +62,11 @@ async function books(price: string) {
       factory: c.factory.profit, trading: c.trading.profit, admin: c.admin, change: c.internalChange, company: c.company,
     };
   };
-  return { q, buyer, bag, run, sell, figures };
+  const count = async (counted: string) => {
+    const [lot] = await q<{ grade: number }>(`select grade_id as grade from charcoal_lots limit 1`);
+    await countCharcoal(q, { docDate: "2026-03-11", gradeId: lot!.grade, bagWeightKg: "20", counted, userId: "test", role: "Admin" });
+  };
+  return { q, buyer, bag, run, sell, count, figures };
 }
 
 describe("Factory and Trading profit", () => {
@@ -72,10 +78,7 @@ describe("Factory and Trading profit", () => {
     assert.deepEqual(await b.figures(), {
       factory: 2_000_00n, trading: 1_800_00n, admin: 0n, change: 800_00n, company: 3_000_00n,
     });
-    const lot = (await b.q<{ id: number }>(`select id from charcoal_lots`))[0]!.id;
-    await postAdjustment(b.q, {
-      docDate: "2026-03-11", lotId: lot, bagsDelta: -10, reason: "count", userId: "test", role: "Admin",
-    });
+    await b.count("30");
     assert.deepEqual(await b.figures(), {
       factory: 2_000_00n, trading: 600_00n, admin: 0n, change: 600_00n, company: 2_000_00n,
     });
@@ -97,26 +100,53 @@ describe("Factory and Trading profit", () => {
     await assertBooksSurviveBackup(b.q);
   });
 
-  it("puts a run finished in one month and opened in the next in both months", async () => {
+  it("puts a run right in the month it was finished, while that month is open", async () => {
     const b = await books("120");
     const id = await b.run(1, "2026-03-31");
-    await reopenBatch(b.q, { batchId: id, reason: "recount", userId: "test", docDate: "2026-04-02" });
-    assert.equal((await b.figures(march)).factory, 2_000_00n);
-    assert.equal((await b.figures(april)).factory, -2_000_00n);
+    await reopenBatch(b.q, { batchId: id, reason: "recount", userId: "test" });
+    assert.equal((await b.figures(march)).factory, 0n);
     assert.equal(await internalHeld(b.q), 0n);
+    await finishBatch(b.q, { batchId: id, totalBags: 110, bagTypeId: b.bag, endDocDate: "2026-03-31", closedBy: "test" });
+    assert.equal((await b.figures(march)).factory, 3_200_00n);
+    assert.deepEqual(await b.figures(april), { factory: 0n, trading: 0n, admin: 0n, change: 0n, company: 0n });
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("puts only the difference in the next month when the month of the run is closed", async () => {
+    const b = await books("120");
+    const id = await b.run(1, "2026-03-31");
+    const period = (await b.q<{ id: number }>(`select id from fiscal_periods where code = '2026-03'`))[0]!.id;
+    await closePeriod(b.q, { periodId: period, mode: "HardClosed", closedBy: "test" });
+    await reopenBatch(b.q, { batchId: id, reason: "recount", userId: "test" });
     await finishBatch(b.q, { batchId: id, totalBags: 110, bagTypeId: b.bag, endDocDate: "2026-04-03", closedBy: "test" });
+    assert.equal((await b.figures(march)).factory, 2_000_00n);
     assert.equal((await b.figures(april)).factory, 1_200_00n);
     assert.equal((await b.figures()).factory, 3_200_00n);
     await assertBooksSurviveBackup(b.q);
+  });
+
+  it("notices a hand-over that does not match the price of its run", async () => {
+    const b = await books("120");
+    await b.run();
+    await b.q(`update internal_moves set internal_piastres = internal_piastres * 10`);
+    await b.q(`update charcoal_lots set internal_piastres = internal_piastres * 10`);
+    const { runStructuralChecks } = await import("./invariants.ts");
+    assert.deepEqual((await runStructuralChecks(b.q)).filter((c) => !c.ok).map((c) => c.id), ["T23"]);
   });
 
   it("gives the internal profit back to the lots when a container is unshipped", async () => {
     const b = await books("120");
     await b.run(1);
     await b.run(2);
+    const raw = await b.q<{ id: number }>(`select id from charcoal_lots order by id`);
+    await postSortingOrder(b.q, {
+      ...by, docDate: "2026-03-09", inputs: raw.map((l) => ({ lotId: l.id, bags: 100 })),
+      kilos: { natural: "4000", dars: "0", sinn: "0", turaab: "0" },
+    });
+    assert.equal(await internalHeld(b.q), 4_000_00n);
     const box = await createContainer(b.q, {
       ...by, customerId: b.buyer, docDate: "2026-03-09", containerNo: "", containerType: "20'", sealNo: "", booking: "",
-      vesselBl: "", loadingPort: "", dischargePort: "", incoterm: "FOB", laborNotes: "", sourceBagWeightKg: "20",
+      vesselBl: "", loadingPort: "", dischargePort: "", incoterm: "FOB", laborNotes: "",
       lines: [{ packSizeKg: "20", bags: 133, unitPrice: "200" }],
     });
     await shipContainer(b.q, { shipmentId: box.id, shipDate: "2026-03-10", createdBy: "test" });
@@ -126,7 +156,7 @@ describe("Factory and Trading profit", () => {
     assert.equal(await internalHeld(b.q), 4_000_00n);
     assert.deepEqual(await b.figures(), { factory: 4_000_00n, trading: 0n, admin: 0n, change: 4_000_00n, company: 0n });
     const lots = await b.q<{ t: string }>(`select tons_remaining::text as t from charcoal_lots order by id`);
-    assert.deepEqual(lots.map((l) => l.t), ["2.0000", "2.0000"]);
+    assert.deepEqual(lots.map((l) => l.t), ["0.0000", "0.0000", "4.0000"]);
     await assertBooksSurviveBackup(b.q);
   });
 
@@ -134,10 +164,7 @@ describe("Factory and Trading profit", () => {
     const b = await books("120");
     await b.run();
     await b.sell(100, "150");
-    const lot = (await b.q<{ id: number }>(`select id from charcoal_lots`))[0]!.id;
-    await postAdjustment(b.q, {
-      docDate: "2026-03-11", lotId: lot, bagsDelta: 5, reason: "found", userId: "test", role: "Admin",
-    });
+    await b.count("5");
     assert.equal(await internalHeld(b.q), 100_00n);
     // Found: 5 bags at 120 is a Trading gain of 600, of which 500 is real.
     assert.deepEqual(await b.figures(), {

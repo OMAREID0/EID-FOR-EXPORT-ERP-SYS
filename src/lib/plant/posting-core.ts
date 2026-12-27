@@ -1,25 +1,16 @@
 import {
   type Cents,
-  allocateByWeight,
-  bagsTimesPrice,
-  bagsToTons,
-  costPerBag6,
   formatCents,
-  formatKg,
-  formatRate6,
-  formatTons,
   parseCents,
   parseKg,
   parseRate6,
   parseTons,
-  tonsTimesPrice,
 } from "./decimal.ts";
 import { assertDocumentDate } from "./dates.ts";
 import { assertPeriodOpen } from "./periods.ts";
 import { writeAudit } from "./audit.ts";
 import { PlantError } from "./errors.ts";
 import { supplierBalanceCents } from "./party-balance.ts";
-import { normalizeCutAge, type AgeInputUnit } from "./wood-age.ts";
 import {
   ACCOUNTS,
   type Direction,
@@ -27,7 +18,8 @@ import {
   type PaymentMethod,
   type Role,
   type Wallet,
-  isCashMethod,
+  WALLETS,
+  WALLET_NAMES,
   isWallet,
   paymentWallet,
   walletAccount,
@@ -94,6 +86,8 @@ const NONCE_TABLE = {
   export_container_costs: "export_container_costs",
   export_payments: "export_payments",
   owner_moves: "owner_moves",
+  packing_purchases: "packing_purchases",
+  preparation_batches: "preparation_batches",
   wood_settlements: "wood_settlements",
 } as const;
 
@@ -290,29 +284,54 @@ export async function reverseJournal(
   return revId;
 }
 
-const REVERSIBLE_SOURCES = ["WoodDelivery", "Sale", "SupplierPayment", "CustomerPayment"] as const;
-export type ReversibleSource = (typeof REVERSIBLE_SOURCES)[number];
-
-/** Reverse the journal of a posted plant document. The source row is not edited. */
-export async function reversePostedDocument(
+/**
+ * Settings of the database session that last for one piece of work:
+ * app.corrects_on    marks its entries as corrections of that date (see migration 0020)
+ * app.defer_wallets  checks the cash boxes once at the end instead of at every payment
+ */
+export async function withSetting<T>(
   q: Q,
-  args: { sourceType: ReversibleSource; sourceId: number; docDate: string; createdBy: string; reason: string },
-): Promise<number> {
-  if (!REVERSIBLE_SOURCES.includes(args.sourceType)) {
-    throw new PlantError("VALIDATION", "That document cannot be reversed here.");
+  name: "app.corrects_on" | "app.defer_wallets",
+  value: string,
+  work: () => Promise<T>,
+): Promise<T> {
+  await q(`select set_config($1, $2, false)`, [name, value]);
+  try {
+    return await work();
+  } finally {
+    // After a database error the transaction is dead, and its rollback clears the setting too.
+    await q(`select set_config($1, '', false)`, [name]).catch(() => undefined);
   }
-  const rows = await q<{ id: number }>(
-    `select id from journal_entries where source_type = $1 and source_id = $2`,
+}
+
+/** Take back every live entry of a document. Its cash rows are taken back the same way. */
+export async function reverseEntries(
+  q: Q,
+  args: { sourceType: string; sourceId: number; docDate: string; createdBy: string; reason: string },
+) {
+  const entries = await q<{ id: number }>(
+    `select id from journal_entries
+      where source_type = $1 and source_id = $2 and reversed_by_id is null and reversal_of_id is null order by id`,
     [args.sourceType, args.sourceId],
   );
-  const entry = rows[0];
-  if (!entry) throw new PlantError("NOT_FOUND", "No posted journal for that document.", 404);
-  return reverseJournal(q, {
-    entryId: entry.id,
-    docDate: args.docDate,
-    createdBy: args.createdBy,
-    reason: args.reason,
-  });
+  if (!entries.length) return;
+  for (const entry of entries) await reverseJournal(q, { ...args, entryId: entry.id });
+  const cash = await q<{ direction: "Inflow" | "Outflow"; wallet: Wallet; amount: string }>(
+    `select direction, wallet, amount::text as amount from treasury_ledger
+      where source_type = $1 and source_id = $2 order by id`,
+    [args.sourceType, args.sourceId],
+  );
+  for (const row of cash) {
+    await postTreasury(q, {
+      docDate: args.docDate,
+      direction: row.direction === "Inflow" ? "Outflow" : "Inflow",
+      wallet: row.wallet,
+      amount: money(row.amount),
+      sourceType: `${args.sourceType}Reversal`,
+      sourceId: args.sourceId,
+      description: args.reason,
+    });
+  }
 }
 
 export async function walletBalance(q: Q, wallet: Wallet): Promise<Cents> {
@@ -330,9 +349,24 @@ export async function walletBalance(q: Q, wallet: Wallet): Promise<Cents> {
 /** Refuse a vault or bank outflow the wallet cannot cover. No override document. */
 export async function assertWalletCovers(q: Q, wallet: Wallet, amount: Cents): Promise<void> {
   if (amount <= 0n) return;
+  const later = await q<{ v: string | null }>(`select current_setting('app.defer_wallets', true) as v`);
+  if (later[0]?.v === "on") return;
   const bal = await walletBalance(q, wallet);
   if (amount > bal) {
     throw new PlantError("INSUFFICIENT_FUNDS", "This outflow is above the wallet balance.");
+  }
+}
+
+/** The check at the end of work that ran with app.defer_wallets. */
+export async function assertNoWalletBelowZero(q: Q): Promise<void> {
+  for (const wallet of WALLETS) {
+    const balance = await walletBalance(q, wallet);
+    if (balance < 0n) {
+      throw new PlantError(
+        "INSUFFICIENT_FUNDS",
+        `${WALLET_NAMES[wallet]} would end ${formatCents(-balance)} EGP below zero.`,
+      );
+    }
   }
 }
 
@@ -544,378 +578,16 @@ export async function postOpening(
   return row.id;
 }
 
-/* ─────────────── wood ─────────────── */
-
-export type WoodAgePatch = {
-  weightTons: string;
-  ageUnit?: AgeInputUnit | string;
-  ageValue?: number | null;
-  notes?: string;
-  adminOverride?: boolean;
-};
-
-export async function postWoodDelivery(
-  q: Q,
-  args: {
-    docDate: string;
-    supplierId: number;
-    woodTypeId: number;
-    weightTons: string;
-    pricePerTon: string;
-    notes: string;
-    createdBy: string;
-    clientNonce?: string;
-    stage?: "Stock" | "Drying" | "Ready";
-    moistureNote?: string;
-    storageLocation?: string;
-    ageUnit?: AgeInputUnit | string;
-    ageValue?: number | null;
-    adminOverride?: boolean;
-    patches?: WoodAgePatch[];
-    /** Paid to unload the truck. Part of the cost of this wood. */
-    unloadingCost?: string;
-    /** From a cash box or bank, or CreditOnAccount to owe it to the wood supplier. */
-    unloadingMethod?: PaymentMethod;
-  },
-) {
-  const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
-  if (nonce) {
-    const replay = await findNonceId(q, "wood_deliveries", nonce);
-    if (replay != null) {
-      const prev = await one<{ id: number; total_amount: string }>(
-        q,
-        `select id, total_amount from wood_deliveries where id = $1`,
-        [replay],
-      );
-      return { id: prev.id, totalAmount: String(prev.total_amount), countAgain: false };
-    }
-  }
-  assertDocumentDate(args.docDate);
-  await assertPeriodOpen(q, args.docDate);
-  const p = parseCents(args.pricePerTon);
-  const rawPatches = args.patches?.length
-    ? args.patches
-    : [{
-        weightTons: args.weightTons,
-        ageUnit: args.ageUnit,
-        ageValue: args.ageValue,
-        notes: args.notes,
-        adminOverride: args.adminOverride,
-      }];
-  const assumed = !args.patches?.length && args.ageUnit == null;
-  const parts: { tons: bigint; age: ReturnType<typeof normalizeCutAge>; notes: string; assumed: boolean }[] = [];
-  let totalW = 0n;
-  for (const patch of rawPatches) {
-    const w = parseTons(patch.weightTons);
-    if (w <= 0n) throw new PlantError("INVALID_QTY", "Weight must be greater than zero.");
-    const age = normalizeCutAge({
-      receiptDate: args.docDate,
-      unit: patch.ageUnit ?? args.ageUnit ?? "NOW",
-      value: patch.ageValue ?? args.ageValue ?? 0,
-      adminOverride: patch.adminOverride ?? args.adminOverride,
-    });
-    parts.push({
-      tons: w,
-      age,
-      notes: (patch.notes ?? "").trim(),
-      assumed: assumed && patch.ageUnit == null,
-    });
-    totalW += w;
-  }
-  if (args.patches?.length) {
-    const header = args.weightTons ? parseTons(args.weightTons) : totalW;
-    if (header !== totalW) {
-      throw new PlantError("INVALID_QTY", "Patch weights must add up to the delivery weight.");
-    }
-  }
-  if (totalW <= 0n) throw new PlantError("INVALID_QTY", "Weight must be greater than zero.");
-  const totalR = tonsTimesPrice(totalW, p);
-  const unloading = parseCents(args.unloadingCost?.trim() || "0");
-  if (unloading < 0n) throw new PlantError("INVALID_AMOUNT", "Unloading cost cannot be negative.");
-  const unloadingMethod = unloading > 0n ? (args.unloadingMethod ?? "CashVault") : null;
-  if (unloadingMethod === "Mixed") {
-    throw new PlantError("INVALID_METHOD", "Pay the unloading from one cash box, or owe it.");
-  }
-  const lotValues = allocateByWeight(parts.map((part) => part.tons), totalR + unloading);
-  const row = await one<{ id: number }>(
-    q,
-    `insert into wood_deliveries
-      (doc_date, supplier_id, wood_type_id, weight_tons, price_per_ton, total_amount, notes, client_nonce, created_by,
-       unloading_cost, unloading_method)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id`,
-    [
-      args.docDate,
-      args.supplierId,
-      args.woodTypeId,
-      formatTons(totalW),
-      formatCents(p),
-      formatCents(totalR),
-      args.notes,
-      nonce ?? null,
-      args.createdBy,
-      formatCents(unloading),
-      unloadingMethod,
-    ],
-  );
-  const stage = args.stage ?? "Ready";
-  if (stage !== "Stock" && stage !== "Drying" && stage !== "Ready") {
-    throw new PlantError("VALIDATION", "Wood stage must be stock, drying, or ready.");
-  }
-  for (const [index, part] of parts.entries()) {
-    await q(
-      `insert into wood_lots
-        (delivery_id, wood_type_id, unit_cost, tons_original, tons_remaining, doc_date,
-         age_input_unit, age_input_value, cut_date, age_days_at_receipt, age_assumed, notes,
-         stage, moisture_note, storage_location, drying_started_on, ready_on, value_piastres)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
-      [
-        row.id,
-        args.woodTypeId,
-        formatCents(p),
-        formatTons(part.tons),
-        formatTons(part.tons),
-        args.docDate,
-        part.age.unit,
-        part.age.value,
-        part.age.cutDate,
-        part.age.ageDaysAtReceipt,
-        part.assumed,
-        part.notes,
-        stage,
-        args.moistureNote ?? "",
-        args.storageLocation ?? "",
-        stage === "Drying" ? args.docDate : null,
-        stage === "Ready" ? args.docDate : null,
-        lotValues[index]!.toString(),
-      ],
-    );
-  }
-  await postJournal(q, {
-    sourceType: "WoodDelivery",
-    sourceId: row.id,
-    docDate: args.docDate,
-    createdBy: args.createdBy,
-    memo: "Wood delivery",
-    lines: [
-      { account: ACCOUNTS.WoodInventory, debit: totalR + unloading, credit: 0n, memo: "Wood in" },
-      { account: ACCOUNTS.AP, debit: 0n, credit: totalR, memo: "Supplier AP" },
-      ...(unloadingMethod === "CreditOnAccount"
-        ? [{ account: ACCOUNTS.AP, debit: 0n, credit: unloading, memo: "Unloading" }]
-        : unloadingMethod
-          ? cashBankLines(unloadingMethod, unloading, "pay").lines
-          : []),
-    ],
-  });
-  const unloadingWallet = unloadingMethod ? paymentWallet(unloadingMethod) : null;
-  if (unloadingWallet) {
-    await postTreasury(q, {
-      docDate: args.docDate,
-      direction: "Outflow",
-      wallet: unloadingWallet,
-      amount: unloading,
-      sourceType: "WoodDelivery",
-      sourceId: row.id,
-      description: "Truck unloading",
-    });
-  }
-  const count = await lastWoodCount(q, args.woodTypeId);
-  return {
-    id: row.id,
-    totalAmount: formatCents(totalR),
-    unloading: formatCents(unloading),
-    countAgain: count != null && count.docDate >= args.docDate,
-  };
-}
-
 /**
  * The last time this species was counted. Wood typed later with the same or an earlier date was
  * already in that count, so the pile must be counted again to put the books right.
  */
 export async function lastWoodCount(q: Q, woodTypeId: number) {
-  const rows = await q<{ doc_date: string; tons_to_load: string }>(
-    `select doc_date::text as doc_date, tons_to_load::text as tons_to_load from wood_settlements
-      where wood_type_id = $1 order by doc_date desc, id desc limit 1`,
+  const rows = await q<{ doc_date: string; tons_to_load: string; typed_at: string }>(
+    `select doc_date::text as doc_date, tons_to_load::text as tons_to_load, created_at_utc::text as typed_at
+       from wood_settlements where wood_type_id = $1 order by doc_date desc, id desc limit 1`,
     [woodTypeId],
   );
   const row = rows[0];
-  return row ? { docDate: row.doc_date.slice(0, 10), toLoad: tons(row.tons_to_load) } : null;
+  return row ? { docDate: row.doc_date.slice(0, 10), toLoad: tons(row.tons_to_load), typedAt: row.typed_at } : null;
 }
-
-export async function postSupplierPayment(
-  q: Q,
-  args: {
-    docDate: string;
-    supplierId: number;
-    amount: string;
-    paymentMethod: PaymentMethod;
-    notes: string;
-    createdBy: string;
-    clientNonce?: string;
-  },
-) {
-  const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
-  if (nonce) {
-    const replay = await findNonceId(q, "supplier_payments", nonce);
-    if (replay != null) return { id: replay };
-  }
-  assertDocumentDate(args.docDate);
-  await assertPeriodOpen(q, args.docDate);
-  const amt = parseCents(args.amount);
-  if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
-  if (args.paymentMethod === "CreditOnAccount" || args.paymentMethod === "Mixed") {
-    throw new PlantError("INVALID_METHOD", "Pay the supplier from a cash box or a bank.");
-  }
-  const open = await supplierOpenPayable(q, args.supplierId);
-  if (amt > open) {
-    throw new PlantError("INSUFFICIENT_PAYABLE", "Supplier payment is above the open payable.");
-  }
-  const payWallet = paymentWallet(args.paymentMethod);
-  if (payWallet) await assertWalletCovers(q, payWallet, amt);
-  const row = await one<{ id: number }>(
-    q,
-    `insert into supplier_payments
-      (doc_date, supplier_id, amount, payment_method, notes, client_nonce, created_by)
-     values ($1,$2,$3,$4,$5,$6,$7) returning id`,
-    [
-      args.docDate,
-      args.supplierId,
-      formatCents(amt),
-      args.paymentMethod,
-      args.notes,
-      nonce ?? null,
-      args.createdBy,
-    ],
-  );
-  const cb = cashBankLines(args.paymentMethod, amt, "pay");
-  await postJournal(q, {
-    sourceType: "SupplierPayment",
-    sourceId: row.id,
-    docDate: args.docDate,
-    createdBy: args.createdBy,
-    memo: "Supplier payment",
-    lines: [{ account: ACCOUNTS.AP, debit: amt, credit: 0n }, ...cb.lines],
-  });
-  if (cb.wallet) {
-    await postTreasury(q, {
-      docDate: args.docDate,
-      direction: "Outflow",
-      wallet: cb.wallet,
-      amount: amt,
-      sourceType: "SupplierPayment",
-      sourceId: row.id,
-      description: "Supplier payment",
-    });
-  }
-  return { id: row.id };
-}
-
-export async function postCharcoalPurchase(
-  q: Q,
-  args: {
-    docDate: string;
-    supplierId: number;
-    gradeId: number;
-    bagWeightKg: string;
-    bags: number;
-    pricePerBag: string;
-    paymentMethod: PaymentMethod;
-    notes: string;
-    createdBy: string;
-    clientNonce?: string;
-  },
-) {
-  const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
-  if (nonce) {
-    const replay = await findNonceId(q, "charcoal_purchases", nonce);
-    if (replay != null) return { id: replay };
-  }
-  assertDocumentDate(args.docDate);
-  await assertPeriodOpen(q, args.docDate);
-  if (args.bags < 1) throw new PlantError("INVALID_QTY", "Bags must be at least 1.");
-  const bw = parseKg(args.bagWeightKg);
-  if (bw <= 0n) throw new PlantError("INVALID_QTY", "Bag weight must be greater than zero.");
-  const price = parseCents(args.pricePerBag);
-  if (price < 0n) throw new PlantError("INVALID_AMOUNT", "Price cannot be negative.");
-  const total = bagsTimesPrice(args.bags, price);
-  if (total <= 0n) throw new PlantError("INVALID_AMOUNT", "Purchase total must be greater than zero.");
-  if (args.paymentMethod === "Mixed") {
-    throw new PlantError("INVALID_METHOD", "Pay from one cash box or bank, or buy on credit.");
-  }
-  const buyWallet = paymentWallet(args.paymentMethod);
-  if (buyWallet) await assertWalletCovers(q, buyWallet, total);
-  await one<{ id: number }>(q, `select id from charcoal_grades where id = $1 and is_active`, [
-    args.gradeId,
-  ]);
-  const supplier = await one<{ id: number; is_active: boolean }>(
-    q,
-    `select id, is_active from suppliers where id = $1`,
-    [args.supplierId],
-  );
-  if (!supplier.is_active) throw new PlantError("INACTIVE", "Supplier is inactive.");
-
-  const row = await one<{ id: number }>(
-    q,
-    `insert into charcoal_purchases
-      (doc_date, supplier_id, grade_id, bag_weight_kg, bags, price_per_bag, total_amount,
-       payment_method, notes, client_nonce, created_by)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id`,
-    [
-      args.docDate,
-      args.supplierId,
-      args.gradeId,
-      formatKg(bw),
-      args.bags,
-      formatCents(price),
-      formatCents(total),
-      args.paymentMethod,
-      args.notes,
-      nonce ?? null,
-      args.createdBy,
-    ],
-  );
-  const output = bagsToTons(args.bags, bw);
-  const cpb = costPerBag6(total, args.bags);
-  await q(`insert into bag_weights (kg) values ($1) on conflict (kg) do nothing`, [formatKg(bw)]);
-  await q(
-    `insert into charcoal_lots
-      (batch_id, purchase_id, grade_id, bag_weight_kg, bags_original, bags_remaining,
-       tons_original, tons_remaining, cost_per_bag, closed_doc_date, value_piastres, origin, wood_type_id)
-     values (null,$1,$2,$3,$4,$4,$5,$5,$6,$7,$8,'Purchase',
-       (select w.id from wood_types w join charcoal_grades g on g.code = w.code where g.id = $2))`,
-    [
-      row.id,
-      args.gradeId,
-      formatKg(bw),
-      args.bags,
-      formatTons(output),
-      formatRate6(cpb),
-      args.docDate,
-      total.toString(),
-    ],
-  );
-  await postJournal(q, {
-    sourceType: "CharcoalPurchase",
-    sourceId: row.id,
-    docDate: args.docDate,
-    createdBy: args.createdBy,
-    memo: "Charcoal bag purchase",
-    lines: [
-      { account: ACCOUNTS.CharcoalInventory, debit: total, credit: 0n, memo: "Bags in" },
-      { account: ACCOUNTS.AP, debit: 0n, credit: total, memo: "Supplier AP" },
-    ],
-  });
-  if (isCashMethod(args.paymentMethod)) {
-    await postSupplierPayment(q, {
-      docDate: args.docDate,
-      supplierId: args.supplierId,
-      amount: formatCents(total),
-      paymentMethod: args.paymentMethod,
-      notes: "Bag purchase",
-      createdBy: args.createdBy,
-      clientNonce: args.clientNonce ? `${args.clientNonce}:pay` : undefined,
-    });
-  }
-  return { id: row.id, totalAmount: formatCents(total) };
-}
-
-

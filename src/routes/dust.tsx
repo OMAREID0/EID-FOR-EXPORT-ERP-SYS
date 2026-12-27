@@ -290,7 +290,8 @@ function DustSaleForm({
   }, [fines, bagWeightKg]);
 
   useEffect(() => {
-    setMethod(Number(amountPaid) > 0 ? "CashVault" : "CreditOnAccount");
+    // Keep the chosen cash box. Only paying nothing means on account.
+    setMethod((m) => (Number(amountPaid) > 0 ? (m === "CreditOnAccount" ? "CashVault" : m) : "CreditOnAccount"));
   }, [amountPaid]);
 
   return (

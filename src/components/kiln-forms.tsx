@@ -1,3 +1,4 @@
+import { PackingPicker, type PackingRow, RowActions, SupplierField, errorText, packingUses, useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import {
   Button,
@@ -20,24 +21,24 @@ import {
   getWoodTakePreview,
   listKilnRuns,
   saveBatchStatus,
+  saveCancelLoad,
   saveDirectCost,
   saveFinishBatch,
   saveReopenBatch,
   saveStartBatch,
+  saveStepDate,
 } from "@/lib/plant/api";
 import type { CostPart } from "@/lib/plant/cost-trace";
 import { displayMoney } from "@/lib/plant/decimal";
 import { chamberLabel, locName, type DictKey } from "@/lib/plant/i18n";
 import { BATCH_FLOW, type BatchStatus } from "@/lib/plant/types";
-import { kgInputToTons, weightLabel } from "@/lib/plant/units";
+import { kgInputToTons, typedNumber, weightLabel } from "@/lib/plant/units";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 type Preview = Awaited<ReturnType<typeof getClosePreview>>;
 type TakePreview = Awaited<ReturnType<typeof getWoodTakePreview>>;
 export type KilnRun = Awaited<ReturnType<typeof listKilnRuns>>[number];
-
-const errorText = (err: unknown) => (err instanceof Error ? err.message : "Error");
 
 /** A cost per bag has six decimals in the books. Two are enough to read. */
 export function PerBag({ value }: { value: string | null | undefined }) {
@@ -176,7 +177,7 @@ function TakeLine({ woodTypeId, kg, kilns, date }: { woodTypeId: number; kg: str
   const [preview, setPreview] = useState<TakePreview | null>(null);
   const tons = useMemo(() => {
     try {
-      return kgInputToTons((Number(kg) * kilns).toFixed(1));
+      return kgInputToTons((typedNumber(kg) * kilns).toFixed(1));
     } catch {
       return "";
     }
@@ -210,6 +211,8 @@ function TakeLine({ woodTypeId, kg, kilns, date }: { woodTypeId: number; kg: str
 
 /* ─────────────── a run that is open: steps, costs, finish ─────────────── */
 
+type LaterStep = "InProgress" | "Cooling" | "Unloading";
+
 const STEP_NAME: Record<BatchStatus, DictKey> = {
   Loading: "loading",
   InProgress: "inProgress",
@@ -226,10 +229,13 @@ export function RunModal({
   batchId,
   onClose,
   onSaved,
+  onChanged,
 }: {
   batchId: number | null;
   onClose: () => void;
   onSaved: () => void;
+  /** A step or a cost changed. The window stays open, and the board behind it is read again. */
+  onChanged: () => Promise<void>;
 }) {
   const { tr } = usePlant();
   const [preview, setPreview] = useState<Preview | null>(null);
@@ -243,7 +249,16 @@ export function RunModal({
   return (
     <Modal open={batchId != null} onOpenChange={(o) => !o && onClose()} title={`${tr("chamber")} · ${tr("kilnRun")} ${batchId ?? ""}`}>
       {preview && batchId != null ? (
-        <OpenRun key={batchId} batchId={batchId} preview={preview} onChanged={load} onSaved={onSaved} />
+        <OpenRun
+          key={batchId}
+          batchId={batchId}
+          preview={preview}
+          onChanged={async () => {
+            await load();
+            await onChanged();
+          }}
+          onSaved={onSaved}
+        />
       ) : (
         <p>…</p>
       )}
@@ -263,9 +278,10 @@ function OpenRun({
   onSaved: () => void;
 }) {
   const { tr, lang, allow } = usePlant();
-  const [step, setStep] = useState(preview.batch.status as BatchStatus);
+  const { busy, save } = useSave();
   const [stepDate, setStepDate] = useState(todayISO());
-  const next = BATCH_FLOW[BATCH_FLOW.indexOf(step) + 1];
+  const step = preview.batch.status as BatchStatus;
+  const next = preview.batch.reopened ? undefined : BATCH_FLOW[BATCH_FLOW.indexOf(step) + 1];
   const showMoney = allow("seeCost") || allow("seeMoney");
   return (
     <div className="form-stack">
@@ -282,20 +298,62 @@ function OpenRun({
             <Button
               type="button"
               variant="ghost"
-              onClick={async () => {
-                try {
-                  await saveBatchStatus({
-                    data: { batchId, status: next as "InProgress" | "Cooling" | "Unloading", docDate: stepDate },
-                  });
-                  setStep(next);
-                } catch (err) {
-                  toast.error(errorText(err));
-                }
-              }}
+              disabled={busy}
+              onClick={() =>
+                void save(async () => {
+                  await saveBatchStatus({ data: { batchId, status: next as LaterStep, docDate: stepDate } });
+                  await onChanged();
+                })
+              }
             >
               {tr("nextStep")}: {stepName(tr, next)}
             </Button>
           </div>
+        ) : null}
+        {preview.steps.length > 1 ? (
+          <div className="mt-4 text-sm">
+            <p className="text-ink-soft">{tr("stepsTaken")}</p>
+            {preview.steps.map((s) => (
+              <div key={s.status} className="mt-2 flex items-center gap-3">
+                <span className="min-w-28">{stepName(tr, s.status)}</span>
+                {s.status === "Loading" || preview.batch.reopened ? (
+                  <span>{s.docDate}</span>
+                ) : (
+                  <DateInput
+                    value={s.docDate}
+                    aria-label={stepName(tr, s.status)}
+                    onChange={(e) => {
+                      const docDate = e.target.value;
+                      if (!docDate) return;
+                      void save(async () => {
+                        await saveStepDate({ data: { batchId, status: s.status as LaterStep, docDate } });
+                        await onChanged();
+                      });
+                    }}
+                  />
+                )}
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {allow("startBatch") && !preview.batch.reopened && preview.costs.every((c) => c.wage) ? (
+          <Button
+            type="button"
+            variant="ghost"
+            className="mt-4"
+            disabled={busy}
+            onClick={() => {
+              if (!confirmAction(tr("confirmCancelLoad"))) return;
+              void save(async () => {
+                const r = await saveCancelLoad({ data: { batchId } });
+                toast.success(tr("success"));
+                if (r.countAgain) toast.warning(tr("countAgain"));
+                onSaved();
+              });
+            }}
+          >
+            {tr("cancelLoad")}
+          </Button>
         ) : null}
       </div>
       <div>
@@ -304,14 +362,24 @@ function OpenRun({
           {preview.costs.map((c, i) => (
             <li key={i} className="split-row border-t border-line py-2 first:border-t-0">
               <span>{c.wage ? tr("wages") : c.description || tr("expenses")}</span>
-              <Money value={c.amount} hide={!showMoney} />
+              <span className="flex items-center gap-4">
+                <Money value={c.amount} hide={!showMoney} />
+                {c.runCostId ? <RowActions kind="RunCost" id={c.runCostId} onDone={onChanged} /> : null}
+                {c.expenseId ? <RowActions kind="Expense" id={c.expenseId} onDone={onChanged} /> : null}
+              </span>
             </li>
           ))}
         </ul>
         {allow("expenses") ? <CostForm batchId={batchId} onSaved={onChanged} /> : null}
       </div>
       {allow("closeBatch") ? (
-        <FinishForm batchId={batchId} costs={preview.costs.length} usualBagKg={preview.usualBagKg} onSaved={onSaved} />
+        <FinishForm
+          key={preview.batch.reopened ? "again" : "first"}
+          batchId={batchId}
+          costs={preview.costs.map((c) => c.amount).join()}
+          run={preview}
+          onSaved={onSaved}
+        />
       ) : null}
     </div>
   );
@@ -319,58 +387,57 @@ function OpenRun({
 
 function CostForm({ batchId, onSaved }: { batchId: number; onSaved: () => Promise<void> }) {
   const { tr, lang, boot } = usePlant();
-  const [pay, setPay] = useState<PayMethod>("CashVault");
+  const { busy, save } = useSave();
   const suppliers = boot?.suppliers ?? [];
+  const categories = boot?.categories ?? [];
+  const [categoryId, setCategoryId] = useState(String(categories[0]?.id ?? ""));
+  const [amount, setAmount] = useState("");
+  const [docDate, setDocDate] = useState(todayISO());
+  const [pay, setPay] = useState<PayMethod>("CashVault");
+  const [supplierId, setSupplierId] = useState(String(suppliers[0]?.id ?? ""));
+  const [description, setDescription] = useState("");
   return (
     <form
       className="form-grid mt-4"
-      onSubmit={async (e) => {
+      onSubmit={(e) => {
         e.preventDefault();
-        const form = e.currentTarget;
-        const fd = new FormData(form);
-        try {
+        void save(async () => {
           await saveDirectCost({
             data: {
               batchId,
-              categoryId: Number(fd.get("categoryId")),
-              amount: String(fd.get("amount")),
+              categoryId: Number(categoryId),
+              amount,
               paymentMethod: pay,
-              docDate: String(fd.get("docDate")),
-              description: String(fd.get("description") ?? ""),
-              supplierId: pay === "CreditOnAccount" ? Number(fd.get("supplierId")) : null,
+              docDate,
+              description,
+              supplierId: pay === "CreditOnAccount" ? Number(supplierId) : null,
             },
           });
           toast.success(tr("success"));
-          form.reset();
+          // The next cost of the same kiln often has the same day and supplier, so they stay.
+          setAmount("");
+          setDescription("");
           await onSaved();
-        } catch (err) {
-          toast.error(errorText(err));
-        }
+        });
       }}
     >
       <Field label={tr("category")}>
-        <Select name="categoryId">
-          {(boot?.categories ?? []).map((c) => (
-            <option key={c.id} value={c.id}>{lang === "ar" ? c.name_ar : c.name_en}</option>
-          ))}
+        <Select value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+          {categories.map((c) => <option key={c.id} value={c.id}>{locName(lang, c)}</option>)}
         </Select>
       </Field>
-      <Field label={tr("amount")}><Input name="amount" inputMode="decimal" required /></Field>
-      <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={todayISO()} /></Field>
+      <Field label={tr("amount")}>
+        <Input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" required />
+      </Field>
+      <Field label={tr("docDate")}><DateInput value={docDate} onChange={(e) => setDocDate(e.target.value)} /></Field>
       <Field label={tr("paymentMethod")}>
         <Select value={pay} onChange={(e) => setPay(e.target.value as PayMethod)}>
           {methodOptions(tr, suppliers.length ? ["CreditOnAccount"] : [])}
         </Select>
       </Field>
-      {pay === "CreditOnAccount" ? (
-        <Field label={tr("supplier")}>
-          <Select name="supplierId">
-            {suppliers.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-          </Select>
-        </Field>
-      ) : null}
-      <Field label={tr("description")}><Input name="description" /></Field>
-      <div className="form-actions"><Button type="submit">{tr("addExpense")}</Button></div>
+      {pay === "CreditOnAccount" ? <SupplierField value={supplierId} onChange={setSupplierId} /> : null}
+      <Field label={tr("description")}><Input value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
+      <div className="form-actions"><Button type="submit" disabled={busy}>{tr("addExpense")}</Button></div>
     </form>
   );
 }
@@ -378,23 +445,28 @@ function CostForm({ batchId, onSaved }: { batchId: number; onSaved: () => Promis
 function FinishForm({
   batchId,
   costs,
-  usualBagKg,
+  run,
   onSaved,
 }: {
   batchId: number;
-  costs: number;
-  usualBagKg: string;
+  /** Changes with the costs of the run, so the figures are worked out again. */
+  costs: string;
+  run: Preview;
   onSaved: () => void;
 }) {
   const { tr, lang, boot, allow } = usePlant();
   const bagTypes = (boot?.bagTypes ?? []).filter((b) => b.code !== "small_dust");
-  const [bags, setBags] = useState("");
+  // A run opened again starts from what it was finished with.
+  const again = run.batch.reopened;
+  const [bags, setBags] = useState(again ? String(run.batch.bags ?? "") : "");
+  const usualBagKg = again && run.batch.bagKg ? run.batch.bagKg : run.usualBagKg;
   const usual = bagTypes.find((b) => Number(b.weight_kg) === Number(usualBagKg)) ?? bagTypes[0];
   const [bagTypeId, setBagTypeId] = useState(String(usual?.id ?? ""));
-  const [average, setAverage] = useState("");
-  const [date, setDate] = useState(todayISO());
+  const [average, setAverage] = useState(again && run.batch.averageBagKg ? String(Number(run.batch.averageBagKg)) : "");
+  const [date, setDate] = useState((again && run.batch.endDate) || todayISO());
   const [overhead, setOverhead] = useState<string | null>(null);
   const [prices, setPrices] = useState<Record<number, string>>({});
+  const [packing, setPacking] = useState<PackingRow[]>([]);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -413,6 +485,7 @@ function FinishForm({
           endDocDate: date,
           overheadRate: overhead ?? undefined,
           marketPrices: Object.entries(prices).map(([id, price]) => ({ woodTypeId: Number(id), price })),
+          packing: packingUses(packing),
         },
       })
         .then((p) => {
@@ -426,7 +499,7 @@ function FinishForm({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [batchId, bags, bag?.weight_kg, average, date, overhead, prices, costs]);
+  }, [batchId, bags, bag?.weight_kg, average, date, overhead, prices, packing, costs]);
 
   return (
     <form
@@ -445,6 +518,7 @@ function FinishForm({
               endDocDate: date,
               overheadRate: overhead ?? undefined,
               marketPrices: Object.entries(prices).map(([id, price]) => ({ woodTypeId: Number(id), price })),
+              packing: packingUses(packing),
             },
           });
           toast.success(tr("success"));
@@ -501,6 +575,7 @@ function FinishForm({
           <p className="span-all text-sm text-ink-soft">{tr("marketPriceHint")}</p>
         </>
       ) : null}
+      <PackingPicker rows={packing} onChange={setPacking} />
       {problem ? <p className="span-all text-sm text-danger">{problem}</p> : null}
       {preview && seeCost && Number(bags) > 0 ? <CloseFigures preview={preview} /> : null}
       <div className="form-actions">
@@ -625,7 +700,6 @@ export function KilnRuns({ refresh, onReopened }: { refresh: number; onReopened:
 function RunCost({ run, onReopened }: { run: KilnRun; onReopened: () => void }) {
   const { tr, lang, allow } = usePlant();
   const [reason, setReason] = useState("");
-  const [date, setDate] = useState(todayISO());
   return (
     <div className="form-stack text-sm">
       <p className="text-ink-soft">
@@ -680,7 +754,7 @@ function RunCost({ run, onReopened }: { run: KilnRun; onReopened: () => void }) 
             e.preventDefault();
             if (!confirmAction(tr("confirmReopenRun"))) return;
             try {
-              await saveReopenBatch({ data: { batchId: run.batchId, reason, docDate: date } });
+              await saveReopenBatch({ data: { batchId: run.batchId, reason } });
               toast.success(tr("success"));
               onReopened();
             } catch (err) {
@@ -689,7 +763,6 @@ function RunCost({ run, onReopened }: { run: KilnRun; onReopened: () => void }) 
           }}
         >
           <p className="span-all text-ink-soft">{tr("reopenRunHint")}</p>
-          <Field label={tr("docDate")}><DateInput value={date} onChange={(e) => setDate(e.target.value)} /></Field>
           <Field label={tr("reopenReason")}><Input value={reason} onChange={(e) => setReason(e.target.value)} required /></Field>
           <div className="form-actions"><Button type="submit" variant="ghost">{tr("reopenRun")}</Button></div>
         </form>

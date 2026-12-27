@@ -2,7 +2,8 @@ import { usePlant } from "@/components/plant-state";
 import { Button, Card, DateInput, Field, Input, Money, Select, confirmAction, todayISO } from "@/components/ui";
 import { listRates, removeRateValue, saveRateValue } from "@/lib/plant/api";
 import { locName, type DictKey } from "@/lib/plant/i18n";
-import { weightLabel } from "@/lib/plant/units";
+import { SORTED_GRADES } from "@/lib/plant/types";
+import { typedNumber, weightLabel } from "@/lib/plant/units";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
@@ -49,6 +50,11 @@ export function RatesPanel() {
     return `${type ? locName(lang, type) : code} · ${weightLabel(kg ?? "0", "kg", tr("kg"), tr("ton"))}`;
   };
 
+  const gradeName = (code: string) => {
+    const grade = (boot?.grades ?? []).find((g) => g.code === code);
+    return grade ? locName(lang, grade) : code;
+  };
+
   return (
     <Card>
       <h2 className="font-medium">{tr("ratesTitle")}</h2>
@@ -79,6 +85,24 @@ export function RatesPanel() {
         <RateSection title="overheadRate" rates={of("Overhead")} onRemove={remove}>
           <OverheadForm onSave={(from, value) => save("Overhead", "", from, value)} />
         </RateSection>
+        <RateSection title="gradeValue" rates={of("GradeValue")} name={gradeName} onRemove={remove} plainValue>
+          <p className="mb-3 text-sm text-ink-soft">{tr("gradeValueHint")}</p>
+          <form
+            className="form-grid-pack"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const fd = new FormData(e.currentTarget);
+              void save("GradeValue", String(fd.get("grade")), String(fd.get("from")), String(fd.get("value")));
+            }}
+          >
+            <Field label={tr("grade")}>
+              <Select name="grade">
+                {SORTED_GRADES.map((code) => <option key={code} value={code}>{gradeName(code)}</option>)}
+              </Select>
+            </Field>
+            <RateInputs />
+          </form>
+        </RateSection>
         <RateSection title="adminShare" rates={of("AdminShare")} onRemove={remove} percent>
           <PlainForm onSave={(from, value) => save("AdminShare", "Factory", from, value)} />
         </RateSection>
@@ -95,6 +119,7 @@ function RateSection({
   rates,
   name,
   percent,
+  plainValue,
   onRemove,
   children,
 }: {
@@ -102,6 +127,8 @@ function RateSection({
   rates: Rate[];
   name?: (key: string) => string;
   percent?: boolean;
+  /** Neither money nor a percent. */
+  plainValue?: boolean;
   onRemove: (id: number) => Promise<void>;
   children: ReactNode;
 }) {
@@ -117,7 +144,7 @@ function RateSection({
               <tr key={r.id} className="border-t border-line">
                 {name ? <td>{name(r.key)}</td> : null}
                 <td>{tr("fromDate")} {r.from_date}</td>
-                <td>{percent ? `${plain(r.value)}%` : <Money value={r.value} />}</td>
+                <td>{plainValue ? plain(r.value) : percent ? `${plain(r.value)}%` : <Money value={r.value} />}</td>
                 <td className="text-end">
                   <Button type="button" variant="ghost" onClick={() => void onRemove(r.id)}>{tr("delete")}</Button>
                 </td>
@@ -170,9 +197,11 @@ function OverheadForm({ onSave }: { onSave: (from: string, value: string) => Pro
   const { tr } = usePlant();
   const [value, setValue] = useState("");
   const [month, setMonth] = useState<Record<string, string>>({});
-  const total = MONTH_COSTS.reduce((sum, k) => sum + (Number(month[k]) || 0), 0);
-  const tons = Number(month.ohTons) || 0;
-  const rate = tons > 0 ? (total / tons).toFixed(2) : "";
+  const typed = (k: string) => typedNumber(month[k] ?? "");
+  const total = MONTH_COSTS.reduce((sum, k) => sum + typed(k), 0);
+  const tons = typed("ohTons");
+  const bad = !Number.isFinite(total) || !Number.isFinite(tons);
+  const rate = !bad && tons > 0 ? (total / tons).toFixed(2) : "";
   return (
     <>
       <form
@@ -188,7 +217,7 @@ function OverheadForm({ onSave }: { onSave: (from: string, value: string) => Pro
         <summary className="cursor-pointer text-ink-soft">{tr("overheadHelper")}</summary>
         <div className="form-grid-pack mt-3">
           {[...MONTH_COSTS, "ohTons" as const].map((k) => (
-            <Field key={k} label={tr(k)}>
+            <Field key={k} label={tr(k)} error={Number.isFinite(typed(k)) ? null : tr("notANumber")}>
               <Input
                 value={month[k] ?? ""}
                 onChange={(e) => setMonth((m) => ({ ...m, [k]: e.target.value }))}

@@ -4,7 +4,7 @@ import { giveRates, makeTestDb } from "./test-db.ts";
 import { companyPnl } from "./company-pnl.ts";
 import { runStructuralChecks } from "./invariants.ts";
 import {
-  accountBalance, closeBatch, createContainer, invoiceContainer, postJournal, postWoodDelivery,
+  accountBalance, closeBatch, createContainer, invoiceContainer, postJournal, postSortingOrder, postWoodDelivery,
   reopenBatch, reverseContainer, setBatchOutput, setBatchStatus, shipContainer, startBatch, type Q,
 } from "./posting.ts";
 import { ACCOUNTS as A } from "./types.ts";
@@ -44,7 +44,7 @@ describe("steps that can happen again", () => {
     const { q, run, close } = await yard();
     await close(150);
     for (const bags of [160, 155]) {
-      await reopenBatch(q, { batchId: run, reason: "recount", userId: "test", docDate: "2026-04-15" });
+      await reopenBatch(q, { batchId: run, reason: "recount", userId: "test" });
       assert.equal(await accountBalance(q, A.WIP), 2_000_000n);
       await close(bags);
     }
@@ -60,10 +60,15 @@ describe("steps that can happen again", () => {
   it("ships and invoices a container again after unshipping it", async () => {
     const { q, close, buyer } = await yard();
     await close(150);
+    const lot = (await q<{ id: number }>(`select id from charcoal_lots`))[0]!.id;
+    await postSortingOrder(q, {
+      docDate: "2026-04-16", inputs: [{ lotId: lot, bags: 150 }], notes: "", createdBy: "test",
+      kilos: { natural: "2700", dars: "150", sinn: "90", turaab: "60" },
+    });
     const box = await createContainer(q, {
       customerId: buyer, docDate: "2026-04-16", containerNo: "ABCU1234567", containerType: "40HC",
       sealNo: "", booking: "", vesselBl: "", loadingPort: "", dischargePort: "", incoterm: "FOB",
-      sourceBagWeightKg: "20.000", laborNotes: "", notes: "", createdBy: "test",
+      laborNotes: "", notes: "", createdBy: "test",
       lines: [{ packSizeKg: "20", bags: 50, unitPrice: "300" }],
     });
     const once = async () => {

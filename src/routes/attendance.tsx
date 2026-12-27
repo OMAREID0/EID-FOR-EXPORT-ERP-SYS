@@ -1,8 +1,10 @@
 import { AppShell } from "@/components/shell";
+import { CorrectNote, RowActions, useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, CardGrid, DateInput, Field, Input, Modal, Money, PageHead, PageStack, Select, confirmAction, nonce, todayISO } from "@/components/ui";
 import { methodName, methodOptions } from "@/components/wallet-options";
 import { createWorker, getAttendanceMonth, saveLabor, savePayroll, updateWorker } from "@/lib/plant/api";
+import { formatCents, parseCents } from "@/lib/plant/decimal";
 import type { DictKey } from "@/lib/plant/i18n";
 import { formatLaborTargets, type LaborTarget, parseLaborTargets } from "@/lib/plant/labor-targets";
 import { ATTENDANCE, type Attendance, type CashMethod } from "@/lib/plant/types";
@@ -18,6 +20,7 @@ type MonthData = Awaited<ReturnType<typeof getAttendanceMonth>>;
 type LogRow = MonthData["logs"][number];
 type WorkerRow = MonthData["workers"][number];
 type WorkLists = Pick<MonthData, "runs" | "containers">;
+type Payout = MonthData["payouts"][number];
 type Tr = (key: DictKey) => string;
 
 const ATTENDANCE_NAME: Record<Attendance, DictKey> = { Full: "full", Half: "half", Absent: "absent" };
@@ -79,7 +82,7 @@ function LaborSheet() {
   const [data, setData] = useState<MonthData | null>(null);
   const [picked, setPicked] = useState<{ worker: WorkerRow; iso: string; log?: LogRow } | null>(null);
   const [dayIso, setDayIso] = useState(todayISO());
-  const [payOpen, setPayOpen] = useState(false);
+  const [paying, setPaying] = useState<Payout | "new" | null>(null);
   const [workersOpen, setWorkersOpen] = useState(false);
   const todayCol = useRef<HTMLTableCellElement | null>(null);
   const todayIso = todayISO();
@@ -144,7 +147,7 @@ function LaborSheet() {
               {tr("workers")}
             </Button>
           ) : null}
-          {allow("laborPayout") ? <Button onClick={() => setPayOpen(true)}>{tr("payWages")}</Button> : null}
+          {allow("laborPayout") ? <Button onClick={() => setPaying("new")}>{tr("payWages")}</Button> : null}
       </PageHead>
 
       {allow("seeMoney") && data?.balances?.length ? (
@@ -289,6 +292,7 @@ function LaborSheet() {
                   <td>{p.worker}</td>
                   <td>{methodName(tr, p.payment_method)}{p.is_advance ? ` · ${tr("advance")}` : ""}</td>
                   <td><Money value={p.amount} /></td>
+                  <td><RowActions kind="Payroll" id={p.id} onCorrect={() => setPaying(p)} onDone={() => load()} /></td>
                 </tr>
               ))}
             </tbody>
@@ -306,18 +310,18 @@ function LaborSheet() {
         }}
       />
 
-      {allow("laborPayout") ? (
-        <PayModal
-          open={payOpen}
-          onClose={() => setPayOpen(false)}
-          workers={(data?.balances ?? []).map((b) => ({ id: b.id, name: b.name }))}
-          balances={(data?.balances ?? []) as { id: number; name: string; balance: string | null }[]}
-          onSaved={async () => {
-            setPayOpen(false);
-            await load();
-          }}
-        />
-      ) : null}
+      <Modal open={paying != null} onOpenChange={(o) => !o && setPaying(null)} title={tr("payWages")}>
+        {paying && data ? (
+          <PayForm
+            balances={data.balances}
+            correct={paying === "new" ? undefined : paying}
+            onSaved={async () => {
+              setPaying(null);
+              await load();
+            }}
+          />
+        ) : null}
+      </Modal>
 
       {allow("users") || allow("laborPayout") ? (
         <WorkersModal
@@ -376,6 +380,9 @@ function DayForm({
   const { tr, allow } = usePlant();
   const [attendance, setAttendance] = useState<Attendance>((log?.attendance as Attendance) ?? "Full");
   const [night, setNight] = useState(log?.night_shift ?? false);
+  // A day keeps its own rates. A night typed before its pay was set takes the worker's rate of now.
+  const [dayRate, setDayRate] = useState(log?.day_rate ?? worker.base_daily_rate ?? "0");
+  const [nightRate, setNightRate] = useState(Number(log?.night_rate ?? 0) > 0 ? log!.night_rate! : (worker.night_rate ?? "0"));
   const [bonus, setBonus] = useState(log?.bonus ?? worker.default_bonus ?? "0");
   const [deduction, setDeduction] = useState(log?.deduction ?? "0");
   const [work, setWork] = useState<LaborTarget[]>(() => {
@@ -400,6 +407,8 @@ function DayForm({
               workerId: worker.id,
               attendance,
               nightShift: night,
+              dayRate: allow("seeMoney") ? dayRate : undefined,
+              nightRate: allow("seeMoney") ? nightRate : undefined,
               bonus: allow("seeMoney") ? bonus : undefined,
               deduction: allow("seeMoney") ? deduction : undefined,
               targets: work,
@@ -409,7 +418,11 @@ function DayForm({
           toast.success(tr("success"));
           const spill = saved.shares.find((x) => x.target === "General");
           const asked = work.some((t) => t.kind === "General");
-          if (spill && !asked && allow("seeMoney")) toast.warning(`${tr("toFactory")} ${spill.amount}`);
+          // Nothing of the line was open yet, or the chosen kiln is already closed.
+          const early = work.some((t) => t.kind === "Line") && !saved.shares.some((x) => x.target === "Kiln");
+          if (spill && !asked && allow("seeMoney")) {
+            toast.warning(`${tr(early ? "lineNotStarted" : "toFactory")} ${spill.amount}`);
+          }
           onSaved();
         } catch (err) {
           toast.error(err instanceof Error ? err.message : "Error");
@@ -426,13 +439,17 @@ function DayForm({
       <label className="flex items-center gap-2 self-end pb-3 text-sm">
         <input type="checkbox" checked={night} onChange={(e) => setNight(e.target.checked)} />
         {tr("nightShift")}
-        {allow("seeMoney") ? <span className="text-ink-faint">+ <Money value={worker.night_rate} /></span> : null}
       </label>
       {allow("seeMoney") ? (
         <>
-          <Field label={tr("dailySalary")}>
-            <Input value={worker.base_daily_rate ?? ""} readOnly />
+          <Field label={tr("dayRate")}>
+            <Input value={dayRate} onChange={(e) => setDayRate(e.target.value)} inputMode="decimal" />
           </Field>
+          {night ? (
+            <Field label={tr("dayNightRate")}>
+              <Input value={nightRate} onChange={(e) => setNightRate(e.target.value)} inputMode="decimal" />
+            </Field>
+          ) : null}
           <Field label={tr("bonus")}>
             <Input value={bonus} onChange={(e) => setBonus(e.target.value)} inputMode="decimal" />
           </Field>
@@ -476,90 +493,79 @@ function DayForm({
   );
 }
 
-function PayModal({
-  open,
-  onClose,
-  workers,
+function PayForm({
   balances,
+  correct,
   onSaved,
 }: {
-  open: boolean;
-  onClose: () => void;
-  workers: { id: number; name: string }[];
-  balances: { id: number; name: string; balance: string | null }[];
+  balances: MonthData["balances"];
+  correct?: Payout;
   onSaved: () => void;
 }) {
   const { tr } = usePlant();
-  const [workerId, setWorkerId] = useState<number>(workers[0]?.id ?? 0);
-  const [amount, setAmount] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    if (!open) return;
-    const id = workers[0]?.id ?? 0;
-    setWorkerId(id);
-    const bal = balances.find((b) => b.id === id)?.balance ?? "";
-    setAmount(bal && Number(bal) > 0 ? String(bal) : "");
-  }, [open, workers, balances]);
+  const { busy, save } = useSave();
+  const [clientNonce] = useState(nonce);
+  const owedTo = (id: number) => {
+    const owed = parseCents(balances.find((b) => b.id === id)?.balance ?? "0");
+    // The payment being corrected is taken back first, so its money is owed again.
+    return correct?.worker_id === id ? owed + parseCents(correct.amount) : owed;
+  };
+  const suggest = (id: number) => (owedTo(id) > 0n ? formatCents(owedTo(id)) : "");
+  const [workerId, setWorkerId] = useState<number>(correct?.worker_id ?? balances[0]?.id ?? 0);
+  const [amount, setAmount] = useState(correct?.amount ?? suggest(balances[0]?.id ?? 0));
+  const today = todayISO();
 
   return (
-    <Modal open={open} onOpenChange={(o) => !o && onClose()} title={tr("payWages")}>
-      <form
-        className="form-grid"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          const fd = new FormData(e.currentTarget);
-          const owed = Number(balances.find((b) => b.id === workerId)?.balance ?? 0);
-          const advance = Number(amount) > owed;
+    <form
+      className="form-grid"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const fd = new FormData(e.currentTarget);
+        void save(async () => {
+          const advance = parseCents(amount) > owedTo(workerId);
           if (!confirmAction(tr(advance ? "payAdvance" : "confirmPayout"))) return;
-          setBusy(true);
-          try {
-            await savePayroll({
-              data: {
-                periodFrom: String(fd.get("from")),
-                periodTo: String(fd.get("to")),
-                workerId,
-                amount,
-                paymentMethod: String(fd.get("paymentMethod")) as CashMethod,
-                docDate: String(fd.get("docDate")),
-                clientNonce: nonce(),
-                advance,
-              },
-            });
-            toast.success(tr("success"));
-            onSaved();
-          } catch (err) {
-            toast.error(err instanceof Error ? err.message : "Error");
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        <Field label={tr("worker")}>
-          <Select
-            value={String(workerId)}
-            onChange={(e) => {
-              const id = Number(e.target.value);
-              setWorkerId(id);
-              const bal = balances.find((b) => b.id === id)?.balance ?? "";
-              setAmount(bal && Number(bal) > 0 ? String(bal) : "");
-            }}
-          >
-            {workers.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
-          </Select>
-        </Field>
-        <Field label={tr("amount")}><Input value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
-        <Field label={tr("from")}><DateInput name="from" defaultValue={todayISO()} /></Field>
-        <Field label={tr("to")}><DateInput name="to" defaultValue={todayISO()} /></Field>
-        <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={todayISO()} /></Field>
-        <Field label={tr("paymentMethod")}>
-          <Select name="paymentMethod">
-            {methodOptions(tr)}
-          </Select>
-        </Field>
-        <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
-      </form>
-    </Modal>
+          await savePayroll({
+            data: {
+              periodFrom: String(fd.get("from")),
+              periodTo: String(fd.get("to")),
+              workerId,
+              amount,
+              paymentMethod: String(fd.get("paymentMethod")) as CashMethod,
+              docDate: String(fd.get("docDate")),
+              clientNonce,
+              advance,
+              corrects: correct?.id,
+            },
+          });
+          toast.success(tr("success"));
+          onSaved();
+        });
+      }}
+    >
+      <CorrectNote show={correct != null} />
+      <Field label={tr("worker")}>
+        <Select
+          value={String(workerId)}
+          onChange={(e) => {
+            const id = Number(e.target.value);
+            setWorkerId(id);
+            setAmount(suggest(id));
+          }}
+        >
+          {balances.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+        </Select>
+      </Field>
+      <Field label={tr("amount")}>
+        <Input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" required />
+      </Field>
+      <Field label={tr("from")}><DateInput name="from" defaultValue={correct?.period_from.slice(0, 10) ?? today} /></Field>
+      <Field label={tr("to")}><DateInput name="to" defaultValue={correct?.period_to.slice(0, 10) ?? today} /></Field>
+      <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={correct?.doc_date.slice(0, 10) ?? today} /></Field>
+      <Field label={tr("paymentMethod")}>
+        <Select name="paymentMethod" defaultValue={correct?.payment_method ?? "CashVault"}>{methodOptions(tr)}</Select>
+      </Field>
+      <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
+    </form>
   );
 }
 

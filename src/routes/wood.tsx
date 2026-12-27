@@ -1,11 +1,12 @@
 import { AppShell } from "@/components/shell";
+import { CorrectNote, RowActions, SupplierField, useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, CardGrid, DateInput, DropItem, DropMenu, Field, Input, Modal, Money, PageHead, PageStack, Select, WeightInput, WeightPair, nonce, onEnterNext, todayISO } from "@/components/ui";
-import { methodOptions, type PayMethod } from "@/components/wallet-options";
+import { methodName, methodOptions, type PayMethod } from "@/components/wallet-options";
 import { createSupplier, createWoodType, listWood, saveSupplierPayment, saveWoodCount, saveWoodDelivery } from "@/lib/plant/api";
 import type { CashMethod } from "@/lib/plant/types";
 import { locName } from "@/lib/plant/i18n";
-import { kgInputToTons, kgPriceToPerTon } from "@/lib/plant/units";
+import { kgInputToTons, kgPriceToPerTon, perTonToKgPrice } from "@/lib/plant/units";
 import { displayMoney, divAway, formatCents, formatTons, parseCents, parseTons, tonsTimesPrice } from "@/lib/plant/decimal";
 import { formatCalendarAge, normalizeCutAge, type AgeInputUnit } from "@/lib/plant/wood-age";
 import { createFileRoute, Link } from "@tanstack/react-router";
@@ -26,7 +27,8 @@ function WoodInner() {
   const { tr, boot, reload, lang } = usePlant();
   const [data, setData] = useState<Awaited<ReturnType<typeof listWood>> | null>(null);
   const [open, setOpen] = useState<"d" | "c" | "p" | "s" | "t" | "more" | null>(null);
-  const [lockTypeId, setLockTypeId] = useState<number | undefined>(undefined);
+  const [delivery, setDelivery] = useState<DeliveryRow | undefined>(undefined);
+  const [payment, setPayment] = useState<PaymentRow | undefined>(undefined);
   async function load() {
     setData(await listWood());
   }
@@ -37,14 +39,14 @@ function WoodInner() {
   return (
     <PageStack>
       <PageHead title={tr("wood")}>
-        <Button onClick={() => { setLockTypeId(undefined); setOpen("d"); }}>{tr("delivery")}</Button>
+        <Button onClick={() => { setDelivery(undefined); setOpen("d"); }}>{tr("delivery")}</Button>
         <Button variant="ghost" onClick={() => setOpen("c")}>{tr("countPile")}</Button>
         <DropMenu
           label={tr("moreActions")}
           open={open === "more"}
           onOpenChange={(next) => setOpen(next ? "more" : null)}
         >
-          <DropItem onClick={() => setOpen("p")}>{tr("supplierPay")}</DropItem>
+          <DropItem onClick={() => { setPayment(undefined); setOpen("p"); }}>{tr("supplierPay")}</DropItem>
           <DropItem onClick={() => setOpen("s")}>{tr("add")} {tr("supplier")}</DropItem>
           <DropItem onClick={() => setOpen("t")}>{tr("addWoodType")}</DropItem>
         </DropMenu>
@@ -102,22 +104,66 @@ function WoodInner() {
               <th>{tr("weight")}</th>
               <th>{tr("amount")}</th>
               <th>{tr("unloadingCost")}</th>
+              <th />
             </tr>
           </thead>
           <tbody>
             {(data?.deliveries ?? []).map((d) => (
-              <tr key={d.id as number} className="border-t border-line">
-                <td>{String(d.doc_date).slice(0, 10)}</td>
-                <td>{String(d.supplier)}</td>
-                <td>{lang === "ar" ? String(d.wood_type_ar ?? d.wood_type) : String(d.wood_type)}</td>
-                <td><WeightPair tons={String(d.weight_tons)} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
-                <td><Money value={String(d.total_amount)} /></td>
-                <td><Money value={String(d.unloading_cost)} /></td>
+              <tr key={d.id} className="border-t border-line">
+                <td>{d.doc_date.slice(0, 10)}</td>
+                <td>{d.supplier}</td>
+                <td>{lang === "ar" ? d.wood_type_ar : d.wood_type}</td>
+                <td><WeightPair tons={d.weight_tons} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
+                <td><Money value={d.total_amount} /></td>
+                <td><Money value={d.unloading_cost} /></td>
+                <td>
+                  <RowActions
+                    kind="WoodDelivery"
+                    id={d.id}
+                    replaces={d.replaces_id}
+                    onCorrect={() => {
+                      setDelivery(d);
+                      setOpen("d");
+                    }}
+                    onDone={load}
+                  />
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
       </Card>
+      {data?.payments.length ? (
+        <Card className="overflow-x-auto">
+          <h2 className="mb-3 font-medium">{tr("supplierPayments")}</h2>
+          <table className="w-full text-sm">
+            <tbody>
+              {data.payments.map((p) => (
+                <tr key={p.id} className="border-t border-line">
+                  <td>{p.doc_date.slice(0, 10)}</td>
+                  <td>{p.supplier}</td>
+                  <td><Money value={p.amount} /></td>
+                  <td>{methodName(tr, p.payment_method)}{p.notes ? ` · ${p.notes}` : ""}</td>
+                  <td>
+                    {p.part_of_purchase ? null : (
+                      <RowActions
+                        kind="SupplierPayment"
+                        id={p.id}
+                        replaces={p.replaces_id}
+                        onCorrect={() => {
+                          setPayment(p);
+                          setOpen("p");
+                        }}
+                        onDone={load}
+                      />
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      ) : null}
       {data?.counts.length ? <WoodCounts counts={data.counts} types={data.types} /> : null}
       <Modal open={open === "c"} onOpenChange={(o) => !o && setOpen(null)} title={tr("countPile")}>
         <CountForm
@@ -131,7 +177,7 @@ function WoodInner() {
       </Modal>
       <Modal open={open === "d"} onOpenChange={(o) => !o && setOpen(null)} title={tr("delivery")}>
         <DeliveryForm
-          lockTypeId={lockTypeId}
+          correct={delivery}
           onDone={async () => {
             setOpen(null);
             await load();
@@ -141,6 +187,7 @@ function WoodInner() {
       </Modal>
       <Modal open={open === "p"} onOpenChange={(o) => !o && setOpen(null)} title={tr("supplierPay")}>
         <PayForm
+          correct={payment}
           onDone={async () => {
             setOpen(null);
             await load();
@@ -201,21 +248,36 @@ function WoodInner() {
 }
 
 type AgePatch = { kg: string; unit: AgeInputUnit; value: string };
+type DeliveryRow = Awaited<ReturnType<typeof listWood>>["deliveries"][number];
+type PaymentRow = Awaited<ReturnType<typeof listWood>>["payments"][number];
 
 export function DeliveryForm({
   onDone,
   lockTypeId,
+  correct,
 }: {
   onDone: () => void;
   lockTypeId?: number;
+  correct?: DeliveryRow;
 }) {
   const { tr, boot, lang } = usePlant();
-  const [docDate, setDocDate] = useState(todayISO());
-  const [price, setPrice] = useState("2.00");
-  const [unloading, setUnloading] = useState("0");
-  const [patches, setPatches] = useState<AgePatch[]>([{ kg: "10000", unit: "NOW", value: "0" }]);
+  const { busy, save } = useSave();
+  const [clientNonce] = useState(nonce);
+  const [docDate, setDocDate] = useState(correct?.doc_date.slice(0, 10) ?? todayISO());
+  const [supplierId, setSupplierId] = useState(String(correct?.supplier_id ?? boot?.suppliers[0]?.id ?? ""));
+  const [price, setPrice] = useState(correct ? perTonToKgPrice(correct.price_per_ton) : "");
+  const [unloading, setUnloading] = useState(correct?.unloading_cost ?? "0");
+  const [patches, setPatches] = useState<AgePatch[]>(() =>
+    correct?.patches?.length
+      ? correct.patches.map((p) => ({
+          kg: String(Number(p.weightTons) * 1000),
+          unit: p.ageUnit as AgeInputUnit,
+          value: String(p.ageValue),
+        }))
+      : [{ kg: "", unit: "NOW", value: "0" }],
+  );
   const types = boot?.woodTypes ?? [];
-  const defaultType = lockTypeId ?? types[0]?.id;
+  const defaultType = correct?.wood_type_id ?? lockTypeId ?? types[0]?.id;
   const today = todayISO();
 
   function setPatch(i: number, next: Partial<AgePatch>) {
@@ -226,10 +288,10 @@ export function DeliveryForm({
     <form
       className="form-grid"
       onKeyDown={onEnterNext}
-      onSubmit={async (e) => {
+      onSubmit={(e) => {
         e.preventDefault();
         const fd = new FormData(e.currentTarget);
-        try {
+        void save(async () => {
           const payload = patches.map((p) => ({
             weightTons: kgInputToTons(p.kg),
             ageUnit: p.unit,
@@ -239,12 +301,13 @@ export function DeliveryForm({
           const saved = await saveWoodDelivery({
             data: {
               docDate,
-              supplierId: Number(fd.get("supplierId")),
+              supplierId: Number(supplierId),
               woodTypeId: Number(fd.get("woodTypeId")),
               weightTons,
               pricePerTon: kgPriceToPerTon(price),
               notes: String(fd.get("notes") ?? ""),
-              clientNonce: nonce(),
+              clientNonce,
+              corrects: correct?.id,
               patches: payload,
               unloadingCost: unloading.trim() || "0",
               unloadingMethod: String(fd.get("unloadingMethod")) as PayMethod,
@@ -253,15 +316,12 @@ export function DeliveryForm({
           toast.success(tr("success"));
           if (saved.countAgain) toast.warning(tr("countAgain"));
           onDone();
-        } catch (err) {
-          toast.error(err instanceof Error ? err.message : "Error");
-        }
+        });
       }}
     >
+      <CorrectNote show={correct != null} />
       <Field label={tr("docDate")}><DateInput value={docDate} onChange={(e) => setDocDate(e.target.value)} /></Field>
-      <Field label={tr("supplier")}>
-        <Select name="supplierId">{(boot?.suppliers ?? []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select>
-      </Field>
+      <SupplierField value={supplierId} onChange={setSupplierId} />
       <Field label={tr("woodType")}>
         <Select name="woodTypeId" defaultValue={defaultType ? String(defaultType) : undefined} disabled={lockTypeId != null}>
           {types.map((s) => <option key={s.id} value={s.id}>{locName(lang, s)}</option>)}
@@ -269,7 +329,7 @@ export function DeliveryForm({
         {lockTypeId != null ? <input type="hidden" name="woodTypeId" value={lockTypeId} /> : null}
       </Field>
       <Field label={tr("pricePerKg")}>
-        <Input value={price} onChange={(e) => setPrice(e.target.value)} inputMode="decimal" />
+        <Input value={price} onChange={(e) => setPrice(e.target.value)} inputMode="decimal" required />
       </Field>
       {patches.map((p, i) => {
         let preview = "";
@@ -343,7 +403,7 @@ export function DeliveryForm({
         <Input value={unloading} onChange={(e) => setUnloading(e.target.value)} inputMode="decimal" />
       </Field>
       <Field label={tr("unloadingPaid")}>
-        <Select name="unloadingMethod" defaultValue="CashVault">{methodOptions(tr, ["CreditOnAccount"])}</Select>
+        <Select name="unloadingMethod" defaultValue={correct?.unloading_method ?? "CashVault"}>{methodOptions(tr, ["CreditOnAccount"])}</Select>
       </Field>
       <p className="span-all text-sm text-ink-soft">
         {(() => {
@@ -358,8 +418,8 @@ export function DeliveryForm({
           }
         })()}
       </p>
-      <Field label={tr("notes")}><Input name="notes" /></Field>
-      <div className="form-actions"><Button type="submit">{tr("confirm")}</Button></div>
+      <Field label={tr("notes")}><Input name="notes" defaultValue={correct?.notes} /></Field>
+      <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
     </form>
   );
 }
@@ -485,45 +545,44 @@ function CountForm({ types, onDone }: { types: WoodData["types"]; onDone: () => 
   );
 }
 
-function PayForm({ onDone }: { onDone: () => void }) {
+function PayForm({ correct, onDone }: { correct?: PaymentRow; onDone: () => void }) {
   const { tr, boot } = usePlant();
-  const [docDate, setDocDate] = useState(todayISO());
+  const { busy, save } = useSave();
+  const [clientNonce] = useState(nonce);
+  const [supplierId, setSupplierId] = useState(String(correct?.supplier_id ?? boot?.suppliers[0]?.id ?? ""));
   return (
     <form
       className="form-grid"
       onKeyDown={onEnterNext}
-      onSubmit={async (e) => {
+      onSubmit={(e) => {
         e.preventDefault();
         const fd = new FormData(e.currentTarget);
-        try {
+        void save(async () => {
           await saveSupplierPayment({
             data: {
-              docDate,
-              supplierId: Number(fd.get("supplierId")),
+              docDate: String(fd.get("docDate")),
+              supplierId: Number(supplierId),
               amount: String(fd.get("amount")),
               paymentMethod: String(fd.get("paymentMethod")) as CashMethod,
-              notes: "",
-              clientNonce: nonce(),
+              notes: String(fd.get("notes") ?? ""),
+              clientNonce,
+              corrects: correct?.id,
             },
           });
           toast.success(tr("success"));
           onDone();
-        } catch (err) {
-          toast.error(err instanceof Error ? err.message : "Error");
-        }
+        });
       }}
     >
-      <Field label={tr("docDate")}><DateInput value={docDate} onChange={(e) => setDocDate(e.target.value)} /></Field>
-      <Field label={tr("supplier")}>
-        <Select name="supplierId">{(boot?.suppliers ?? []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</Select>
-      </Field>
-      <Field label={tr("amount")}><Input name="amount" defaultValue="0.00" /></Field>
+      <CorrectNote show={correct != null} />
+      <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={correct?.doc_date.slice(0, 10) ?? todayISO()} /></Field>
+      <SupplierField value={supplierId} onChange={setSupplierId} />
+      <Field label={tr("amount")}><Input name="amount" inputMode="decimal" defaultValue={correct?.amount} required /></Field>
       <Field label={tr("paymentMethod")}>
-        <Select name="paymentMethod">
-          {methodOptions(tr)}
-        </Select>
+        <Select name="paymentMethod" defaultValue={correct?.payment_method ?? "CashVault"}>{methodOptions(tr)}</Select>
       </Field>
-      <div className="form-actions"><Button type="submit">{tr("confirm")}</Button></div>
+      <Field label={tr("notes")}><Input name="notes" defaultValue={correct?.notes} /></Field>
+      <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
     </form>
   );
 }

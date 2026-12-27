@@ -16,6 +16,7 @@ import {
   parseBags3,
   parseCents,
   parseKg,
+  parseScaled,
   parseTons,
   roundAway,
   type Kg3,
@@ -115,8 +116,20 @@ export function kgInputToKg(value: string): string {
 }
 
 /** Price per kg → price per ton for wood posting. */
+/** What was typed as a plain number. Commas are for reading only. Not a number is NaN. */
+export function typedNumber(text: string): number {
+  const plain = text.trim().replace(/,/g, "");
+  return plain === "" ? 0 : Number(plain);
+}
+
+/** A price per kilo with five decimals is exactly a price per ton in piastres. */
 export function kgPriceToPerTon(price: string): string {
-  return formatCents(parseCents(price) * 1000n);
+  return formatCents(parseScaled(price, 5));
+}
+
+export function perTonToKgPrice(price: string): string {
+  const text = formatScaled(parseCents(price), 5);
+  return text.replace(/0{1,3}$/, "");
 }
 
 /** Label for a screen. Does not change the stored kilograms. */

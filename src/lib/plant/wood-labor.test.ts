@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { backupBooks, restoreBooks } from "./backup-tables.ts";
 import { companyPnl } from "./company-pnl.ts";
 import { PlantError } from "./errors.ts";
 import type { LaborTarget } from "./labor-targets.ts";
@@ -18,10 +19,11 @@ import {
   setBatchOutput,
   setBatchStatus,
   startBatch,
+  startLine,
   tonsSinceSettled,
 } from "./posting.ts";
 import { supplierBalanceCents } from "./party-balance.ts";
-import { assertBooksSurviveBackup, giveRates, makeTestDb } from "./test-db.ts";
+import { assertBooksSurviveBackup, assertRefused, giveRates, makeTestDb } from "./test-db.ts";
 import { ACCOUNTS as A } from "./types.ts";
 
 const by = { createdBy: "test", notes: "" };
@@ -197,6 +199,35 @@ describe("counting a wood pile at the end of the day", () => {
     await assertBooksSurviveBackup(b.q);
   });
 
+  it("leaves no profit or loss behind a count typed wrong and typed again", async () => {
+    const b = await books();
+    await deliver(b, "2026-03-01", "90", "1000", { unloadingCost: "900" });
+    await deliver(b, "2026-03-02", "10", "2000");
+    const lots = () => b.q(`select id, tons_remaining::text as t, value_piastres::text as v from wood_lots where tons_remaining > 0 order by id`);
+    const before = await lots();
+    const count = (tonsCounted: string, docDate = "2026-03-02") =>
+      settleWoodPile(b.q, { ...by, docDate, woodTypeId: b.wood, tonsCounted });
+    assert.equal((await count("10")).valueDifference, "-90900.00");
+    assert.equal((await count("100")).valueDifference, "90900.00");
+    assert.deepEqual(await lots(), before);
+    await count("400");
+    await count("100");
+    assert.deepEqual(await lots(), before);
+    // Half of the missing wood shows up at the next count. It is the same wood, at its own cost.
+    await count("80");
+    assert.equal((await count("90", "2026-03-09")).valueDifference, "10100.00");
+    assert.equal(await accountBalance(b.q, A.WoodVariance), 10_100_00n);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("asks to count again when the loads typed after a count are more than it was told", async () => {
+    const b = await books();
+    await deliver(b, "2026-03-01", "60", "1000");
+    await settleWoodPile(b.q, { ...by, docDate: "2026-03-02", woodTypeId: b.wood, tonsCounted: "40", tonsToLoad: "20" });
+    assert.equal((await load(b, 1, "15", "2026-03-02")).countAgain, false);
+    assert.equal((await load(b, 2, "15", "2026-03-02")).countAgain, true);
+  });
+
   it("shares the difference over the runs since the last count, without changing them", async () => {
     const b = await books();
     await deliver(b, "2026-03-01", "100", "1000");
@@ -290,6 +321,64 @@ describe("wages reach the work that was done", () => {
     assert.equal((await f.day("2026-03-04")).computedPay, "500.00");
   });
 
+  it("keeps the rates of a day through a raise, and takes the ones typed for that day", async () => {
+    const f = await factory();
+    await f.q(`update workers set night_rate = 0 where id = $1`, [f.worker]);
+    assert.equal((await f.day("2026-03-02", undefined, { nightShift: true })).computedPay, "300.00");
+    await f.q(`update workers set base_daily_rate = 500, night_rate = 100 where id = $1`, [f.worker]);
+    // Night pay was not set yet that day, so the day takes it now. The day rate stays.
+    assert.equal((await f.day("2026-03-02")).computedPay, "400.00");
+    assert.equal((await f.day("2026-03-02", undefined, { attendance: "Half" })).computedPay, "250.00");
+    assert.equal((await f.day("2026-03-02")).computedPay, "400.00");
+    assert.equal((await f.day("2026-03-02", undefined, { dayRate: "350", nightRate: "80" })).computedPay, "430.00");
+    assert.equal((await f.day("2026-03-02", undefined, { bonus: "5" })).computedPay, "435.00");
+  });
+
+  it("reach the kiln also when the attendance was typed before the kiln was started", async () => {
+    const f = await factory();
+    const early = await f.day("2026-03-05", [{ kind: "Line", id: 1 }]);
+    assert.deepEqual(early.shares.map((s) => s.target), ["General"]);
+    await f.day("2026-03-04", [{ kind: "Line", id: 1 }]);
+    const { ids } = await startLine(f.q, {
+      chamberIds: [1, 2], species: [{ woodTypeId: f.wood, tons: "5" }], startDocDate: "2026-03-05", createdBy: "test",
+    });
+    assert.deepEqual([await f.direct(ids[0]!), await f.direct(ids[1]!)], ["150.00", "150.00"]);
+    // The day before the start stays a Factory expense.
+    assert.equal((await companyPnl(f.q, { from: null, to: null })).expenses, 300_00n);
+    await assertBooksSurviveBackup(f.q);
+  });
+
+  it("refuses to close a run before a day whose wage it already has", async () => {
+    const f = await factory();
+    const run = await load(f, 1, "5", "2026-03-02");
+    await f.day("2026-03-05", [{ kind: "Line", id: 1 }]);
+    await assertRefused(f.q, () => close(f.q, run.id, "2026-03-04"), "LATER_WAGE", "2026-03-05");
+    await close(f.q, run.id, "2026-03-05");
+    // Saving the day again unchanged is fine, and an absence goes to Factory expense.
+    await f.day("2026-03-05");
+    const absent = await f.day("2026-03-05", undefined, { attendance: "Absent" });
+    assert.deepEqual(absent.shares.map((s) => [s.target, s.amount]), [["Kiln", "300.00"], ["General", "-300.00"]]);
+    await assertBooksSurviveBackup(f.q);
+  });
+
+  it("can be put on a new container after the books were restored on another PC", async () => {
+    const f = await factory();
+    const buyer = (await f.q<{ id: number }>(`insert into customers (name, customer_type) values ('E', 'Export') returning id`))[0]!.id;
+    const workOn = async (books: Books, docDate: string) => {
+      const box = await createContainer(books.q, {
+        ...by, customerId: buyer, docDate, containerNo: "", containerType: "", sealNo: "", booking: "", vesselBl: "", loadingPort: "",
+        dischargePort: "", incoterm: "FOB", laborNotes: "", lines: [{ packSizeKg: "5", bags: 1 }],
+      });
+      await postLaborLog(books.q, { ...by, docDate, workerId: f.worker, attendance: "Full", targets: [{ kind: "Container", id: box.id }] });
+      await deleteContainer(books.q, { shipmentId: box.id, docDate, userId: "test", role: "Admin" });
+    };
+    await workOn(f, "2026-03-02");
+    const { q: other } = await makeTestDb();
+    await restoreBooks(other, JSON.parse(JSON.stringify(await backupBooks(f.q))) as Record<string, unknown>);
+    await workOn({ ...f, q: other }, "2026-03-03");
+    await assertBooksSurviveBackup(other);
+  });
+
   it("leaves a closed run alone when a pay is corrected later", async () => {
     const f = await factory();
     const run = await load(f, 1, "5", "2026-03-02");
@@ -313,7 +402,7 @@ describe("wages reach the work that was done", () => {
     const container = async () => (await createContainer(f.q, {
       ...by, customerId: customer, docDate: "2026-03-02", containerType: "20'", containerNo: "", sealNo: "",
       booking: "", vesselBl: "", loadingPort: "", dischargePort: "", incoterm: "FOB", laborNotes: "",
-      sourceBagWeightKg: "20", lines: [{ packSizeKg: "5.000", bags: 1 }],
+      lines: [{ packSizeKg: "5.000", bags: 1 }],
     })).id;
     const one = await container();
     const two = await container();

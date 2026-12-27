@@ -1,6 +1,6 @@
 import { formatCents, parseCents, type Cents } from "./decimal.ts";
 import { companyPnl, monthlyMarkup, type CompanyPnl } from "./company-pnl.ts";
-import { walletBalance } from "./posting-ops.ts";
+import { walletBalance } from "./posting-core.ts";
 import { ACCOUNTS } from "./types.ts";
 import type { Q } from "./posting.ts";
 
@@ -31,11 +31,14 @@ export async function dashboardViews(q: Q, filter: MonthFilter, seriesYear?: num
     ? { from: null, to: null }
     : monthRange({ year: filter.year, month: filter.month });
 
+  // Money going back because a document was put right lowers what it undoes. It is not new cash.
   const cash = await q<{ inflow: string; outflow: string }>(
     `select
-        coalesce(sum(case when direction='Inflow' then amount else 0 end),0) as inflow,
-        coalesce(sum(case when direction='Outflow' then amount else 0 end),0) as outflow
-     from treasury_ledger
+        coalesce(sum(case when direction = 'Inflow' and not undone then amount
+                          when direction = 'Outflow' and undone then -amount else 0 end), 0) as inflow,
+        coalesce(sum(case when direction = 'Outflow' and not undone then amount
+                          when direction = 'Inflow' and undone then -amount else 0 end), 0) as outflow
+     from (select *, source_type ~ 'Revers(al|e)$' as undone from treasury_ledger) t
      where ($1::date is null or doc_date between $1 and $2)
        and source_type <> 'Opening'`,
     [from, to],
@@ -73,8 +76,8 @@ export async function dashboardViews(q: Q, filter: MonthFilter, seriesYear?: num
   const wood = await q<{ tons: string }>(
     `select coalesce(sum(tons_remaining),0)::text as tons from wood_lots`,
   );
-  const bags = await q<{ n: string }>(
-    `select coalesce(sum(bags_remaining),0)::text as n from charcoal_lots`,
+  const charcoal = await q<{ tons: string }>(
+    `select coalesce(sum(tons_remaining),0)::text as tons from charcoal_lots`,
   );
 
   return {
@@ -100,7 +103,7 @@ export async function dashboardViews(q: Q, filter: MonthFilter, seriesYear?: num
     stats: {
       vault: formatCents(vault),
       woodTons: wood[0]?.tons ?? "0",
-      bags: Number(bags[0]?.n ?? 0),
+      charcoalTons: charcoal[0]?.tons ?? "0",
       monthRevenue: formatCents(revenue),
     },
     chart: {

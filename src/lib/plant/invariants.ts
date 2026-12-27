@@ -6,9 +6,10 @@ import {
   parseRate6,
   parseTons,
 } from "./decimal.ts";
-import { type Q, accountBalance, walletBalance } from "./posting.ts";
-import { centerPnl, internalHeld } from "./center-pnl.ts";
+import { type Q, accountBalance, walletBalance, workerWagesAccrued } from "./posting.ts";
+import { centerPnl, internalCorrected, internalHeld } from "./center-pnl.ts";
 import { companyPnl } from "./company-pnl.ts";
+import { customerMoves, supplierMoves } from "./party-balance.ts";
 import { WALLETS, walletAccount, ACCOUNTS } from "./types.ts";
 
 export type CheckResult = { id: string; ok: boolean; detail: string };
@@ -38,7 +39,7 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
   try {
     const dups = await q<{ n: number }>(
       `select count(*)::int as n from (
-         select chamber_id from production_batches where status <> 'Closed' group by chamber_id having count(*) > 1
+         select chamber_id from production_batches where status <> 'Closed' and not reopened group by chamber_id having count(*) > 1
        ) x`,
     );
     push("T3", (dups[0]?.n ?? 1) === 0, "At most one non-closed batch per chamber");
@@ -60,8 +61,8 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
               coalesce((select sum(case when direction='Credit' then amount else -amount end)
                         from opening_balances o
                         where o.party_type='Supplier' and o.party_id=s.id),0) as opening,
-              coalesce((select sum(total_amount) from wood_deliveries d where d.supplier_id=s.id),0) as deliveries,
-              coalesce((select sum(amount) from supplier_payments p where p.supplier_id=s.id),0) as payments
+              coalesce((select sum(total_amount) from wood_deliveries d where d.supplier_id=s.id and d.reversed_on is null),0) as deliveries,
+              coalesce((select sum(amount) from supplier_payments p where p.supplier_id=s.id and p.reversed_on is null),0) as payments
        from suppliers s`,
     );
     let ok = true;
@@ -88,11 +89,11 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
               coalesce((select sum(case when direction='Debit' then amount else -amount end)
                         from opening_balances o
                         where o.party_type='Customer' and o.party_id=c.id),0) as opening,
-              coalesce((select sum(revenue) from sales_transactions s where s.customer_id=c.id),0)
+              coalesce((select sum(revenue) from sales_transactions s where s.customer_id=c.id and s.reversed_on is null),0)
                 + coalesce((select sum(revenue_egp) from export_shipments e where e.customer_id=c.id),0) as revenue,
-              coalesce((select sum(amount_paid) from sales_transactions s where s.customer_id=c.id),0)
+              coalesce((select sum(amount_paid) from sales_transactions s where s.customer_id=c.id and s.reversed_on is null),0)
                 + coalesce((select sum(amount_paid) from export_shipments e where e.customer_id=c.id),0) as paid,
-              coalesce((select sum(amount) from customer_payments p where p.customer_id=c.id),0) as receipts
+              coalesce((select sum(amount) from customer_payments p where p.customer_id=c.id and p.reversed_on is null),0) as receipts
        from customers c`,
     );
     let ok = true;
@@ -457,18 +458,67 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
   try {
     const c = await centerPnl(q, { from: null, to: null });
     const held = await internalHeld(q);
+    const corrected = await internalCorrected(q);
     const lots = await q<{ id: number }>(
       `select l.id from charcoal_lots l
         where l.internal_piastres <> (select coalesce(sum(m.internal_piastres), 0) from internal_moves m where m.lot_id = l.id)`,
     );
-    const split = c.factory.profit + c.trading.profit - c.admin - held;
+    // The hand-over of a closed run is its bags at the market price it was closed with.
+    const runs = await q<{ id: number }>(
+      `select b.id from production_batches b
+        cross join lateral (select sum(m.cost_piastres) as cost, sum(m.cost_piastres + m.internal_piastres) as price
+                              from internal_moves m
+                             where m.batch_id = b.id and m.kind in ('HandOver', 'Reopen')) m
+        cross join lateral (select sum(round(s.bags * s.market_price * 100)) as price, bool_and(s.market_price is not null) as priced
+                              from batch_species s where s.batch_id = b.id) s
+        where b.status = 'Closed' and s.priced
+          and (m.cost <> round(b.total_batch_cost * 100) or m.price <> s.price)`,
+    );
+    const split = c.factory.profit + c.trading.profit - c.admin - (held - corrected);
     push(
       "T23",
-      lots.length === 0 && split === c.company,
-      `Factory ${formatCents(c.factory.profit)} + Trading ${formatCents(c.trading.profit)} − Admin ${formatCents(c.admin)} − profit on unsold charcoal ${formatCents(held)} = company ${formatCents(c.company)}`,
+      lots.length === 0 && runs.length === 0 && split === c.company,
+      runs.length ? `The hand-over of kiln runs ${runs.map((r) => r.id).join(", ")} does not match their price` : `Factory ${formatCents(c.factory.profit)} + Trading ${formatCents(c.trading.profit)} − Admin ${formatCents(c.admin)} − profit on unsold charcoal ${formatCents(held - corrected)} = company ${formatCents(c.company)}`,
     );
   } catch (e) {
     push("T23", false, String(e));
+  }
+
+  try {
+    const [stock] = await q<{ v: string; wrong: number }>(
+      `select coalesce(sum(i.value_piastres), 0)::text as v,
+              (count(*) filter (where i.quantity <> m.quantity or i.value_piastres <> m.value
+                                   or (i.quantity = 0 and i.value_piastres <> 0) or i.value_piastres < 0))::int as wrong
+         from packing_items i
+         cross join lateral (select coalesce(sum(p.quantity), 0) as quantity, coalesce(sum(p.value_piastres), 0) as value
+                               from packing_moves p where p.item_id = i.id) m`,
+    );
+    const value = BigInt(stock?.v ?? "0");
+    const book = await accountBalance(q, ACCOUNTS.PackingMaterials);
+    push("T25", stock?.wrong === 0 && value === book, `Empty bags in stock ${formatCents(value)} ledger ${formatCents(book)}`);
+  } catch (e) {
+    push("T25", false, String(e));
+  }
+
+  try {
+    const total = (lines: { amount: string }[]) => lines.reduce((sum, l) => sum + parseCents(l.amount), 0n);
+    const owedToSuppliers = total(await supplierMoves(q));
+    const owedByCustomers = total(await customerMoves(q));
+    const workers = await q<{ id: number }>(`select id from workers`);
+    let owedToWorkers = 0n;
+    for (const w of workers) owedToWorkers += await workerWagesAccrued(q, w.id);
+    const books = {
+      suppliers: -(await accountBalance(q, ACCOUNTS.AP)),
+      customers: await accountBalance(q, ACCOUNTS.AR),
+      workers: -(await accountBalance(q, ACCOUNTS.WagesPayable)),
+    };
+    push(
+      "T27",
+      owedToSuppliers === books.suppliers && owedByCustomers === books.customers && owedToWorkers === books.workers,
+      `Statements and ledger: suppliers ${formatCents(owedToSuppliers)} / ${formatCents(books.suppliers)}, customers ${formatCents(owedByCustomers)} / ${formatCents(books.customers)}, workers ${formatCents(owedToWorkers)} / ${formatCents(books.workers)}`,
+    );
+  } catch (e) {
+    push("T27", false, String(e));
   }
 
   return out;
@@ -477,8 +527,8 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
 /** Settings health. Demo pins T6, T7, T10, T11, T16, and T17 stay in npm test. */
 export const RESTORE_CHECKS = ["T1", "T2", "T3", "T8", "T9", "T12", "T13", "T14", "T15", "T18"] as const;
 
-/** T19 to T23 compare the screens with the ledger. They warn, and never block a restore. */
-export const STRUCTURAL_CHECKS = [...RESTORE_CHECKS, "T19", "T20", "T21", "T22", "T23"] as const;
+/** From T19 on they compare the screens with the ledger. They warn, and never block a restore. */
+export const STRUCTURAL_CHECKS = [...RESTORE_CHECKS, "T19", "T20", "T21", "T22", "T23", "T25", "T27"] as const;
 
 async function runChecks(q: Q, ids: readonly string[]): Promise<CheckResult[]> {
   const all = await runInvariantChecks(q);

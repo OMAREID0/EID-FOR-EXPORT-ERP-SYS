@@ -2,6 +2,30 @@
 
 Product handbook: [README.md](README.md). Posting math and worked examples: [DOCS.md](DOCS.md).
 
+## 2026-12-27 — sorting, sales by the kilo, empty bags, corrections
+
+- **Sorting.** Raw bags go in, and lump charcoal, coarse, chips and dust come out by the scale. The cost is shared by kilograms × the relative value of each grade (Settings). A gap above 5% from the expected weight warns. The sorting wages of a day belong to the orders of that day.
+- **Sorted charcoal is held and sold by the kilo.** A sale takes bags × their average weight and a price per kilo, with up to five decimals. It has a channel (shop, local market, export), its own costs, and the empty bags it used. The list shows the profit of every invoice.
+- **Empty bags are a stock of their own** (account 1410), at average cost: bought, counted, and used at a kiln, a sale or a container. Empty bags that the old version kept as charcoal can be moved there.
+- **Containers take sorted charcoal only,** by grade. Nothing more is cut as dust.
+- **Correct or cancel any document** from its own list: deliveries, purchases, sales, receipts, payments, expenses, run costs, wages paid, the owner's money. The old one is taken back and the new one stands in its place. A corrected wood price follows the wood into the kilns, the charcoal in stock and the charcoal already sold.
+- **Closed months never move.** A correction of a closed month is posted in the oldest open month and shown apart, so it does not change the markup of that month.
+- **A mistake on a kiln can be put right.** A wrong load can be cancelled, the date of a step can be fixed, and a finished run can be opened again even while its kiln burns the next load.
+- **Count charcoal** by grade. Typing a count again first undoes the one before it, for wood too.
+- **Checks T25 and T27**: empty bags equal account 1410, and every statement equals its account. T23 also checks the hand-over price and cost of every run.
+
+Found by the reviews of the first days and fixed:
+
+- Typing a wood count again made a profit or a loss that never happened.
+- A kiln run could close before a day whose wages it holds, and a day of a closed month could not be corrected.
+- The wages of a line went to the wrong place when they were typed before the kiln was started.
+- A comma in an amount ("1,000") was refused, or read as 1.
+- A second click on Save posted a document twice in some forms.
+- A payment to a supplier for a kiln cost went to the first supplier of the list.
+- After a restore, the numbers of new documents could repeat old ones.
+
+---
+
 ## 2026-12-27 — kilns, overhead, Factory and Trading
 
 - **Several species in one kiln.** Each keeps the cost of its own wood. Other costs and the bags are shared by tons, and each species gets its own lot.
@@ -53,7 +77,7 @@ Found by the design review and fixed the same day:
 - **A date before the first month is refused.** A mistyped year used to open a new year that no monthly report shows.
 - **A refused second copy of the program leaves the lock file alone.**
 
-Known fault, not fixed yet: reversing a sale, delivery or payment in Settings corrects the ledger but not the stock, the cash screen or the document. T20 and T21 now show it.
+Known fault, fixed with the corrections above: reversing a sale, delivery or payment in Settings corrected the ledger but not the stock, the cash screen or the document. T20 and T21 now show it.
 
 ---
 

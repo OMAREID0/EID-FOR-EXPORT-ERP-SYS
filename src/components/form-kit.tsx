@@ -1,0 +1,162 @@
+/** Small parts shared by the entry forms. */
+import { usePlant } from "@/components/plant-state";
+import { Button, Field, Input, Select, confirmAction, nonce } from "@/components/ui";
+import { listPacking, saveCancelDocument } from "@/lib/plant/api";
+import { typedNumber } from "@/lib/plant/units";
+import { History, Pencil, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+
+export const errorText = (err: unknown) => (err instanceof Error ? err.message : "Error");
+
+/** Runs one save at a time. A second click while it runs does nothing, however fast it comes. */
+export function useSave() {
+  const running = useRef(false);
+  const [busy, setBusy] = useState(false);
+  const save = useCallback(async (work: () => Promise<void>) => {
+    if (running.current) return;
+    running.current = true;
+    setBusy(true);
+    try {
+      await work();
+    } catch (err) {
+      toast.error(errorText(err));
+    } finally {
+      running.current = false;
+      setBusy(false);
+    }
+  }, []);
+  return { busy, save };
+}
+
+type DocKind = Parameters<typeof saveCancelDocument>[0]["data"]["kind"];
+
+const ICON_BUTTON = "inline-flex size-11 items-center justify-center rounded-full hover:bg-surface-2 disabled:opacity-40";
+
+/** Correct and cancel, at the end of a row of a list. */
+export function RowActions({
+  kind,
+  id,
+  replaces,
+  onCorrect,
+  onDone,
+}: {
+  kind: DocKind;
+  id: number;
+  replaces?: number | null;
+  onCorrect?: () => void;
+  onDone: () => Promise<void> | void;
+}) {
+  const { tr, allow } = usePlant();
+  const { busy, save } = useSave();
+  return (
+    <span className="flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
+      {replaces ? (
+        <span className="text-warn" title={tr("corrected")} aria-label={tr("corrected")}>
+          <History className="size-4" />
+        </span>
+      ) : null}
+      {onCorrect ? (
+        <button type="button" className={ICON_BUTTON} title={tr("correct")} aria-label={tr("correct")} onClick={onCorrect}>
+          <Pencil className="size-4" />
+        </button>
+      ) : null}
+      {allow("reopen") ? (
+        <button
+          type="button"
+          disabled={busy}
+          className={`${ICON_BUTTON} text-danger`}
+          title={tr("cancelDoc")}
+          aria-label={tr("cancelDoc")}
+          onClick={() => {
+            if (!confirmAction(tr("confirmCancelDoc"))) return;
+            void save(async () => {
+              await saveCancelDocument({ data: { kind, id, reason: "" } });
+              toast.success(tr("success"));
+              await onDone();
+            });
+          }}
+        >
+          <Trash2 className="size-4" />
+        </button>
+      ) : null}
+    </span>
+  );
+}
+
+/** Shown on top of a form that corrects a document. */
+export function CorrectNote({ show }: { show: boolean }) {
+  const { tr } = usePlant();
+  return show ? <p className="span-all text-sm text-ink-soft">{tr("correctHint")}</p> : null;
+}
+
+export function SupplierField({ value, onChange }: { value: string; onChange: (id: string) => void }) {
+  const { tr, boot } = usePlant();
+  return (
+    <Field label={tr("supplier")}>
+      <Select value={value} onChange={(e) => onChange(e.target.value)}>
+        {(boot?.suppliers ?? []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+      </Select>
+    </Field>
+  );
+}
+
+export type PackingItem = Awaited<ReturnType<typeof listPacking>>["items"][number];
+export type PackingRow = { key: string; itemId: string; quantity: string };
+
+export const packingRows = (uses: { itemId: number; quantity: number }[] | null | undefined): PackingRow[] =>
+  (uses ?? []).map((u) => ({ key: nonce(), itemId: String(u.itemId), quantity: String(u.quantity) }));
+
+export const packingUses = (rows: PackingRow[]) =>
+  rows
+    .filter((r) => r.itemId && typedNumber(r.quantity) > 0)
+    .map((r) => ({ itemId: Number(r.itemId), quantity: typedNumber(r.quantity) }));
+
+/** Empty bags taken from their stock by a kiln, a sale or a container. */
+export function PackingPicker({ rows, onChange }: { rows: PackingRow[]; onChange: (rows: PackingRow[]) => void }) {
+  const { tr } = usePlant();
+  const [items, setItems] = useState<PackingItem[]>([]);
+  useEffect(() => {
+    void listPacking()
+      .then((p) => setItems(p.items.filter((i) => i.is_active)))
+      .catch((e) => toast.error(errorText(e)));
+  }, []);
+  const patch = (key: string, next: Partial<PackingRow>) =>
+    onChange(rows.map((r) => (r.key === key ? { ...r, ...next } : r)));
+  const free = items.find((i) => i.quantity > 0 && !rows.some((r) => r.itemId === String(i.id)));
+  if (!rows.length && !free) return null;
+  return (
+    <div className="span-all form-stack">
+      {rows.map((row) => (
+        <div key={row.key} className="form-grid">
+          <Field label={tr("emptyBagsUsed")}>
+            <Select value={row.itemId} onChange={(e) => patch(row.key, { itemId: e.target.value })}>
+              {items.map((i) => (
+                <option key={i.id} value={i.id}>{i.name} · {i.quantity} {tr("inStock")}</option>
+              ))}
+            </Select>
+          </Field>
+          <Field label={tr("howMany")}>
+            <span className="flex items-center gap-2">
+              <Input value={row.quantity} onChange={(e) => patch(row.key, { quantity: e.target.value })} inputMode="numeric" />
+              <Button type="button" variant="ghost" onClick={() => onChange(rows.filter((r) => r.key !== row.key))}>
+                {tr("removeRow")}
+              </Button>
+            </span>
+          </Field>
+        </div>
+      ))}
+      {free ? (
+        <div>
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => onChange([...rows, { key: nonce(), itemId: String(free.id), quantity: "" }])}
+          >
+            {tr("addEmptyBags")}
+          </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}

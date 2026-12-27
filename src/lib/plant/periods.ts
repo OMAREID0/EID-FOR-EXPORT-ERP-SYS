@@ -88,6 +88,25 @@ export async function assertPeriodOpen(q: Q, docDate: string): Promise<void> {
   }
 }
 
+/**
+ * The day a correction is posted. The date of the document itself while its month is open.
+ * After that, the first day of the oldest open month, and the entry remembers which date it corrects.
+ */
+export async function correctionDay(
+  q: Q,
+  docDate: string,
+): Promise<{ date: string; correctsOn: string | null }> {
+  const period = await findPeriodForDate(q, docDate);
+  if (!period || period.status === "Open") return { date: docDate, correctsOn: null };
+  const open = await q<{ d: string }>(
+    `select start_date::text as d from fiscal_periods
+      where status = 'Open' and start_date > $1::date order by start_date limit 1`,
+    [period.end_date],
+  );
+  if (!open[0]) throw new PlantError("PERIOD_HARD_CLOSED", "There is no open month to post the correction in.");
+  return { date: open[0].d.slice(0, 10), correctsOn: docDate };
+}
+
 export async function closePeriod(
   q: Q,
   args: { periodId: number; mode: "SoftClosed" | "HardClosed"; closedBy: string },

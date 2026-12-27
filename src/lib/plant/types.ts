@@ -50,9 +50,6 @@ export type CustomerType = (typeof CUSTOMER_TYPES)[number];
 export const ADJUST_REASONS = ["Shrinkage", "Damage", "Recount"] as const;
 export type AdjustReason = (typeof ADJUST_REASONS)[number];
 
-export const SHIP_KINDS = ["Inland", "Customs", "Ocean", "Certificates"] as const;
-export type ShipKind = (typeof SHIP_KINDS)[number];
-
 export const CONTAINER_STATUSES = ["Preparing", "Shipped", "Void"] as const;
 export type ContainerStatus = (typeof CONTAINER_STATUSES)[number];
 
@@ -64,6 +61,23 @@ export const CONTAINER_FILE_TYPES = [
   "Other",
 ] as const;
 export type ContainerFileType = (typeof CONTAINER_FILE_TYPES)[number];
+
+/** What is left of the raw charcoal after sorting. Held in kilograms, as bags of 1 kg. */
+export const SORTED_GRADES = ["natural", "dars", "sinn", "turaab"] as const;
+export type SortedGrade = (typeof SORTED_GRADES)[number];
+export const KILO_BAG = "1.000";
+
+export function isSortedGrade(code: string): code is SortedGrade {
+  return (SORTED_GRADES as readonly string[]).includes(code);
+}
+
+/** Dust never goes in a container. The others go in only when their own line says so. */
+export const EXPORT_GRADES: readonly SortedGrade[] = ["natural", "dars", "sinn"];
+
+export const SALE_CHANNELS = ["Shop", "Local", "Export"] as const;
+export type SaleChannel = (typeof SALE_CHANNELS)[number];
+export const SALE_COST_KINDS = ["Transport", "Loading", "Commission", "Other"] as const;
+export type SaleCostKind = (typeof SALE_COST_KINDS)[number];
 
 export const CONTAINER_COST_KINDS = [
   "Labor",
@@ -112,22 +126,23 @@ export const ACCOUNTS = {
   DepreciationTrading: "5510",
   AdminExpenses: "5600",
   ManagerSalaries: "5610",
+  SellingCosts: "5710",
   StockCount: "5700",
   IncomeTax: "5900",
 } as const;
-
-export const EXPORT_EXPENSE_CODES = [
-  "ExportInland",
-  "ExportCustoms",
-  "ExportOcean",
-  "ExportCertificates",
-] as const;
 
 const WALLET_ACCOUNT: Record<Wallet, string> = {
   Vault: ACCOUNTS.CashVault,
   Bank: ACCOUNTS.Bank,
   Bank2: ACCOUNTS.BankSecond,
   Shop: ACCOUNTS.ShopCash,
+};
+
+export const WALLET_NAMES: Record<Wallet, string> = {
+  Vault: "The vault",
+  Bank: "The bank",
+  Bank2: "The second bank",
+  Shop: "The shop cash box",
 };
 
 /** An unknown wallet is refused. Falling back to one would put money in the wrong box. */

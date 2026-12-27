@@ -1,0 +1,471 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { centerPnl } from "./center-pnl.ts";
+import { companyPnl } from "./company-pnl.ts";
+import { customerMoves, supplierBalanceCents, supplierMoves } from "./party-balance.ts";
+import { closePeriod } from "./periods.ts";
+import {
+  accountBalance,
+  addBatchDirectCost,
+  addPurchaseCost,
+  cancelDocument,
+  cancelLoad,
+  correctCharcoalPurchase,
+  correctPlain,
+  correctSale,
+  correctWoodDelivery,
+  countCharcoal,
+  finishBatch,
+  postCharcoalPurchase,
+  postExpense,
+  postLaborLog,
+  postOpening,
+  postOwnerMove,
+  postPayroll,
+  postSale,
+  postSalePayment,
+  postSupplierPayment,
+  postWoodDelivery,
+  reopenBatch,
+  setBatchStatus,
+  setStepDate,
+  settleWoodPile,
+  startLine,
+  walletBalance,
+  workerWagesAccrued,
+} from "./posting.ts";
+import { assertBooksSurviveBackup, assertRefused, giveRates, makeTestDb } from "./test-db.ts";
+import { ACCOUNTS as A } from "./types.ts";
+
+const by = { createdBy: "test", notes: "" };
+const all = { from: null, to: null };
+const march = { from: "2026-03-01", to: "2026-03-31" };
+const april = { from: "2026-04-01", to: "2026-04-30" };
+
+async function books() {
+  const { q } = await makeTestDb();
+  await giveRates(q, "150");
+  await q(`update company_settings set sift_percent = 0 where id = 1`);
+  const id = async (sql: string) => (await q<{ id: number }>(sql))[0]!.id;
+  for (const [partyType, accountCode, amount] of [["Vault", A.CashVault, 100_000_00n], ["Shop", A.ShopCash, 1_000_00n]] as const) {
+    await postOpening(q, {
+      partyType, partyId: null, accountCode, docDate: "2026-03-01", amount, direction: "Debit", createdBy: "test",
+    });
+  }
+  const b = {
+    q,
+    id,
+    s1: await id(`insert into suppliers (name) values ('First') returning id`),
+    s2: await id(`insert into suppliers (name) values ('Second') returning id`),
+    buyer: await id(`insert into customers (name, customer_type) values ('B', 'Local') returning id`),
+    worker: await id(`insert into workers (name, base_daily_rate) values ('W', 100) returning id`),
+    lemon: await id(`select id from wood_types where code = 'lemon'`),
+    grade: await id(`select id from charcoal_grades where code = 'lemon'`),
+    fuel: await id(`select id from expense_categories where code = 'Fuel'`),
+    bag: await id(`select id from bag_types where weight_kg = 20 order by id limit 1`),
+  };
+  const closeMarch = async () =>
+    closePeriod(q, { periodId: await id(`select id from fiscal_periods where code = '2026-03'`), mode: "HardClosed", closedBy: "test" });
+  const net = async (range: typeof march | typeof all = all) => (await companyPnl(q, range)).netProfit;
+  return { ...b, closeMarch, net };
+}
+type Books = Awaited<ReturnType<typeof books>>;
+
+const truck = (b: Books, more: object = {}) => ({
+  ...by, docDate: "2026-03-02", supplierId: b.s1, woodTypeId: b.lemon, weightTons: "10", pricePerTon: "1000", ageUnit: "NOW",
+  ageValue: 0, ...more,
+});
+
+/** 100 bags made from 10 of the tons delivered, finished on 10 March. */
+async function run(b: Books, tons = "10") {
+  const batchId = (await startLine(b.q, {
+    chamberIds: [1], species: [{ woodTypeId: b.lemon, tons }], startDocDate: "2026-03-03", createdBy: "test",
+  })).ids[0]!;
+  await finishBatch(b.q, { batchId, totalBags: 100, bagTypeId: b.bag, endDocDate: "2026-03-10", closedBy: "test" });
+  return batchId;
+}
+
+const sale = (b: Books, more: object = {}) => ({
+  ...by, docDate: "2026-03-12", customerId: b.buyer, gradeId: b.grade, bagWeightKg: "20", quantityBags: 50, unitPrice: "200",
+  amountPaid: "0", paymentMethod: "CreditOnAccount" as const, ...more,
+});
+
+const snapshot = async (b: Books) => ({
+  accounts: await b.q(`select account_code, sum(debit - credit)::text as v from journal_lines group by 1 having sum(debit - credit) <> 0 order by 1`),
+  wood: await b.q(`select tons_remaining::text as t, value_piastres::text as v from wood_lots where cancelled_on is null order by id`),
+  bags: await b.q(`select bags_remaining::text as t, value_piastres::text as v, internal_piastres::text as i from charcoal_lots where cancelled_on is null order by id`),
+  cash: await b.q(`select wallet, sum(case direction when 'Inflow' then amount else -amount end)::text as v from treasury_ledger group by 1 order by 1`),
+});
+
+describe("cancelling a document", () => {
+  it("puts back the ledger, the stock, the cash and the statement", async () => {
+    const b = await books();
+    await postWoodDelivery(b.q, truck(b));
+    await run(b);
+    const start = await snapshot(b);
+    const made = [
+      ["WoodDelivery", (await postWoodDelivery(b.q, truck(b, { docDate: "2026-03-15", unloadingCost: "300" }))).id],
+      ["CharcoalPurchase", (await postCharcoalPurchase(b.q, {
+        ...by, docDate: "2026-03-15", supplierId: b.s1, gradeId: b.grade, bagWeightKg: "20", bags: 7, pricePerBag: "90", paymentMethod: "CashVault",
+      })).id],
+      ["Sale", (await postSale(b.q, sale(b, {
+        amountPaid: "700", paymentMethod: "Mixed", paidWallet: "Shop",
+        costs: [{ kind: "Transport", amount: "60", paymentMethod: "CashVault" }],
+      }))).id],
+      ["SupplierPayment", (await postSupplierPayment(b.q, { ...by, docDate: "2026-03-16", supplierId: b.s1, amount: "400", paymentMethod: "CashVault" })).id],
+      ["Expense", (await postExpense(b.q, {
+        docDate: "2026-03-16", categoryId: b.fuel, amount: "55", paymentMethod: "CashVault", description: "", chamberId: null, batchId: null, createdBy: "test",
+      })).id],
+      ["OwnerMove", (await postOwnerMove(b.q, { ...by, docDate: "2026-03-16", direction: "Took", wallet: "Shop", amount: "80" })).id],
+      ["Payroll", (await postPayroll(b.q, {
+        periodFrom: "2026-03-01", periodTo: "2026-03-16", workerId: b.worker, amount: "90", paymentMethod: "Shop", docDate: "2026-03-16",
+        createdBy: "test", advance: true,
+      })).id],
+    ] as const;
+    await assertBooksSurviveBackup(b.q);
+    for (const [kind, id] of [...made].reverse()) await cancelDocument(b.q, { kind, id, createdBy: "test", reason: "" });
+    assert.deepEqual(await snapshot(b), start);
+    for (const [kind, id] of made) {
+      await assertRefused(b.q, () => cancelDocument(b.q, { kind, id, createdBy: "test", reason: "" }), "ALREADY_REVERSED");
+    }
+    const lines = (await supplierMoves(b.q, b.s1)).filter((m) => m.docDate >= "2026-03-15");
+    assert.deepEqual(lines.map((m) => [m.kind, m.amount]), [
+      ["Bag purchase", "630.00"], ["Bag purchase taken back", "-630.00"], ["Delivery", "10000.00"], ["Delivery taken back", "-10000.00"],
+      ["Payment", "-630.00"], ["Payment taken back", "630.00"], ["Payment", "-400.00"], ["Payment taken back", "400.00"],
+    ]);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("is refused for wood that was burned, and names the kiln", async () => {
+    const b = await books();
+    const { id } = await postWoodDelivery(b.q, truck(b));
+    const batch = await run(b, "4");
+    await assertRefused(b.q, () => cancelDocument(b.q, { kind: "WoodDelivery", id, createdBy: "test", reason: "" }), "STOCK_USED", `kiln run ${batch} (4 tons)`);
+  });
+
+  it("is refused for money that belongs to another document", async () => {
+    const b = await books();
+    await postCharcoalPurchase(b.q, {
+      ...by, docDate: "2026-03-15", supplierId: b.s1, gradeId: b.grade, bagWeightKg: "20", bags: 7, pricePerBag: "90", paymentMethod: "CashVault",
+    });
+    const paid = await b.id(`select id from supplier_payments`);
+    await assertRefused(b.q, () => cancelDocument(b.q, { kind: "SupplierPayment", id: paid, createdBy: "test", reason: "" }), "VALIDATION", "purchase of charcoal");
+  });
+});
+
+describe("correcting a truck of wood after it was burned", () => {
+  it("follows the price to the pile, the charcoal in stock, and what was sold", async () => {
+    const b = await books();
+    const { id } = await postWoodDelivery(b.q, truck(b, { weightTons: "20" }));
+    const batch = await run(b);
+    await postSale(b.q, sale(b, { quantityBags: 25 }));
+    assert.equal(await b.net(), 2_500_00n);
+    // 1,100 and not 1,000: 1,000 more on the pile, 750 on the 75 bags left, 250 on the 25 sold.
+    await correctWoodDelivery(b.q, id, truck(b, { weightTons: "20", pricePerTon: "1100", supplierId: b.s2 }));
+    assert.equal(await accountBalance(b.q, A.WoodInventory), 11_000_00n);
+    assert.equal(await accountBalance(b.q, A.CharcoalInventory), 8_250_00n);
+    assert.equal(await b.net(), 2_250_00n);
+    assert.equal(await supplierBalanceCents(b.q, b.s1), 0n);
+    assert.equal(await supplierBalanceCents(b.q, b.s2), 22_000_00n);
+    const [cost] = await b.q(`select total_batch_cost::text as total, cost_per_bag::text as bag from production_batches where id = $1`, [batch]);
+    assert.deepEqual(cost, { total: "11000.00", bag: "110.000000" });
+    // The bags were handed over at 150, so the Factory earns less and Trading the same.
+    const c = await centerPnl(b.q, all);
+    assert.equal(c.factory.profit, 4_000_00n);
+    assert.equal(c.trading.profit, 1_250_00n);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("changes the weight as long as enough is left", async () => {
+    const b = await books();
+    const { id } = await postWoodDelivery(b.q, truck(b, { weightTons: "20" }));
+    await run(b);
+    await correctWoodDelivery(b.q, id, truck(b, { weightTons: "16" }));
+    const [lot] = await b.q(`select tons_original::text as made, tons_remaining::text as left, value_piastres::text as value from wood_lots`);
+    assert.deepEqual(lot, { made: "16.0000", left: "6.0000", value: "600000" });
+    await assertBooksSurviveBackup(b.q);
+    const again = await b.id(`select id from wood_deliveries where reversed_on is null`);
+    await assertRefused(b.q, () => correctWoodDelivery(b.q, again, truck(b, { weightTons: "9" })), "STOCK_USED", "10 tons");
+  });
+
+  it("also moves the price of wood that one count missed and the next one found", async () => {
+    const b = await books();
+    const { id } = await postWoodDelivery(b.q, truck(b, { weightTons: "20" }));
+    await run(b, "5");
+    const count = (tonsCounted: string) => settleWoodPile(b.q, { ...by, docDate: "2026-03-20", woodTypeId: b.lemon, tonsCounted });
+    await count("10");
+    await count("13");
+    await correctWoodDelivery(b.q, id, truck(b, { weightTons: "21", pricePerTon: "1100" }));
+    // 21 came, 5 burned, 2 are missing.
+    assert.equal(await accountBalance(b.q, A.WoodInventory), 15_400_00n);
+    assert.equal(await accountBalance(b.q, A.WoodVariance), 2_200_00n);
+    assert.equal(await accountBalance(b.q, A.CharcoalInventory), 5_500_00n);
+    const [counts] = await b.q(`select sum(value_difference)::text as v from wood_settlements`);
+    assert.deepEqual(counts, { v: "-2200.00" });
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("asks for a new count when the pile was counted after the truck came", async () => {
+    const b = await books();
+    const { id } = await postWoodDelivery(b.q, truck(b));
+    await settleWoodPile(b.q, { ...by, docDate: "2026-03-20", woodTypeId: b.lemon, tonsCounted: "9" });
+    const fixed = await correctWoodDelivery(b.q, id, truck(b, { weightTons: "11" }));
+    assert.equal(fixed.countAgain, true);
+    await settleWoodPile(b.q, { ...by, docDate: "2026-03-20", woodTypeId: b.lemon, tonsCounted: "9" });
+    assert.equal(await accountBalance(b.q, A.WoodInventory), 9_000_00n);
+    await assertBooksSurviveBackup(b.q);
+  });
+});
+
+describe("correcting bought charcoal after some was sold", () => {
+  it("splits the change between the bags left and the bags sold, with its later costs", async () => {
+    const b = await books();
+    const buy = (bags: number, pricePerBag: string) => ({
+      ...by, docDate: "2026-03-05", supplierId: b.s1, gradeId: b.grade, bagWeightKg: "20", bags, pricePerBag, paymentMethod: "CreditOnAccount" as const,
+    });
+    const { id } = await postCharcoalPurchase(b.q, buy(100, "100"));
+    await addPurchaseCost(b.q, {
+      purchaseId: id, docDate: "2026-03-05", amount: "500", paymentMethod: "CreditOnAccount", description: "transport", createdBy: "test",
+    });
+    await postSale(b.q, sale(b, { quantityBags: 40 }));
+    assert.equal(await accountBalance(b.q, A.SalesCOGS), 4_200_00n);
+    await correctCharcoalPurchase(b.q, id, buy(110, "110"));
+    // 12,600 over 110 bags is 114.545 each: 40 are gone.
+    assert.equal(await accountBalance(b.q, A.SalesCOGS), 4_581_82n);
+    assert.equal(await accountBalance(b.q, A.CharcoalInventory), 8_018_18n);
+    assert.equal(await supplierBalanceCents(b.q, b.s1), 12_600_00n);
+    await assertRefused(b.q, async () => correctCharcoalPurchase(b.q, await b.id(`select id from charcoal_purchases where reversed_on is null`), buy(39, "110")), "STOCK_USED", "40 bags");
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("knows bags were sold even when a count found as many again", async () => {
+    const b = await books();
+    const bought = {
+      ...by, docDate: "2026-03-05", supplierId: b.s1, gradeId: b.grade, bagWeightKg: "20", bags: 50, pricePerBag: "100", paymentMethod: "CreditOnAccount" as const,
+    };
+    const { id } = await postCharcoalPurchase(b.q, bought);
+    const sold = await postSale(b.q, sale(b, { quantityBags: 20 }));
+    await countCharcoal(b.q, { docDate: "2026-03-13", gradeId: b.grade, bagWeightKg: "20", counted: "50", userId: "test", role: "Admin" });
+    await assertRefused(b.q, () => cancelDocument(b.q, { kind: "CharcoalPurchase", id, createdBy: "test", reason: "" }), "STOCK_USED", `sale ${sold.id} (20)`);
+    await correctCharcoalPurchase(b.q, id, { ...bought, pricePerBag: "110" });
+    assert.equal(await accountBalance(b.q, A.CharcoalInventory), 5_500_00n);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("charges a cost that comes late to the bags already sold", async () => {
+    const b = await books();
+    const { id } = await postCharcoalPurchase(b.q, {
+      ...by, docDate: "2026-03-05", supplierId: b.s1, gradeId: b.grade, bagWeightKg: "20", bags: 50, pricePerBag: "100", paymentMethod: "CreditOnAccount",
+    });
+    await postSale(b.q, sale(b));
+    await addPurchaseCost(b.q, {
+      purchaseId: id, docDate: "2026-03-20", amount: "300", paymentMethod: "CashVault", description: "transport", createdBy: "test",
+    });
+    assert.equal(await accountBalance(b.q, A.SalesCOGS), 5_300_00n);
+    assert.equal(await accountBalance(b.q, A.CharcoalInventory), 0n);
+    await assertBooksSurviveBackup(b.q);
+  });
+});
+
+describe("correcting a sale", () => {
+  it("keeps the later payments, and gives late costs back with the bags", async () => {
+    const b = await books();
+    const { id: truckId } = await postWoodDelivery(b.q, truck(b));
+    await run(b);
+    const first = await postSale(b.q, sale(b, { amountPaid: "1000", paymentMethod: "Mixed", paidWallet: "Vault" }));
+    await postSalePayment(b.q, { ...by, saleId: first.id, docDate: "2026-03-14", amount: "2500", wallet: "Bank" });
+    await correctWoodDelivery(b.q, truckId, truck(b, { pricePerTon: "1200" }));
+    const second = await correctSale(b.q, first.id, sale(b, { quantityBags: 40, amountPaid: "1000", paymentMethod: "Mixed", paidWallet: "Shop" }));
+    assert.equal(second.cogs, "4800.00");
+    assert.equal(await accountBalance(b.q, A.CharcoalInventory), 7_200_00n);
+    assert.equal(await accountBalance(b.q, A.SalesCOGS), 4_800_00n);
+    assert.equal(await walletBalance(b.q, "Shop"), 2_000_00n);
+    assert.equal(await walletBalance(b.q, "Vault"), 100_000_00n);
+    assert.equal(await accountBalance(b.q, A.AR), 4_500_00n);
+    const [row] = await b.q(`select amount_paid::text as paid, replaces_id from sales_transactions where id = $1`, [second.id]);
+    assert.deepEqual(row, { paid: "3500.00", replaces_id: first.id });
+    assert.equal((await customerMoves(b.q, b.buyer)).filter((m) => m.kind.startsWith("Sale")).length, 7);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("is refused when the customer already paid more than the new total", async () => {
+    const b = await books();
+    await postWoodDelivery(b.q, truck(b));
+    await run(b);
+    const { id } = await postSale(b.q, sale(b));
+    await postSalePayment(b.q, { ...by, saleId: id, docDate: "2026-03-14", amount: "2500", wallet: "Bank" });
+    await assertRefused(b.q, () => cancelDocument(b.q, { kind: "Sale", id, createdBy: "test", reason: "" }), "HAS_PAYMENTS");
+    await assertRefused(b.q, () => correctSale(b.q, id, sale(b, { quantityBags: 10 })), "OVERPAY", "2500.00");
+  });
+
+  it("posts once when the same correction is sent twice", async () => {
+    const b = await books();
+    await postWoodDelivery(b.q, truck(b));
+    await run(b);
+    const { id } = await postSale(b.q, sale(b));
+    const again = () => correctSale(b.q, id, sale(b, { quantityBags: 10, clientNonce: "one-click" }));
+    assert.equal((await again()).id, (await again()).id);
+    assert.equal((await b.q(`select 1 from sales_transactions where reversed_on is null`)).length, 1);
+  });
+});
+
+describe("a document of a closed month", () => {
+  it("is put right in the next month, and that month's own work does not move", async () => {
+    const b = await books();
+    const fuel = (more: object) => ({
+      docDate: "2026-03-20", categoryId: b.fuel, amount: "1000", paymentMethod: "CashVault" as const, description: "", chamberId: null, batchId: null,
+      createdBy: "test", ...more,
+    });
+    const { id } = await postExpense(b.q, fuel({}));
+    await b.closeMarch();
+    const closed = await companyPnl(b.q, march);
+    const { id: fixed } = await correctPlain(b.q, "Expense", id, fuel({ amount: "400" }), postExpense);
+    assert.deepEqual(await companyPnl(b.q, march), closed);
+    const now = await companyPnl(b.q, april);
+    assert.equal(now.corrections, 600_00n);
+    assert.equal(now.operatingProfit, 0n);
+    assert.equal(now.netProfit, 600_00n);
+    const [row] = await b.q(`select doc_date::text as d from expenses_ledger where id = $1`, [fixed]);
+    assert.deepEqual(row, { d: "2026-04-01" });
+    const marks = await b.q<{ d: string | null }>(`select corrects_on::text as d from journal_entries where doc_date = '2026-04-01'`);
+    assert.deepEqual(marks, [{ d: "2026-03-20" }, { d: "2026-03-20" }]);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("belongs to the open month when its date was the mistake", async () => {
+    const b = await books();
+    const fuel = (docDate: string) => ({
+      docDate, categoryId: b.fuel, amount: "1000", paymentMethod: "CashVault" as const, description: "", chamberId: null, batchId: null, createdBy: "test",
+    });
+    const { id } = await postExpense(b.q, fuel("2026-03-20"));
+    await b.closeMarch();
+    await correctPlain(b.q, "Expense", id, fuel("2026-04-20"), postExpense);
+    const now = await companyPnl(b.q, april);
+    assert.deepEqual([now.corrections, now.expenses, now.netProfit], [1_000_00n, 1_000_00n, 0n]);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("carries a corrected wood price into sold charcoal as a correction", async () => {
+    const b = await books();
+    const { id } = await postWoodDelivery(b.q, truck(b));
+    await run(b);
+    await postSale(b.q, sale(b));
+    await b.closeMarch();
+    await correctWoodDelivery(b.q, id, truck(b, { pricePerTon: "1300" }));
+    const now = await companyPnl(b.q, april);
+    assert.equal(now.corrections, -1_500_00n);
+    assert.equal(now.operatingProfit, 0n);
+    const [lot] = await b.q(`select doc_date::text as came, cut_date::text as cut from wood_lots`);
+    assert.deepEqual(lot, { came: "2026-03-02", cut: "2026-03-02" });
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("lets a day's work be typed again, but not a new one", async () => {
+    const b = await books();
+    const day = (attendance: "Full" | "Half", docDate = "2026-03-20") =>
+      postLaborLog(b.q, { ...by, docDate, workerId: b.worker, attendance, targets: [{ kind: "General" }] });
+    await day("Full");
+    await b.closeMarch();
+    await day("Half");
+    assert.equal(await workerWagesAccrued(b.q, b.worker), 50_00n);
+    const now = await companyPnl(b.q, april);
+    assert.deepEqual([now.corrections, now.expenses], [50_00n, 0n]);
+    await assertBooksSurviveBackup(b.q);
+    await assertRefused(b.q, () => day("Full", "2026-03-21"), "PERIOD_HARD_CLOSED");
+  });
+});
+
+describe("the cash boxes during a correction", () => {
+  it("are checked once at the end", async () => {
+    const b = await books();
+    const took = (amount: string, wallet: "Shop" | "Vault") => ({ ...by, docDate: "2026-03-05", direction: "Took" as const, wallet, amount });
+    const { id } = await postOwnerMove(b.q, took("1000", "Shop"));
+    // The box is empty now, and taking 900 instead of 1,000 is still possible.
+    const { id: next } = await correctPlain(b.q, "OwnerMove", id, took("900", "Shop"), postOwnerMove);
+    assert.equal(await walletBalance(b.q, "Shop"), 100_00n);
+    await assertRefused(b.q, () => correctPlain(b.q, "OwnerMove", next, took("1001", "Shop"), postOwnerMove), "INSUFFICIENT_FUNDS", "The shop cash box would end 1.00 EGP below zero");
+  });
+});
+
+describe("costs inside a kiln run", () => {
+  it("can be put right while the run is open, and are refused after it closed", async () => {
+    const b = await books();
+    await postWoodDelivery(b.q, truck(b));
+    const batchId = (await startLine(b.q, {
+      chamberIds: [1], species: [{ woodTypeId: b.lemon, tons: "10" }], startDocDate: "2026-03-03", createdBy: "test",
+    })).ids[0]!;
+    const cost = { batchId, categoryId: b.fuel, amount: "70", paymentMethod: "CashVault" as const, docDate: "2026-03-04", description: "", createdBy: "test" };
+    const { id } = await addBatchDirectCost(b.q, cost);
+    const spent = await postExpense(b.q, { ...cost, chamberId: null });
+    const { id: fixed } = await correctPlain(b.q, "RunCost", id, { ...cost, amount: "90" }, addBatchDirectCost);
+    await cancelDocument(b.q, { kind: "Expense", id: spent.id, createdBy: "test", reason: "" });
+    assert.equal(await accountBalance(b.q, A.WIP), 10_090_00n);
+    const closed = await finishBatch(b.q, { batchId, totalBags: 100, bagTypeId: b.bag, endDocDate: "2026-03-10", closedBy: "test" });
+    assert.equal(closed.totalBatchCost, "10090.00");
+    await assertBooksSurviveBackup(b.q);
+    await assertRefused(b.q, () => cancelDocument(b.q, { kind: "RunCost", id: fixed, createdBy: "test", reason: "" }), "IMMUTABLE", "Reopen the run first");
+  });
+});
+
+describe("a kiln run", () => {
+  it("can be opened again while its kiln already burns the next load", async () => {
+    const b = await books();
+    await postWoodDelivery(b.q, truck(b, { weightTons: "20" }));
+    const first = await run(b);
+    const second = (await startLine(b.q, {
+      chamberIds: [1], species: [{ woodTypeId: b.lemon, tons: "10" }], startDocDate: "2026-03-11", createdBy: "test",
+    })).ids[0]!;
+    await reopenBatch(b.q, { batchId: first, reason: "wrong bags", userId: "test" });
+    // The wage of a later day belongs to the kiln that is burning, not to the run on the desk.
+    const day = await postLaborLog(b.q, { ...by, docDate: "2026-03-12", workerId: b.worker, attendance: "Full", targets: [{ kind: "Line", id: 1 }] });
+    assert.deepEqual(day.shares.map((s) => [s.target, s.id]), [["Kiln", second]]);
+    await assertBooksSurviveBackup(b.q);
+    await finishBatch(b.q, { batchId: first, totalBags: 90, bagTypeId: b.bag, endDocDate: "2026-03-10", closedBy: "test" });
+    assert.deepEqual(await b.q(`select status from chambers where id = 1`), [{ status: "Loading" }]);
+    await finishBatch(b.q, { batchId: second, totalBags: 100, bagTypeId: b.bag, endDocDate: "2026-03-20", closedBy: "test" });
+    assert.deepEqual(await b.q(`select status from chambers where id = 1`), [{ status: "Available" }]);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("keeps its step dates in order, and lets one be put right", async () => {
+    const b = await books();
+    await postWoodDelivery(b.q, truck(b));
+    const batchId = (await startLine(b.q, {
+      chamberIds: [1], species: [{ woodTypeId: b.lemon, tons: "10" }], startDocDate: "2026-03-03", createdBy: "test",
+    })).ids[0]!;
+    const step = (status: "InProgress" | "Cooling", docDate: string) => setBatchStatus(b.q, { batchId, status, docDate, userId: "test" });
+    await step("InProgress", "2026-03-09");
+    await assertRefused(b.q, () => step("Cooling", "2026-03-08"), "INVALID_DATE");
+    await step("Cooling", "2026-03-15");
+    const move = (docDate: string) => setStepDate(b.q, { batchId, status: "InProgress", docDate, userId: "test" });
+    await move("2026-03-04");
+    await assertRefused(b.q, () => move("2026-03-16"), "INVALID_DATE");
+    await assertRefused(b.q, () => move("2026-03-02"), "INVALID_DATE");
+  });
+
+  it("gives its wood back when the load was a mistake", async () => {
+    const b = await books();
+    await postWoodDelivery(b.q, truck(b, { weightTons: "10.0001", pricePerTon: "999.99", unloadingCost: "77.77" }));
+    const start = await snapshot(b);
+    const load = () => startLine(b.q, {
+      chamberIds: [1, 2], species: [{ woodTypeId: b.lemon, tons: "3.3333" }], startDocDate: "2026-03-03", createdBy: "test",
+    });
+    const { ids } = await load();
+    await postLaborLog(b.q, { ...by, docDate: "2026-03-04", workerId: b.worker, attendance: "Full", targets: [{ kind: "Line", id: 1 }] });
+    await assertBooksSurviveBackup(b.q);
+    await cancelLoad(b.q, { batchId: ids[0]!, userId: "test" });
+    const [other] = await b.q<{ v: string }>(`select total_direct_cost::text as v from production_batches`);
+    assert.equal(other!.v, "100.00");
+    await cancelLoad(b.q, { batchId: ids[1]!, userId: "test" });
+    assert.deepEqual((await snapshot(b)).wood, start.wood);
+    assert.equal(await accountBalance(b.q, A.WIP), 0n);
+    assert.equal((await companyPnl(b.q, all)).expenses, 100_00n);
+    assert.equal((await b.q(`select 1 from chambers where status = 'Available'`)).length, 8);
+    await assertBooksSurviveBackup(b.q);
+    const [next] = (await load()).ids;
+    await addBatchDirectCost(b.q, {
+      batchId: next!, categoryId: b.fuel, amount: "5", paymentMethod: "CashVault", docDate: "2026-03-04", description: "", createdBy: "test",
+    });
+    await assertRefused(b.q, () => cancelLoad(b.q, { batchId: next!, userId: "test" }), "HAS_COSTS");
+  });
+});

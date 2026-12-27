@@ -1,12 +1,13 @@
-import { AppShell } from "@/components/shell";
+import { CorrectNote, RowActions, useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
-import { Badge, Button, Card, CardGrid, DateInput, Field, Input, Modal, Money, PageHead, PageStack, Select, WeightPair, nonce, onEnterNext, todayISO } from "@/components/ui";
-import { methodOptions, type PayMethod, walletName, walletOptions } from "@/components/wallet-options";
-import { bagsTimesPrice, displayMoney, dustBagsFor, formatCents, parseCents } from "@/lib/plant/decimal";
-import { locName } from "@/lib/plant/i18n";
-import type { CashMethod, Wallet } from "@/lib/plant/types";
-import { weightLabel } from "@/lib/plant/units";
-import { getBagStock, getSaleInvoice, listSales, saveCustomerPayment, saveSale, saveSalePayment } from "@/lib/plant/api";
+import { CHANNEL_NAME, SaleForm, type SaleRow } from "@/components/sale-form";
+import { AppShell } from "@/components/shell";
+import { Badge, Button, Card, CardGrid, DateInput, Field, Input, Modal, Money, PageHead, PageStack, Select, WeightPair, nonce, todayISO } from "@/components/ui";
+import { methodName, methodOptions, walletName, walletOptions } from "@/components/wallet-options";
+import { getSaleInvoice, listSales, saveCustomerPayment, saveSalePayment } from "@/lib/plant/api";
+import { formatCents, parseCents } from "@/lib/plant/decimal";
+import { isSortedGrade, type CashMethod, type Wallet } from "@/lib/plant/types";
+import { cn } from "@/lib/utils";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -21,16 +22,18 @@ function Page() {
   );
 }
 
+type SalesData = Awaited<ReturnType<typeof listSales>>;
+type Receipt = SalesData["payments"][number];
+
 function SalesInner() {
-  const { tr, boot, lang } = usePlant();
-  const [data, setData] = useState<Awaited<ReturnType<typeof listSales>> | null>(null);
-  const [open, setOpen] = useState<"s" | "p" | null>(null);
+  const { tr, lang, allow } = usePlant();
+  const [data, setData] = useState<SalesData | null>(null);
+  const [sale, setSale] = useState<SaleRow | "new" | null>(null);
+  const [receipt, setReceipt] = useState<Receipt | "new" | null>(null);
   const [unpaidOnly, setUnpaidOnly] = useState(false);
   const [invoice, setInvoice] = useState<Awaited<ReturnType<typeof getSaleInvoice>> | null>(null);
   const [sheet, setSheet] = useState<Awaited<ReturnType<typeof getSaleInvoice>> | null>(null);
-  const bagTypes = (boot?.bagTypes ?? []).filter((b) => b.code !== "small_dust");
-  const [bagTypeId, setBagTypeId] = useState<number>(bagTypes[0]?.id ?? 0);
-  const selectedBag = bagTypes.find((b) => b.id === bagTypeId) ?? bagTypes[0];
+  const seeProfit = allow("seeProfit");
   async function load() {
     setData(await listSales());
   }
@@ -39,7 +42,7 @@ function SalesInner() {
   }, []);
 
   const rows = (data?.sales ?? []).filter((s) => {
-    if ((s as { grade_code?: string }).grade_code === "fines") return false;
+    if (s.grade_code === "fines") return false;
     if (!unpaidOnly) return true;
     return Number(s.amount_paid) < Number(s.revenue);
   });
@@ -51,8 +54,8 @@ function SalesInner() {
           <input type="checkbox" checked={unpaidOnly} onChange={(e) => setUnpaidOnly(e.target.checked)} />
           {tr("unpaidOnly")}
         </label>
-        <Button variant="ghost" onClick={() => setOpen("p")}>{tr("receipt")}</Button>
-        <Button onClick={() => setOpen("s")}>{tr("localSale")}</Button>
+        <Button variant="ghost" onClick={() => setReceipt("new")}>{tr("receipt")}</Button>
+        <Button onClick={() => setSale("new")}>{tr("localSale")}</Button>
       </PageHead>
       <CardGrid min="sm">
         {(data?.balances ?? []).map((b) => (
@@ -70,9 +73,9 @@ function SalesInner() {
               <th>{tr("docDate")}</th>
               <th>{tr("customer")}</th>
               <th>{tr("category")}</th>
-              <th>{tr("bags")}</th>
-              <th>{tr("amountPaid")}</th>
+              <th>{tr("invoiceTotal")}</th>
               <th>{tr("remaining")}</th>
+              {seeProfit ? <th>{tr("profit")}</th> : null}
               <th></th>
             </tr>
           </thead>
@@ -84,36 +87,36 @@ function SalesInner() {
               const status = paid <= 0n ? "unpaid" : remaining <= 0n ? "paid" : "partial";
               return (
               <tr
-                key={s.id as number}
+                key={s.id}
                 className="cursor-pointer border-t border-line hover:bg-surface-2"
                 onClick={async () => {
-                  setSheet(await getSaleInvoice({ data: { id: s.id as number } }));
+                  setSheet(await getSaleInvoice({ data: { id: s.id } }));
                 }}
               >
-                <td>{String(s.doc_date).slice(0, 10)}</td>
-                <td>{String(s.customer)}</td>
-                <td>{lang === "ar" ? String(s.grade_ar ?? s.grade) : String(s.grade)}</td>
-                <td className="tabular">{Number(s.quantity_bags)}</td>
-                <td><Money value={String(s.amount_paid)} /></td>
+                <td>{s.doc_date.slice(0, 10)}</td>
+                <td>{s.customer}<p className="text-xs text-ink-faint">{tr(CHANNEL_NAME[s.channel])}</p></td>
+                <td>
+                  {lang === "ar" ? s.grade_ar : s.grade}
+                  <p className="text-xs text-ink-faint">
+                    {isSortedGrade(s.grade_code) ? (
+                      <>
+                        {s.bag_count ? `${s.bag_count} ${tr("bags")} · ` : ""}
+                        <WeightPair kg={s.quantity_bags} kgLabel={tr("kg")} tonLabel={tr("ton")} />
+                      </>
+                    ) : (
+                      `${s.quantity_bags} ${tr("bags")}`
+                    )}
+                  </p>
+                </td>
+                <td><Money value={formatCents(total)} /></td>
                 <td>
                   <Money value={formatCents(remaining)} />
-                  <span className="ms-2">
-                    {status === "unpaid" ? <Badge tone="ember">{tr("unpaid")}</Badge> : null}
-                    {status === "partial" ? <Badge tone="warn">{tr("partial")}</Badge> : null}
-                    {status === "paid" ? <Badge tone="ok">{tr("paid")}</Badge> : null}
-                  </span>
+                  <p className={cn("text-xs", status === "unpaid" ? "text-ember" : status === "partial" ? "text-warn" : "text-ok")}>
+                    {tr(status)}
+                  </p>
                 </td>
-                <td className="text-end">
-                  <Button
-                    variant="ghost"
-                    onClick={async (e) => {
-                      e.stopPropagation();
-                      setInvoice(await getSaleInvoice({ data: { id: s.id as number } }));
-                    }}
-                  >
-                    {tr("printInvoice")}
-                  </Button>
-                </td>
+                {seeProfit ? <td><Money value={s.profit} /></td> : null}
+                <td><RowActions kind="Sale" id={s.id} replaces={s.replaces_id} onCorrect={() => setSale(s)} onDone={load} /></td>
               </tr>
               );
             })}
@@ -135,192 +138,89 @@ function SalesInner() {
           }}
         />
       ) : null}
-      <Modal open={open === "s"} onOpenChange={(o) => !o && setOpen(null)} title={tr("localSale")}>
-        <SaleForm
-          selectedBag={selectedBag}
-          bagTypeId={bagTypeId}
-          setBagTypeId={setBagTypeId}
-          onDone={async () => {
-            setOpen(null);
-            await load();
-          }}
-        />
-      </Modal>
-      <Modal open={open === "p"} onOpenChange={(o) => !o && setOpen(null)} title={tr("receipt")}>
-        <form
-          className="form-grid"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            const fd = new FormData(e.currentTarget);
-            try {
-              await saveCustomerPayment({
-                data: {
-                  docDate: String(fd.get("docDate")),
-                  customerId: Number(fd.get("customerId")),
-                  amount: String(fd.get("amount")),
-                  paymentMethod: String(fd.get("paymentMethod")) as CashMethod,
-                  notes: "",
-                  clientNonce: nonce(),
-                },
-              });
-              toast.success(tr("success"));
-              setOpen(null);
+      {data?.payments.length ? (
+        <Card className="overflow-x-auto">
+          <h2 className="mb-3 font-medium">{tr("customerReceipts")}</h2>
+          <table className="w-full text-sm">
+            <tbody>
+              {data.payments.map((p) => (
+                <tr key={p.id} className="border-t border-line">
+                  <td>{p.doc_date.slice(0, 10)}</td>
+                  <td>{p.customer}</td>
+                  <td><Money value={p.amount} /></td>
+                  <td>{methodName(tr, p.payment_method)}</td>
+                  <td><RowActions kind="CustomerPayment" id={p.id} onCorrect={() => setReceipt(p)} onDone={load} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      ) : null}
+      <Modal open={sale != null} onOpenChange={(o) => !o && setSale(null)} title={sale === "new" ? tr("localSale") : `${tr("correct")} #${sale?.id ?? ""}`}>
+        {sale ? (
+          <SaleForm
+            correct={sale === "new" ? undefined : sale}
+            onDone={async () => {
+              setSale(null);
               await load();
-            } catch (err) {
-              toast.error(err instanceof Error ? err.message : "Error");
-            }
-          }}
-        >
-          <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={todayISO()} /></Field>
-          <Field label={tr("customer")}>
-            <Select name="customerId">{(boot?.customers ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select>
-          </Field>
-          <Field label={tr("amount")}><Input name="amount" /></Field>
-          <Field label={tr("paymentMethod")}>
-            <Select name="paymentMethod">
-              {methodOptions(tr)}
-            </Select>
-          </Field>
-          <div className="form-actions"><Button type="submit">{tr("confirm")}</Button></div>
-        </form>
+            }}
+          />
+        ) : null}
+      </Modal>
+      <Modal open={receipt != null} onOpenChange={(o) => !o && setReceipt(null)} title={tr("receipt")}>
+        {receipt ? (
+          <ReceiptForm
+            correct={receipt === "new" ? undefined : receipt}
+            onDone={async () => {
+              setReceipt(null);
+              await load();
+            }}
+          />
+        ) : null}
       </Modal>
     </PageStack>
   );
 }
 
-function SaleForm({
-  selectedBag,
-  bagTypeId,
-  setBagTypeId,
-  onDone,
-}: {
-  selectedBag: { id: number; weight_kg: string; unit_price: string; name_en: string; name_ar: string } | undefined;
-  bagTypeId: number;
-  setBagTypeId: (n: number) => void;
-  onDone: () => void;
-}) {
-  const { tr, boot, lang } = usePlant();
-  const bagTypes = (boot?.bagTypes ?? []).filter((b) => b.code !== "small_dust");
-  const grades = (boot?.grades ?? []).filter((g) => g.code !== "fines");
-  const [gradeId, setGradeId] = useState<number>(grades[0]?.id ?? 0);
-  const [qty, setQty] = useState("100");
-  const [unitPrice, setUnitPrice] = useState(
-    selectedBag?.unit_price && Number(selectedBag.unit_price) > 0 ? String(selectedBag.unit_price) : "250.00",
-  );
-  const [amountPaid, setAmountPaid] = useState("0.00");
-  const [method, setMethod] = useState<PayMethod | "Mixed">("CreditOnAccount");
-  const [paidWallet, setPaidWallet] = useState<Wallet>("Vault");
-  const [stock, setStock] = useState<number | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  const weight = String(selectedBag?.weight_kg ?? "20.000");
-  const siftRate = String((boot?.company as { sift_percent?: string; sift_per_10?: string } | null)?.sift_percent ?? "15.00");
-  const yardQ = Number(qty) || 0;
-  const dustQ = dustBagsFor(yardQ, siftRate);
-  const goodQ = Math.max(0, yardQ - dustQ);
-
-  useEffect(() => {
-    if (selectedBag?.unit_price && Number(selectedBag.unit_price) > 0) {
-      setUnitPrice(String(selectedBag.unit_price));
-    }
-  }, [selectedBag]);
-
-  useEffect(() => {
-    if (!gradeId) return;
-    void getBagStock({ data: { gradeId, bagWeightKg: weight } })
-      .then((r) => setStock(r.bags))
-      .catch(() => setStock(null));
-  }, [gradeId, weight]);
-
-  useEffect(() => {
-    const paid = Number(amountPaid);
-    setMethod(paid > 0 ? "CashVault" : "CreditOnAccount");
-  }, [amountPaid]);
-
+function ReceiptForm({ correct, onDone }: { correct?: Receipt; onDone: () => void }) {
+  const { tr, boot } = usePlant();
+  const { busy, save } = useSave();
+  const [clientNonce] = useState(nonce);
   return (
     <form
       className="form-grid"
-      onKeyDown={onEnterNext}
-      onSubmit={async (e) => {
+      onSubmit={(e) => {
         e.preventDefault();
         const fd = new FormData(e.currentTarget);
-        const quantityBags = Number(qty);
-        if (stock != null && quantityBags > stock) {
-          toast.error(tr("insufficientWood").replace("wood", "bags"));
-          return;
-        }
-        setBusy(true);
-        try {
-          const r = await saveSale({
+        void save(async () => {
+          await saveCustomerPayment({
             data: {
               docDate: String(fd.get("docDate")),
               customerId: Number(fd.get("customerId")),
-              gradeId,
-              bagWeightKg: weight,
-              quantityBags,
-              unitPrice,
-              amountPaid,
-              paymentMethod: method,
-              paidWallet: method === "Mixed" ? paidWallet : undefined,
-              notes: "",
-              clientNonce: nonce(),
+              amount: String(fd.get("amount")),
+              paymentMethod: String(fd.get("paymentMethod")) as CashMethod,
+              notes: String(fd.get("notes") ?? ""),
+              clientNonce,
+              corrects: correct?.id,
             },
           });
-          toast.success(`${tr("success")} ${displayMoney(r.revenue)}`);
+          toast.success(tr("success"));
           onDone();
-        } catch (err) {
-          toast.error(err instanceof Error ? err.message : "Error");
-        } finally {
-          setBusy(false);
-        }
+        });
       }}
     >
-      <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={todayISO()} /></Field>
+      <CorrectNote show={correct != null} />
+      <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={correct?.doc_date.slice(0, 10) ?? todayISO()} /></Field>
       <Field label={tr("customer")}>
-        <Select name="customerId">{(boot?.customers ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select>
-      </Field>
-      <Field label={tr("grade")}>
-        <Select value={String(gradeId)} onChange={(e) => setGradeId(Number(e.target.value))}>
-          {grades.map((g) => <option key={g.id} value={g.id}>{locName(lang, g)}</option>)}
+        <Select name="customerId" defaultValue={correct ? String(correct.customer_id) : undefined}>
+          {(boot?.customers ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </Select>
       </Field>
-      <Field label={tr("bagType")}>
-        <Select value={String(bagTypeId)} onChange={(e) => setBagTypeId(Number(e.target.value))}>
-          {bagTypes.map((b) => (
-            <option key={b.id} value={b.id}>
-              {locName(lang, b)} · {weightLabel(b.weight_kg, "kg", tr("kg"), tr("ton"))}
-            </option>
-          ))}
-        </Select>
-      </Field>
-      <Field label={tr("yardBagsPulled")}>
-        <Input value={qty} onChange={(e) => setQty(e.target.value)} inputMode="numeric" />
-      </Field>
-      <p className="text-sm text-ink-soft">
-        {tr("bagsAvailable")}: {stock == null ? "…" : stock}
-      </p>
-      <p className="span-all text-sm text-ink-soft">
-        {tr("invoiceBags")} {goodQ} · {tr("dustPlus")} {dustQ}
-        {selectedBag ? ` (${weightLabel(dustQ * Number(selectedBag.weight_kg || 0), "kg", tr("kg"), tr("ton"))})` : ""} · {tr("dustAutoHint").replace("{rate}", String(Number(siftRate)))}
-      </p>
-      <Field label={tr("unitPrice")}>
-        <Input value={unitPrice} onChange={(e) => setUnitPrice(e.target.value)} inputMode="decimal" />
-      </Field>
-      <Field label={tr("amountPaid")}>
-        <Input value={amountPaid} onChange={(e) => setAmountPaid(e.target.value)} inputMode="decimal" />
-      </Field>
+      <Field label={tr("amount")}><Input name="amount" inputMode="decimal" defaultValue={correct?.amount} required /></Field>
       <Field label={tr("paymentMethod")}>
-        <Select value={method} onChange={(e) => setMethod(e.target.value as typeof method)}>
-          {methodOptions(tr, ["CreditOnAccount", "Mixed"])}
-        </Select>
+        <Select name="paymentMethod" defaultValue={correct?.payment_method ?? "CashVault"}>{methodOptions(tr)}</Select>
       </Field>
-      {method === "Mixed" ? (
-        <Field label={tr("paidInto")}>
-          <Select value={paidWallet} onChange={(e) => setPaidWallet(e.target.value as Wallet)}>
-            {walletOptions(tr)}
-          </Select>
-        </Field>
-      ) : null}
+      <Field label={tr("notes")}><Input name="notes" defaultValue={correct?.notes} /></Field>
       <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
     </form>
   );
@@ -338,10 +238,10 @@ function InvoicePrint({
   const company = doc.company;
   if (!sale || !company) return null;
   const slogan = company.slogan_en;
-  const bags = Number(sale.quantity_bags);
-  const lineTotal = bagsTimesPrice(bags, parseCents(sale.unit_price));
+  const lineTotal = parseCents(sale.revenue);
   const paid = parseCents(sale.amount_paid);
   const due = lineTotal - paid;
+  const byKilo = sale.average_bag_kg != null || Number(sale.bag_weight_kg) === 1;
   return (
     <Card className="print-sheet">
       <div className="flex justify-between gap-4">
@@ -365,15 +265,17 @@ function InvoicePrint({
             <th>{tr("category")}</th>
             <th>{tr("bagWeight")}</th>
             <th>{tr("bags")}</th>
-            <th>{tr("unitPrice")}</th>
+            {byKilo ? <th>{tr("kilos")}</th> : null}
+            <th>{byKilo ? tr("pricePerKg") : tr("unitPrice")}</th>
             <th>{tr("lineTotal")}</th>
           </tr>
         </thead>
         <tbody>
           <tr className="border-t border-line">
             <td>{lang === "ar" ? sale.grade_ar : sale.grade}</td>
-            <td><WeightPair kg={sale.bag_weight_kg} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
-            <td className="tabular">{sale.quantity_bags}</td>
+            <td><WeightPair kg={sale.average_bag_kg ?? sale.bag_weight_kg} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
+            <td className="tabular">{byKilo ? (sale.bag_count ?? "—") : sale.quantity_bags}</td>
+            {byKilo ? <td className="tabular">{sale.quantity_bags}</td> : null}
             <td><Money value={sale.unit_price} /></td>
             <td><Money value={formatCents(lineTotal)} /></td>
           </tr>
@@ -410,12 +312,11 @@ function SaleSheet({
 }) {
   const { tr } = usePlant();
   const sale = doc.sale;
-  const bags = sale ? Number(sale.quantity_bags) : 0;
-  const total = sale ? bagsTimesPrice(bags, parseCents(sale.unit_price)) : 0n;
+  const total = sale ? parseCents(sale.revenue) : 0n;
   const paid = sale ? parseCents(sale.amount_paid) : 0n;
   const remaining = total - paid;
   const [amount, setAmount] = useState(() => (remaining > 0n ? formatCents(remaining) : ""));
-  const [busy, setBusy] = useState(false);
+  const { busy, save } = useSave();
   useEffect(() => {
     setAmount(remaining > 0n ? formatCents(remaining) : "");
   }, [sale?.id, sale?.amount_paid, remaining]);
@@ -427,7 +328,10 @@ function SaleSheet({
         <div className="split-row">
           <div>
             <p className="text-sm text-ink-soft">{sale.customer}</p>
-            <p className="text-sm text-ink-faint">{String(sale.doc_date).slice(0, 10)} · {sale.quantity_bags} {tr("bags")}</p>
+            <p className="text-sm text-ink-faint">
+              {String(sale.doc_date).slice(0, 10)} · {sale.bag_count ? `${sale.bag_count} ${tr("bags")} · ` : ""}
+              {sale.quantity_bags} {Number(sale.bag_weight_kg) === 1 ? tr("kg") : tr("bags")}
+            </p>
             <p className="mt-1 text-sm">{tr("unitPrice")}: <Money value={sale.unit_price} /></p>
             <p className="text-sm">{tr("invoiceTotal")}: <Money value={formatCents(total)} /></p>
           </div>
@@ -457,6 +361,7 @@ function SaleSheet({
                 <td><Money value={p.amount} /></td>
                 <td>{walletName(tr, p.wallet)}</td>
                 <td className="text-ink-soft">{p.notes}</td>
+                <td>{p.with_sale ? null : <RowActions kind="SalePayment" id={p.id} onDone={onPaid} />}</td>
               </tr>
             ))}
           </tbody>
@@ -464,11 +369,10 @@ function SaleSheet({
         {remaining > 0n ? (
           <form
             className="form-grid border-t border-line pt-5"
-            onSubmit={async (e) => {
+            onSubmit={(e) => {
               e.preventDefault();
               const fd = new FormData(e.currentTarget);
-              setBusy(true);
-              try {
+              void save(async () => {
                 await saveSalePayment({
                   data: {
                     saleId: sale.id,
@@ -481,11 +385,7 @@ function SaleSheet({
                 });
                 toast.success(tr("success"));
                 onPaid();
-              } catch (err) {
-                toast.error(err instanceof Error ? err.message : "Error");
-              } finally {
-                setBusy(false);
-              }
+              });
             }}
           >
             <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={todayISO()} /></Field>

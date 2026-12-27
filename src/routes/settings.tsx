@@ -2,7 +2,7 @@ import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { RatesPanel } from "@/components/rates-panel";
 import { Button, Card, Field, Input, PageHead, PageStack, backupFileName, confirmAction, downloadText } from "@/components/ui";
-import { backupJson, backupToFolder, closeFiscalPeriod, getDesktopInfo, getInvariants, listFiscalPeriods, reopenFiscalPeriod, resetDemoBooks, restoreJson, reversePlantDocument, saveSettings, zeroAllBooks } from "@/lib/plant/api";
+import { backupJson, backupToFolder, closeFiscalPeriod, getDesktopInfo, getInvariants, listFiscalPeriods, reopenFiscalPeriod, resetDemoBooks, restoreJson, saveSettings, zeroAllBooks } from "@/lib/plant/api";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -24,10 +24,6 @@ function Inner() {
   const [periods, setPeriods] = useState<{ id: number; code: string; status: string }[]>([]);
   const [periodId, setPeriodId] = useState("");
   const [reopenReason, setReopenReason] = useState("");
-  const [revType, setRevType] = useState("WoodDelivery");
-  const [revId, setRevId] = useState("");
-  const [revDate, setRevDate] = useState("");
-  const [revReason, setRevReason] = useState("");
   const [checks, setChecks] = useState<{ id: string; ok: boolean; detail: string }[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [desk, setDesk] = useState<Awaited<ReturnType<typeof getDesktopInfo>> | null>(null);
@@ -264,38 +260,6 @@ function Inner() {
               toast.error(err instanceof Error ? err.message : "Error");
             } finally { setBusy(false); }
           }}>{tr("reopenPeriod")}</Button>
-        </div>
-        <h2 className="mt-6 font-medium">{tr("reverseDocument")}</h2>
-        <p className="mt-1 text-sm text-ink-soft">{tr("reverseHint")}</p>
-        <div className="form-stack mt-3">
-          <Field label={tr("document")}>
-            <select className="input" value={revType} onChange={(e) => setRevType(e.target.value)}>
-              <option value="WoodDelivery">{tr("delivery")}</option>
-              <option value="Sale">{tr("localSale")}</option>
-              <option value="SupplierPayment">{tr("supplierPay")}</option>
-              <option value="CustomerPayment">{tr("receipt")}</option>
-            </select>
-          </Field>
-          <Field label="ID"><Input value={revId} onChange={(e) => setRevId(e.target.value)} inputMode="numeric" /></Field>
-          <Field label={tr("docDate")}><Input type="date" value={revDate} onChange={(e) => setRevDate(e.target.value)} /></Field>
-          <Field label={tr("reopenReason")}><Input value={revReason} onChange={(e) => setRevReason(e.target.value)} /></Field>
-          <Button variant="danger" disabled={busy || !revId || !revDate || !revReason.trim()} onClick={async () => {
-            if (!confirmAction(tr("confirmReverse"))) return;
-            setBusy(true);
-            try {
-              await reversePlantDocument({
-                data: {
-                  sourceType: revType as "WoodDelivery" | "Sale" | "SupplierPayment" | "CustomerPayment",
-                  sourceId: Number(revId),
-                  docDate: revDate,
-                  reason: revReason.trim(),
-                },
-              });
-              toast.success(tr("success"));
-            } catch (err) {
-              toast.error(err instanceof Error ? err.message : "Error");
-            } finally { setBusy(false); }
-          }}>{tr("reverseDocument")}</Button>
         </div>
       </Card>
       ) : null}

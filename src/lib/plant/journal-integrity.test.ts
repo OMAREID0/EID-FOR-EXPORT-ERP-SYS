@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { makeTestDb } from "./test-db.ts";
 import { PlantError } from "./errors.ts";
-import { postJournal, reverseJournal, reversePostedDocument, type JournalLine, type Q } from "./posting-core.ts";
+import {
+  accountBalance, postJournal, postTreasury, reverseEntries, reverseJournal, walletBalance, type JournalLine, type Q,
+} from "./posting.ts";
 import { ACCOUNTS } from "./types.ts";
 
 const makeDb = makeTestDb;
@@ -64,35 +66,17 @@ describe("posted journal integrity", () => {
     );
   });
 
-  it("reverses a wood delivery journal without a second reversal", async () => {
+  it("takes a document back with its cash, and only once", async () => {
     const { q } = await makeDb();
-    const id = await postJournal(q, {
-      sourceType: "WoodDelivery",
-      sourceId: 9,
-      docDate: "2026-03-06",
-      createdBy: "test",
-      memo: "wood",
-      lines: lines(),
-    });
-    const rev = await reversePostedDocument(q, {
-      sourceType: "WoodDelivery",
-      sourceId: 9,
-      docDate: "2026-03-07",
-      createdBy: "test",
-      reason: "wrong supplier",
-    });
-    assert.ok(rev > id);
-    await assert.rejects(
-      () =>
-        reversePostedDocument(q, {
-          sourceType: "WoodDelivery",
-          sourceId: 9,
-          docDate: "2026-03-08",
-          createdBy: "test",
-          reason: "again",
-        }),
-      (err: unknown) => err instanceof PlantError && err.code === "ALREADY_REVERSED",
-    );
+    const doc = { sourceType: "Expense", sourceId: 9, docDate: "2026-03-06", createdBy: "test" };
+    await postJournal(q, { ...doc, memo: "cash in", lines: lines() });
+    await postTreasury(q, { ...doc, direction: "Inflow", wallet: "Vault", amount: 1000n, description: "" });
+    const back = { ...doc, docDate: "2026-03-07", reason: "wrong amount" };
+    await reverseEntries(q, back);
+    await reverseEntries(q, back);
+    assert.equal(await accountBalance(q, ACCOUNTS.CashVault), 0n);
+    assert.equal((await q(`select 1 from journal_entries`)).length, 2);
+    assert.equal(await walletBalance(q, "Vault"), 0n);
   });
 
   it("rejects a posting into a hard-closed period", async () => {

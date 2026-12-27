@@ -172,7 +172,7 @@ describe("overhead, prices and the average bag", () => {
     assert.equal(await accountBalance(b.q, A.WIP), 0n);
     await assertBooksSurviveBackup(b.q);
 
-    await reopenBatch(b.q, { batchId: run.id, reason: "recount", userId: "test", docDate: "2026-04-02" });
+    await reopenBatch(b.q, { batchId: run.id, reason: "recount", userId: "test" });
     assert.equal(await accountBalance(b.q, A.OverheadVariance), 0n);
     assert.equal(await accountBalance(b.q, A.CharcoalInventory), 0n);
     assert.equal(await accountBalance(b.q, A.WIP), 10_000_00n);
@@ -208,7 +208,7 @@ describe("overhead, prices and the average bag", () => {
     const run = await b.start(1, [{ woodTypeId: b.lemon, tons: "10" }]);
     await b.finish(run.id, 100);
     const before = await costTrace(b.q, run.id);
-    for (const r of await b.q<{ id: number }>(`select id from dated_rates where kind <> 'AdminShare'`)) {
+    for (const r of await b.q<{ id: number }>(`select id from dated_rates where kind in ('MarketPrice', 'Overhead')`)) {
       await deleteRate(b.q, { id: r.id, createdBy: "test" });
     }
     assert.deepEqual(await costTrace(b.q, run.id), before);

@@ -1,11 +1,7 @@
-import {
-  costPerBag6,
-  formatCents,
-  formatRate6,
-  parseCents,
-} from "./decimal.ts";
+import { formatCents, parseCents, parseScaled, shareOfValue } from "./decimal.ts";
 import { assertDocumentDate } from "./dates.ts";
 import { PlantError } from "./errors.ts";
+import { chargeTakenBags, refreshLotRate, signedLine } from "./late-cost.ts";
 import { ACCOUNTS, type PaymentMethod, paymentWallet } from "./types.ts";
 import {
   type JournalLine,
@@ -19,22 +15,10 @@ import {
   postTreasury,
 } from "./posting-core.ts";
 
-async function addLotValue(q: Q, lotId: number, cents: bigint) {
-  const lot = await one<{ bags_remaining: string; value_piastres: string }>(
-    q,
-    `select bags_remaining::text as bags_remaining, value_piastres::text as value_piastres
-       from charcoal_lots where id = $1`,
-    [lotId],
-  );
-  const next = BigInt(lot.value_piastres) + cents;
-  const bags = Number(lot.bags_remaining);
-  const cpb = bags > 0 && next > 0n ? costPerBag6(next, bags) : 0n;
-  await q(
-    `update charcoal_lots set value_piastres = $2, cost_per_bag = $3 where id = $1`,
-    [lotId, next.toString(), formatRate6(cpb)],
-  );
-}
-
+/**
+ * A cost paid for bought charcoal after it came in, such as its transport. Bags still in the lot
+ * take their part. The part of bags already sold or sorted goes to cost of sales.
+ */
 export async function addPurchaseCost(
   q: Q,
   args: {
@@ -49,9 +33,10 @@ export async function addPurchaseCost(
   assertDocumentDate(args.docDate);
   const amt = parseCents(args.amount);
   if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
-  const lot = await one<{ id: number }>(
+  const lot = await one<{ id: number; original: string; remaining: string }>(
     q,
-    `select id from charcoal_lots where purchase_id = $1 order by id limit 1`,
+    `select id, bags_original::text as original, bags_remaining::text as remaining
+       from charcoal_lots where purchase_id = $1 and cancelled_on is null order by id limit 1 for update`,
     [args.purchaseId],
   );
   const wallet = paymentWallet(args.paymentMethod);
@@ -66,7 +51,16 @@ export async function addPurchaseCost(
      values ($1,$2,$3,$4,$5,$6,$7) returning id`,
     [args.purchaseId, lot.id, args.docDate, formatCents(amt), args.paymentMethod, args.description, args.createdBy],
   );
-  const lines: JournalLine[] = [{ account: ACCOUNTS.CharcoalInventory, debit: amt, credit: 0n }];
+  const source = { docDate: args.docDate, sourceType: "PurchaseCost", sourceId: row.id };
+  const made = parseScaled(lot.original, 3);
+  const left = parseScaled(lot.remaining, 3);
+  const kept = shareOfValue(amt, left < made ? left : made, made);
+  await q(`update charcoal_lots set value_piastres = value_piastres + $2::bigint where id = $1`, [lot.id, kept.toString()]);
+  await refreshLotRate(q, lot.id);
+  const lines: JournalLine[] = [
+    ...(kept !== 0n ? [signedLine(ACCOUNTS.CharcoalInventory, kept)] : []),
+    ...(await chargeTakenBags(q, source, { lotId: lot.id, amount: amt - kept, fromFactory: false })),
+  ];
   if (args.paymentMethod === "CreditOnAccount") {
     lines.push({ account: ACCOUNTS.AP, debit: 0n, credit: amt });
   } else {
@@ -74,25 +68,20 @@ export async function addPurchaseCost(
     lines.push(...cb.lines);
     if (cb.wallet) {
       await postTreasury(q, {
-        docDate: args.docDate,
+        ...source,
         direction: "Outflow",
         wallet: cb.wallet,
         amount: amt,
-        sourceType: "PurchaseCost",
-        sourceId: row.id,
         description: args.description || "Cost on purchased charcoal",
       });
     }
   }
   await postJournal(q, {
-    sourceType: "PurchaseCost",
-    sourceId: row.id,
-    docDate: args.docDate,
+    ...source,
     createdBy: args.createdBy,
     memo: "Cost on purchased charcoal",
     lines,
   });
-  await addLotValue(q, lot.id, amt);
   return { id: row.id, lotId: lot.id };
 }
 
@@ -147,6 +136,7 @@ export async function plantAlerts(q: Q) {
     `select id, chamber_id, yield_percent::text as yield_percent
        from production_batches
       where status = 'Closed' and yield_percent < $1::numeric
+        and (select count(*) from batch_species s where s.batch_id = production_batches.id) = 1
       order by id desc
       limit 8`,
     [settings.yield],
@@ -155,7 +145,7 @@ export async function plantAlerts(q: Q) {
     `select s.name, count(d.id)::int as deliveries,
             coalesce(avg(d.price_per_ton),0)::text as avg_price
        from suppliers s
-       join wood_deliveries d on d.supplier_id = s.id
+       join wood_deliveries d on d.supplier_id = s.id and d.reversed_on is null
       group by s.id, s.name
       order by s.name`,
   );

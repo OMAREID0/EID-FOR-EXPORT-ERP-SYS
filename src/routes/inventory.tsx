@@ -1,10 +1,14 @@
-import { AppShell } from "@/components/shell";
+import { CorrectNote, RowActions, SupplierField, errorText, useSave } from "@/components/form-kit";
+import { PackingPanel } from "@/components/packing-panel";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, CardGrid, DropItem, DropMenu, Field, Input, Modal, Money, PageHead, PageStack, Price, Select, WeightInput, WeightPair, confirmAction, nonce, todayISO } from "@/components/ui";
+import { AppShell } from "@/components/shell";
+import { Button, Card, CardGrid, DateInput, DropItem, DropMenu, Field, Input, Modal, Money, PageHead, PageStack, Price, Select, WeightInput, WeightPair, confirmAction, nonce, todayISO } from "@/components/ui";
 import { methodOptions, type PayMethod } from "@/components/wallet-options";
-import { listInventory, removeBagType, saveBagType, saveCharcoalPurchase } from "@/lib/plant/api";
+import { getBagStock, listInventory, listPacking, removeBagType, saveBagType, saveCharcoalCount, saveCharcoalPurchase, saveLotToPacking } from "@/lib/plant/api";
+import { displayMoney } from "@/lib/plant/decimal";
 import { locName } from "@/lib/plant/i18n";
-import { kgInputToKg } from "@/lib/plant/units";
+import { KILO_BAG, SORTED_GRADES, isSortedGrade } from "@/lib/plant/types";
+import { kgInputToKg, typedNumber, weightLabel } from "@/lib/plant/units";
 import { cn } from "@/lib/utils";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
@@ -22,6 +26,9 @@ type BagTypeRow = {
 };
 
 type LotFilter = { kg: string } | null;
+type Stock = Awaited<ReturnType<typeof listInventory>>;
+type Purchase = Stock["purchases"][number];
+type Lot = Stock["charcoal"][number];
 
 function Page() {
   return (
@@ -33,9 +40,12 @@ function Page() {
 
 function Inv() {
   const { tr, allow, lang, boot, reload } = usePlant();
-  const [data, setData] = useState<Awaited<ReturnType<typeof listInventory>> | null>(null);
+  const [data, setData] = useState<Stock | null>(null);
   const [editing, setEditing] = useState<BagTypeRow | "new" | null>(null);
-  const [buying, setBuying] = useState(false);
+  const [buying, setBuying] = useState<Purchase | "new" | null>(null);
+  const [counting, setCounting] = useState(false);
+  const [emptied, setEmptied] = useState<Lot | null>(null);
+  const [packingRefresh, setPackingRefresh] = useState(0);
   const [more, setMore] = useState(false);
   const [filter, setFilter] = useState<LotFilter>(null);
   async function load() {
@@ -46,20 +56,30 @@ function Inv() {
   }, []);
 
   const bagTypes = ((data?.bagTypes ?? boot?.bagTypes ?? []) as BagTypeRow[]).filter((b) => b.code !== "small_dust");
-  const lots = (data?.charcoal ?? []).filter((l) => String(l.grade_code) !== "fines");
+  const inStore = (data?.charcoal ?? []).filter((l) => l.grade_code !== "fines");
+  const lots = inStore.filter((l) => !isSortedGrade(l.grade_code));
+  const sorted = SORTED_GRADES.map((code) => {
+    const grade = (boot?.grades ?? []).find((g) => g.code === code);
+    const held = inStore.filter((l) => l.grade_code === code);
+    return {
+      code,
+      name: grade ? locName(lang, grade) : code,
+      kg: held.reduce((sum, l) => sum + l.bags_remaining, 0),
+      value: held.reduce((sum, l) => sum + Number(l.value ?? 0), 0),
+    };
+  });
   const typeStock = useMemo(() => {
     return bagTypes.map((b) => {
       const w = Number(b.weight_kg);
       const matching = lots.filter((l) => Number(l.bag_weight_kg) === w);
-      const bags = matching.reduce((s, l) => s + Number(l.bags_remaining ?? 0), 0);
-      const kg = matching.reduce((s, l) => s + Number(l.bags_remaining ?? 0) * Number(l.bag_weight_kg), 0);
+      const bags = matching.reduce((s, l) => s + l.bags_remaining, 0);
+      const kg = matching.reduce((s, l) => s + Number(l.tons_remaining) * 1000, 0);
       return { type: b, bags, kg };
     });
   }, [bagTypes, lots]);
   const shownLots = filter == null
-    ? lots
+    ? inStore
     : lots.filter((l) => Number(l.bag_weight_kg) === Number(filter.kg));
-  const siftRate = String((boot?.company as { sift_percent?: string } | null)?.sift_percent ?? "15.00");
 
   async function dropBagType(b: BagTypeRow): Promise<boolean> {
     const name = locName(lang, b);
@@ -79,24 +99,40 @@ function Inv() {
 
   return (
     <PageStack>
-      <PageHead
-        title={tr("charcoalBags")}
-        sub={tr("dustAutoHint").replace("{rate}", siftRate)}
-      >
-        {allow("sales") ? <Button onClick={() => setEditing("new")}>{tr("addBagType")}</Button> : null}
+      <PageHead title={tr("charcoalBags")}>
         {allow("sales") || allow("wood") ? (
+          <>
+            <Button onClick={() => setBuying("new")}>{tr("buyCharcoal")}</Button>
+            <Button variant="ghost" onClick={() => setCounting(true)}>{tr("countCharcoal")}</Button>
+          </>
+        ) : null}
+        {allow("sales") ? (
           <DropMenu label={tr("moreActions")} open={more} onOpenChange={setMore}>
             <DropItem
               onClick={() => {
                 setMore(false);
-                setBuying(true);
+                setEditing("new");
               }}
             >
-              {tr("buyCharcoal")}
+              {tr("addBagType")}
             </DropItem>
           </DropMenu>
         ) : null}
       </PageHead>
+
+      <h2 className="font-medium">{tr("sortedCharcoal")}</h2>
+      <CardGrid min="sm">
+        {sorted.map((g) => (
+          <Card key={g.code}>
+            <p className="font-display text-2xl tracking-tight">{g.name}</p>
+            <p className="mt-3 text-xs font-medium tracking-wide text-ink-faint uppercase">{tr("onHand")}</p>
+            <p className="mt-1 font-display text-xl"><WeightPair kg={g.kg} kgLabel={tr("kg")} tonLabel={tr("ton")} /></p>
+            {allow("seeCost") ? <p className="mt-2 text-xs text-ink-faint"><Money value={g.value.toFixed(2)} /></p> : null}
+          </Card>
+        ))}
+      </CardGrid>
+
+      <h2 className="font-medium">{tr("rawCharcoal")}</h2>
 
       <CardGrid min="sm">
         {typeStock.map(({ type: b, bags, kg }) => {
@@ -158,33 +194,43 @@ function Inv() {
         <table className="mt-4 w-full text-sm">
           <thead className="text-start text-ink-faint">
             <tr>
-              <th>Lot</th>
+              <th>{tr("lot")}</th>
               <th>{tr("grade")}</th>
               <th>{tr("weight")}</th>
               <th>{tr("bags")}</th>
               {allow("seeCost") ? <th>{tr("costPerBag")}</th> : null}
               {allow("seeCost") ? <th>{tr("onHandValue")}</th> : null}
+              <th />
             </tr>
           </thead>
           <tbody>
             {shownLots.map((l) => {
-              const cheap = allow("seeCost") && l.cost_per_bag != null && Number(l.cost_per_bag) < 10 && Number(l.cost_per_bag) > 0;
+              const byKilo = isSortedGrade(l.grade_code);
+              const cheap = !byKilo && l.cost_per_bag != null && Number(l.cost_per_bag) < 10 && Number(l.cost_per_bag) > 0;
+              const wholeBags = !byKilo && l.origin === "Purchase" && Number.isInteger(l.bags_remaining);
               return (
-              <tr key={l.id as number} className="border-t border-line">
-                <td>{String(l.id)}</td>
-                <td>{lang === "ar" ? String(l.grade_ar ?? l.grade) : String(l.grade)}</td>
-                <td><WeightPair kg={String(l.bag_weight_kg)} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
-                <td className="tabular">{String(l.bags_remaining)}</td>
-                {allow("seeCost") ? (
-                  <td>
-                    <span className="tabular">{String(l.cost_per_bag)}</span>
-                    {cheap ? <p className="text-xs text-warn">{tr("abnormalLotCost")}</p> : null}
+                <tr key={l.id} className="border-t border-line">
+                  <td>{l.id}</td>
+                  <td>{lang === "ar" ? l.grade_ar : l.grade}</td>
+                  <td>{byKilo ? tr("unitKg") : <WeightPair kg={l.bag_weight_kg} kgLabel={tr("kg")} tonLabel={tr("ton")} />}</td>
+                  <td className="tabular">
+                    {byKilo ? <WeightPair kg={l.bags_remaining} kgLabel={tr("kg")} tonLabel={tr("ton")} /> : l.bags_remaining}
                   </td>
-                ) : null}
-                {allow("seeCost") ? (
-                  <td className="tabular"><Money value={l.value} /></td>
-                ) : null}
-              </tr>
+                  {allow("seeCost") ? (
+                    <td>
+                      <Money value={l.cost_per_bag} />
+                      {cheap ? <p className="text-xs text-warn">{tr("abnormalLotCost")}</p> : null}
+                    </td>
+                  ) : null}
+                  {allow("seeCost") ? <td><Money value={l.value} /></td> : null}
+                  <td className="text-end">
+                    {wholeBags && allow("reopen") ? (
+                      <button type="button" className="min-h-11 text-sm underline-offset-2 hover:underline" onClick={() => setEmptied(l)}>
+                        {tr("wereEmptyBags")}
+                      </button>
+                    ) : null}
+                  </td>
+                </tr>
               );
             })}
           </tbody>
@@ -203,6 +249,7 @@ function Inv() {
                 <th>{tr("weight")}</th>
                 <th>{tr("bags")}</th>
                 {allow("seeCost") ? <th>{tr("amount")}</th> : null}
+                <th />
               </tr>
             </thead>
             <tbody>
@@ -213,13 +260,16 @@ function Inv() {
                   <td>{lang === "ar" ? p.grade_ar : p.grade}</td>
                   <td><WeightPair kg={String(p.bag_weight_kg)} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
                   <td className="tabular">{p.bags}</td>
-                  {allow("seeCost") ? <td className="tabular">{p.total_amount ?? "—"}</td> : null}
+                  {allow("seeCost") ? <td><Money value={p.total_amount} /></td> : null}
+                  <td><RowActions kind="CharcoalPurchase" id={p.id} replaces={p.replaces_id} onCorrect={() => setBuying(p)} onDone={load} /></td>
                 </tr>
               ))}
             </tbody>
           </table>
         </Card>
       ) : null}
+
+      <PackingPanel refresh={packingRefresh} />
 
       <Card className="overflow-x-auto">
         <h2 className="font-medium">{tr("chambers")}</h2>
@@ -269,18 +319,39 @@ function Inv() {
           }
         />
       </Modal>
-      <Modal
-        open={buying}
-        onOpenChange={(o) => !o && setBuying(false)}
-        title={tr("buyCharcoal")}
-      >
-        <BuyCharcoalForm
-          onDone={async () => {
-            setBuying(false);
-            await reload();
-            await load();
-          }}
-        />
+      <Modal open={buying != null} onOpenChange={(o) => !o && setBuying(null)} title={tr("buyCharcoal")}>
+        {buying ? (
+          <BuyCharcoalForm
+            correct={buying === "new" ? undefined : buying}
+            onDone={async () => {
+              setBuying(null);
+              await reload();
+              await load();
+            }}
+          />
+        ) : null}
+      </Modal>
+      <Modal open={counting} onOpenChange={setCounting} title={tr("countCharcoal")}>
+        {counting ? (
+          <CountForm
+            onDone={async () => {
+              setCounting(false);
+              await load();
+            }}
+          />
+        ) : null}
+      </Modal>
+      <Modal open={emptied != null} onOpenChange={(o) => !o && setEmptied(null)} title={tr("wereEmptyBags")}>
+        {emptied ? (
+          <EmptiedForm
+            lot={emptied}
+            onDone={async () => {
+              setEmptied(null);
+              setPackingRefresh((n) => n + 1);
+              await load();
+            }}
+          />
+        ) : null}
       </Modal>
     </PageStack>
   );
@@ -348,93 +419,174 @@ function trimKgInput(raw: string): string {
   return String(n);
 }
 
-function BuyCharcoalForm({ onDone }: { onDone: () => void }) {
+function BuyCharcoalForm({ correct, onDone }: { correct?: Purchase; onDone: () => void }) {
   const { tr, boot, lang } = usePlant();
+  const { busy, save } = useSave();
   const bagTypes = ((boot?.bagTypes ?? []) as BagTypeRow[]).filter((b) => b.code !== "small_dust");
   const grades = (boot?.grades ?? []).filter((g) => g.code !== "fines");
-  const suppliers = boot?.suppliers ?? [];
-  const [docDate, setDocDate] = useState(todayISO());
-  const [bagTypeId, setBagTypeId] = useState(bagTypes[0] ? String(bagTypes[0].id) : "");
-  const [gradeId, setGradeId] = useState(grades[0] ? String(grades[0].id) : "");
-  const [bags, setBags] = useState("10");
-  const [price, setPrice] = useState(bagTypes[0]?.unit_price ?? "0.00");
-
-  const selectedBag = bagTypes.find((b) => String(b.id) === bagTypeId);
+  const [clientNonce] = useState(nonce);
+  const [supplierId, setSupplierId] = useState(String(correct?.supplier_id ?? boot?.suppliers[0]?.id ?? ""));
+  const usual = bagTypes.find((b) => correct && Number(b.weight_kg) === Number(correct.bag_weight_kg)) ?? bagTypes[0];
+  const [bagTypeId, setBagTypeId] = useState(String(usual?.id ?? ""));
+  const [gradeId, setGradeId] = useState(String(correct?.grade_id ?? grades[0]?.id ?? ""));
+  const [quantity, setQuantity] = useState(correct ? String(correct.bags) : "");
+  const [price, setPrice] = useState(correct?.price_per_bag ?? "");
+  const byKilo = isSortedGrade(grades.find((g) => String(g.id) === gradeId)?.code ?? "");
+  const bag = bagTypes.find((b) => String(b.id) === bagTypeId);
+  const total = (typedNumber(quantity) || 0) * (typedNumber(price) || 0);
 
   return (
     <form
       className="form-grid"
-      onSubmit={async (e) => {
+      onSubmit={(e) => {
         e.preventDefault();
         const fd = new FormData(e.currentTarget);
-        const qty = Number(bags);
-        const weightKg = selectedBag?.weight_kg ?? "20";
-        try {
+        void save(async () => {
           await saveCharcoalPurchase({
             data: {
-              docDate,
-              supplierId: Number(fd.get("supplierId")),
+              docDate: String(fd.get("docDate")),
+              supplierId: Number(supplierId),
               gradeId: Number(gradeId),
-              bagWeightKg: kgInputToKg(trimKgInput(String(weightKg))),
-              bags: qty,
+              bagWeightKg: byKilo ? KILO_BAG : kgInputToKg(trimKgInput(String(bag?.weight_kg ?? "20"))),
+              bags: typedNumber(quantity),
               pricePerBag: price,
               paymentMethod: String(fd.get("paymentMethod")) as PayMethod,
               notes: String(fd.get("notes") ?? ""),
-              clientNonce: nonce(),
+              clientNonce,
+              corrects: correct?.id,
             },
           });
           toast.success(tr("success"));
           onDone();
-        } catch (err) {
-          toast.error(err instanceof Error ? err.message : "Error");
-        }
+        });
       }}
     >
-      <Field label={tr("docDate")}>
-        <Input type="date" value={docDate} onChange={(e) => setDocDate(e.target.value)} />
+      <CorrectNote show={correct != null} />
+      <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={correct?.doc_date.slice(0, 10) ?? todayISO()} /></Field>
+      <SupplierField value={supplierId} onChange={setSupplierId} />
+      <Field label={tr("grade")}><GradeSelect value={gradeId} onChange={setGradeId} /></Field>
+      {byKilo ? null : (
+        <Field label={tr("bagType")}>
+          <Select value={bagTypeId} onChange={(e) => setBagTypeId(e.target.value)}>
+            {bagTypes.map((b) => (
+              <option key={b.id} value={b.id}>{locName(lang, b)} · {weightLabel(b.weight_kg, "kg", tr("kg"), tr("ton"))}</option>
+            ))}
+          </Select>
+        </Field>
+      )}
+      <Field label={byKilo ? tr("qtyKg") : tr("qtyBags")}>
+        <Input value={quantity} onChange={(e) => setQuantity(e.target.value)} inputMode="decimal" required />
       </Field>
-      <Field label={tr("supplier")}>
-        <Select name="supplierId">
-          {suppliers.map((s) => (
-            <option key={s.id} value={s.id}>{s.name}</option>
-          ))}
-        </Select>
+      <Field label={byKilo ? tr("pricePerKg") : tr("bagPrice")}>
+        <Input value={price} onChange={(e) => setPrice(e.target.value)} inputMode="decimal" required />
       </Field>
-      <Field label={tr("bagType")}>
-        <Select
-          value={bagTypeId}
-          onChange={(e) => {
-            setBagTypeId(e.target.value);
-            const next = bagTypes.find((b) => String(b.id) === e.target.value);
-            if (next) setPrice(next.unit_price);
-          }}
-        >
-          {bagTypes.map((b) => (
-            <option key={b.id} value={b.id}>{locName(lang, b)}</option>
-          ))}
-        </Select>
-      </Field>
-      <Field label={tr("grade")}>
-        <Select value={gradeId} onChange={(e) => setGradeId(e.target.value)}>
-          {grades.map((g) => (
-            <option key={g.id} value={g.id}>{locName(lang, g)}</option>
-          ))}
-        </Select>
-      </Field>
-      <Field label={tr("qtyBags")}>
-        <Input value={bags} onChange={(e) => setBags(e.target.value)} inputMode="numeric" />
-      </Field>
-      <Field label={tr("bagPrice")}>
-        <Input value={price} onChange={(e) => setPrice(e.target.value)} inputMode="decimal" />
-      </Field>
+      <p className="span-all text-sm text-ink-soft">{tr("computedTotal")}: {displayMoney(total.toFixed(2))}</p>
       <Field label={tr("paymentMethod")}>
-        <Select name="paymentMethod">
-          <option value="CreditOnAccount">{tr("credit")}</option>
-          {methodOptions(tr)}
-        </Select>
+        <Select name="paymentMethod" defaultValue={correct?.payment_method ?? "CreditOnAccount"}>{methodOptions(tr, ["CreditOnAccount"])}</Select>
       </Field>
-      <Field label={tr("notes")}><Input name="notes" /></Field>
-      <div className="form-actions"><Button type="submit">{tr("confirm")}</Button></div>
+      <Field label={tr("notes")}><Input name="notes" defaultValue={correct?.notes} /></Field>
+      <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
+    </form>
+  );
+}
+
+/** Raw charcoal by its wood, and the four sorted grades. */
+function GradeSelect({ value, onChange }: { value: string; onChange: (id: string) => void }) {
+  const { tr, boot, lang } = usePlant();
+  const grades = (boot?.grades ?? []).filter((g) => g.code !== "fines");
+  return (
+    <Select value={value} onChange={(e) => onChange(e.target.value)}>
+      {grades.map((g) => (
+        <option key={g.id} value={g.id}>
+          {locName(lang, g)} · {isSortedGrade(g.code) ? tr("sortedCharcoal") : tr("rawCharcoal")}
+        </option>
+      ))}
+    </Select>
+  );
+}
+
+function CountForm({ onDone }: { onDone: () => Promise<void> }) {
+  const { tr, boot, lang } = usePlant();
+  const { busy, save } = useSave();
+  const bagTypes = ((boot?.bagTypes ?? []) as BagTypeRow[]).filter((b) => b.code !== "small_dust");
+  const grades = (boot?.grades ?? []).filter((g) => g.code !== "fines");
+  const [gradeId, setGradeId] = useState(String(grades.find((g) => g.code === "natural")?.id ?? grades[0]?.id ?? ""));
+  const [kg, setKg] = useState(String(bagTypes[0]?.weight_kg ?? "20.000"));
+  const [books, setBooks] = useState<number | null>(null);
+  const byKilo = isSortedGrade(grades.find((g) => String(g.id) === gradeId)?.code ?? "");
+  const bagWeightKg = byKilo ? KILO_BAG : kg;
+  useEffect(() => {
+    void getBagStock({ data: { gradeId: Number(gradeId), bagWeightKg } })
+      .then((r) => setBooks(r.bags))
+      .catch(() => setBooks(null));
+  }, [gradeId, bagWeightKg]);
+  return (
+    <form
+      className="form-grid"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const fd = new FormData(e.currentTarget);
+        void save(async () => {
+          const r = await saveCharcoalCount({
+            data: {
+              docDate: String(fd.get("docDate")),
+              gradeId: Number(gradeId),
+              bagWeightKg,
+              counted: String(fd.get("counted")),
+            },
+          });
+          toast.success(`${tr("lossOrGain")}: ${displayMoney(r.valueDifference)}`);
+          await onDone();
+        });
+      }}
+    >
+      <p className="span-all text-sm text-ink-soft">{tr("countCharcoalHint")}</p>
+      <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={todayISO()} /></Field>
+      <Field label={tr("grade")}><GradeSelect value={gradeId} onChange={setGradeId} /></Field>
+      {byKilo ? null : (
+        <Field label={tr("bagType")}>
+          <Select value={kg} onChange={(e) => setKg(e.target.value)}>
+            {bagTypes.map((b) => <option key={b.id} value={String(b.weight_kg)}>{locName(lang, b)}</option>)}
+          </Select>
+        </Field>
+      )}
+      <Field label={`${tr("countedNow")} (${byKilo ? tr("kg") : tr("bags")})`}><Input name="counted" inputMode="decimal" required /></Field>
+      <p className="span-all text-sm text-ink-soft">{tr("booksSay")}: {books ?? "…"} {byKilo ? tr("kg") : tr("bags")}</p>
+      <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
+    </form>
+  );
+}
+
+/** Empty bags could only be entered as charcoal in the old version. This puts one lot right. */
+function EmptiedForm({ lot, onDone }: { lot: Lot; onDone: () => Promise<void> }) {
+  const { tr } = usePlant();
+  const { busy, save } = useSave();
+  const [items, setItems] = useState<{ id: number; name: string }[]>([]);
+  useEffect(() => {
+    void listPacking()
+      .then((p) => setItems(p.items))
+      .catch((e) => toast.error(errorText(e)));
+  }, []);
+  return (
+    <form
+      className="form-grid"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const fd = new FormData(e.currentTarget);
+        void save(async () => {
+          await saveLotToPacking({ data: { lotId: lot.id, itemId: Number(fd.get("itemId")), docDate: String(fd.get("docDate")) } });
+          toast.success(tr("success"));
+          await onDone();
+        });
+      }}
+    >
+      <p className="span-all text-sm text-ink-soft">{tr("confirmEmptyBags")}</p>
+      <p className="span-all">{lot.bags_remaining} {tr("bags")} · <Money value={lot.value} /></p>
+      <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={todayISO()} /></Field>
+      <Field label={tr("emptyBags")}>
+        <Select name="itemId">{items.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}</Select>
+      </Field>
+      <div className="form-actions"><Button type="submit" disabled={busy || !items.length}>{tr("confirm")}</Button></div>
     </form>
   );
 }

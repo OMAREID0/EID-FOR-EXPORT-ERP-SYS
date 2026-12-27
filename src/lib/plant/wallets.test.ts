@@ -46,6 +46,7 @@ async function books() {
     exporter: await id(`insert into customers (name, customer_type) values ('Export buyer', 'Export') returning id`),
     worker: await id(`insert into workers (name, base_daily_rate) values ('W', 100) returning id`),
     grade: await id(`select id from charcoal_grades where code = 'lemon'`),
+    sorted: await id(`select id from charcoal_grades where code = 'natural'`),
     wood: await id(`select id from wood_types order by id limit 1`),
     category: await id(`select id from expense_categories where code = 'Fuel'`),
   };
@@ -121,12 +122,12 @@ describe("two banks, the vault and the shop box", () => {
       const { q } = b;
       const at = { ...by, docDate: "2026-03-02" };
       await postCharcoalPurchase(q, {
-        ...at, supplierId: b.supplier, gradeId: b.grade, bagWeightKg: "20.000", bags: 100, pricePerBag: "50",
+        ...at, supplierId: b.supplier, gradeId: b.sorted, bagWeightKg: "1.000", bags: 2000, pricePerBag: "2.50",
         paymentMethod: "CreditOnAccount",
       });
       const { id } = await createContainer(q, {
         ...at, customerId: b.exporter, containerNo: "C1", containerType: "20'", sealNo: "", booking: "", vesselBl: "",
-        loadingPort: "", dischargePort: "", incoterm: "FOB", laborNotes: "", sourceBagWeightKg: "20.000",
+        loadingPort: "", dischargePort: "", incoterm: "FOB", laborNotes: "",
         lines: [{ packSizeKg: "5.000", bags: 4, unitPrice: "100" }],
       });
       await postContainerCost(q, { ...at, shipmentId: id, kind: "Broker", amount: "200", paymentMethod: method });

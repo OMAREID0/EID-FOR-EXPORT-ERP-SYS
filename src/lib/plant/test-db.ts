@@ -6,6 +6,8 @@ import { dirname, join } from "node:path";
 import { afterEach } from "node:test";
 import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
+import { PGLITE_PARSERS } from "../db-parsers.ts";
+import { PlantError } from "./errors.ts";
 import type { Q } from "./posting-core.ts";
 
 // Some tests delete every scan. They must never reach the real Data/container-files folder.
@@ -32,7 +34,7 @@ async function migrate(): Promise<Blob | File> {
 
 export async function makeTestDb(): Promise<{ pg: PGlite; q: Q }> {
   migrated ??= migrate();
-  const pg = new PGlite({ loadDataDir: await migrated });
+  const pg = new PGlite({ loadDataDir: await migrated, parsers: PGLITE_PARSERS });
   open.push(pg);
   await pg.waitReady;
   const q: Q = async <T>(text: string, params: unknown[] = []) =>
@@ -63,4 +65,11 @@ export async function giveRates(q: Q, price = "100"): Promise<void> {
      union all select 'Overhead', '', '2026-01-01'::date, 0`,
     [price],
   );
+}
+
+/** As in the program, a refused document leaves nothing behind. */
+export async function assertRefused(q: Q, work: () => Promise<unknown>, code: string, text = ""): Promise<void> {
+  await q("begin");
+  await assert.rejects(work, (e: unknown) => e instanceof PlantError && e.code === code && e.message.includes(text));
+  await q("rollback");
 }

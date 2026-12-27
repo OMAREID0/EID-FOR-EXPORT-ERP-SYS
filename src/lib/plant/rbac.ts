@@ -109,6 +109,7 @@ export function navFor(role: Role): { to: string; key: string; child?: boolean }
     { to: "/attendance", key: "labor", need: "attendance" },
     { to: "/wood", key: "wood", need: "wood" },
     { to: "/inventory", key: "charcoalBags", need: ["chambers", "wood", "sales"] },
+    { to: "/sorting", key: "sorting", need: ["chambers", "wood"], child: true },
     { to: "/dust", key: "dust", need: ["chambers", "wood", "sales"], child: true },
     { to: "/sales", key: "sales", need: "sales" },
     { to: "/customers", key: "customers", need: "sales" },

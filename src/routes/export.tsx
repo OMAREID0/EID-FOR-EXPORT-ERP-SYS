@@ -1,4 +1,5 @@
 import { AppShell } from "@/components/shell";
+import { PackingPicker, type PackingRow, packingUses, useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import { Badge, Button, Card, DateInput, EmptyState, Field, Input, Modal, Money, PageHead, PageStack, Select, WeightPair, confirmAction, nonce, todayISO } from "@/components/ui";
 import { methodOptions, type PayMethod, walletName, walletOptions } from "@/components/wallet-options";
@@ -14,6 +15,7 @@ import {
   saveContainerHeader,
   saveContainerInvoice,
   saveContainerLines,
+  saveContainerPacking,
   saveDeleteContainer,
   saveDeleteContainerFile,
   saveExportPayment,
@@ -22,17 +24,16 @@ import {
 } from "@/lib/plant/api";
 import { bagsTimesPrice, formatCents, parseCents } from "@/lib/plant/decimal";
 import { locName } from "@/lib/plant/i18n";
-import { planPack } from "@/lib/plant/pack-math";
 import { weightLabel } from "@/lib/plant/units";
 import type { DictKey } from "@/lib/plant/i18n";
-import { CONTAINER_COST_KINDS, CONTAINER_FILE_TYPES, type ContainerCostKind, type ContainerFileType, type Wallet } from "@/lib/plant/types";
+import { CONTAINER_COST_KINDS, CONTAINER_FILE_TYPES, type ContainerCostKind, type ContainerFileType, EXPORT_GRADES, type Wallet } from "@/lib/plant/types";
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/export")({ component: Page });
 
-type PackDraft = { packSizeKg: string; bags: string; unitPrice: string; custom: boolean };
+type PackDraft = { packSizeKg: string; bags: string; unitPrice: string; custom: boolean; gradeId: number | null };
 
 function Page() {
   return (
@@ -43,12 +44,13 @@ function Page() {
 }
 
 function kindLabel(tr: (k: DictKey) => string, kind: string) {
-  const map: Record<string, "labor" | "thc" | "permit" | "localShipping" | "broker" | "other"> = {
+  const map: Record<string, DictKey> = {
     Labor: "labor",
     THC: "thc",
     Permit: "permit",
     LocalShipping: "localShipping",
     Broker: "broker",
+    Packing: "emptyBags",
     Other: "other",
   };
   return tr(map[kind] ?? "other");
@@ -157,14 +159,11 @@ function Inner() {
 }
 
 function NewContainerForm({ onDone }: { onDone: (id: number) => void }) {
-  const { tr, boot, lang, reload } = usePlant();
+  const { tr, boot, reload } = usePlant();
   const customers = boot?.customers ?? [];
-  const yardTypes = (boot?.bagTypes ?? []).filter((b) => b.code !== "small_dust");
-  const defaultSource = yardTypes.find((b) => Number(b.weight_kg) === 20) ?? yardTypes[0];
   const packSizes = boot?.packSizes ?? [];
-  const [sourceKg, setSourceKg] = useState(defaultSource?.weight_kg ?? "20.000");
   const [lines, setLines] = useState<PackDraft[]>([
-    { packSizeKg: packSizes[1]?.kg ?? "5.000", bags: "10", unitPrice: "0.00", custom: false },
+    { packSizeKg: packSizes[1]?.kg ?? "5.000", bags: "10", unitPrice: "0.00", custom: false, gradeId: null },
   ]);
   const [customerId, setCustomerId] = useState(customers[0]?.id ?? 0);
   const [showNew, setShowNew] = useState(false);
@@ -172,7 +171,6 @@ function NewContainerForm({ onDone }: { onDone: (id: number) => void }) {
   const [newPhone, setNewPhone] = useState("");
   const [newType, setNewType] = useState<"Local" | "Export">("Export");
   const [busy, setBusy] = useState(false);
-  const preview = useYardPreview(sourceKg, lines);
 
   useEffect(() => {
     if (customerId > 0) return;
@@ -242,7 +240,6 @@ function NewContainerForm({ onDone }: { onDone: (id: number) => void }) {
               loadingPort: String(fd.get("loadingPort") ?? ""),
               dischargePort: String(fd.get("dischargePort") ?? ""),
               incoterm: String(fd.get("incoterm") ?? "FOB"),
-              sourceBagWeightKg: sourceKg,
               laborNotes: String(fd.get("laborNotes") ?? ""),
               notes: "",
               lines: packed,
@@ -260,27 +257,24 @@ function NewContainerForm({ onDone }: { onDone: (id: number) => void }) {
     >
       <Field label={tr("packedDate")}><DateInput name="docDate" defaultValue={todayISO()} /></Field>
       <Field label={tr("customer")}>
-        <div className="flex gap-2">
-          <Select
-            className="min-w-0 flex-1"
-            value={customerId > 0 ? String(customerId) : ""}
-            onChange={(e) => setCustomerId(Number(e.target.value))}
-          >
-            {customers.length ? (
-              customers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} · {c.customer_type === "Export" ? tr("export") : tr("local")}
-                </option>
-              ))
-            ) : (
-              <option value="">{tr("addCustomerFirst")}</option>
-            )}
-          </Select>
-          <Button type="button" variant="ghost" onClick={() => setShowNew((v) => !v)}>
-            {tr("newCustomer")}
-          </Button>
-        </div>
+        <Select
+          value={customerId > 0 ? String(customerId) : ""}
+          onChange={(e) => setCustomerId(Number(e.target.value))}
+        >
+          {customers.length ? (
+            customers.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name} · {c.customer_type === "Export" ? tr("export") : tr("local")}
+              </option>
+            ))
+          ) : (
+            <option value="">{tr("addCustomerFirst")}</option>
+          )}
+        </Select>
       </Field>
+      <button type="button" className="span-all -mt-2 min-h-11 justify-self-end text-sm underline underline-offset-4" onClick={() => setShowNew((v) => !v)}>
+        {tr("newCustomer")}
+      </button>
       {showNew ? (
         <div className="span-all form-grid rounded-[var(--radius-md)] border border-line p-4">
           <Field label={tr("name")}>
@@ -306,27 +300,10 @@ function NewContainerForm({ onDone }: { onDone: (id: number) => void }) {
       <Field label={tr("sealNo")}><Input name="sealNo" /></Field>
       <Field label={tr("booking")}><Input name="booking" /></Field>
       <Field label={tr("vesselBl")}><Input name="vesselBl" /></Field>
-      <Field label={tr("sourceBags")}>
-        <Select value={sourceKg} onChange={(e) => setSourceKg(e.target.value)}>
-          {yardTypes.map((b) => (
-            <option key={b.id} value={b.weight_kg}>
-              {locName(lang, b)} · {weightLabel(b.weight_kg, "kg", tr("kg"), tr("ton"))}
-            </option>
-          ))}
-        </Select>
-      </Field>
       <div className="span-all">
         <PackGrid lines={lines} setLines={setLines} showPrice={false} />
       </div>
-      {preview ? (
-        <p className="span-all text-sm text-ink-soft">
-          {tr("willTake")} {preview.yardBags} × {weightLabel(preview.sourceKg, "kg", tr("kg"), tr("ton"))}
-          {" "}({weightLabel(preview.yardKg ?? preview.netKg, "kg", tr("kg"), tr("ton"))}) {tr("fromCharcoalBags")}
-          {" · "}{tr("packedGood")} {weightLabel(preview.netKg, "kg", tr("kg"), tr("ton"))}
-          {" · "}{tr("dustPlus")} {weightLabel(preview.dustKg ?? preview.dustBags, "kg", tr("kg"), tr("ton"))}
-          {preview.short ? <span className="ms-2 text-danger">{tr("yardShort")}</span> : null}
-        </p>
-      ) : null}
+      <NeedLine lines={lines} />
       <Field label={tr("laborNotes")}><Input name="laborNotes" /></Field>
       <div className="form-actions">
         <Button type="submit" disabled={busy || !(customerId > 0)}>{tr("confirm")}</Button>
@@ -344,13 +321,23 @@ function PackGrid({
   setLines: (n: PackDraft[]) => void;
   showPrice: boolean;
 }) {
-  const { tr, boot } = usePlant();
+  const { tr, boot, lang } = usePlant();
   const packSizes = boot?.packSizes ?? [];
+  const grades = EXPORT_GRADES.flatMap((code) => (boot?.grades ?? []).filter((g) => g.code === code));
   return (
     <div className="form-stack">
       <p className="text-sm font-medium">{tr("pack")}</p>
+      <p className="text-sm text-ink-soft">{tr("containerGradeHint")}</p>
       {lines.map((line, i) => (
         <div key={i} className="form-grid">
+          <Field label={tr("grade")}>
+            <Select
+              value={String(line.gradeId ?? grades[0]?.id ?? "")}
+              onChange={(e) => setLines(lines.map((l, n) => (n === i ? { ...l, gradeId: Number(e.target.value) } : l)))}
+            >
+              {grades.map((g) => <option key={g.id} value={g.id}>{locName(lang, g)}</option>)}
+            </Select>
+          </Field>
           <Field label={tr("packSize")}>
             <Select
               value={line.custom ? "custom" : line.packSizeKg}
@@ -418,7 +405,7 @@ function PackGrid({
         onClick={() =>
           setLines([
             ...lines,
-            { packSizeKg: packSizes[0]?.kg ?? "20.000", bags: "1", unitPrice: "0.00", custom: false },
+            { packSizeKg: packSizes[0]?.kg ?? "20.000", bags: "1", unitPrice: "0.00", custom: false, gradeId: null },
           ])
         }
       >
@@ -434,55 +421,66 @@ function packLines(lines: PackDraft[]) {
       packSizeKg: l.packSizeKg,
       bags: Number(l.bags),
       unitPrice: l.unitPrice || "0.00",
+      gradeId: l.gradeId,
     }))
     .filter((l) => Number.isFinite(l.bags) && l.bags > 0 && Number(l.packSizeKg) > 0);
 }
 
-function useYardPreview(sourceKg: string, lines: PackDraft[]) {
-  const { boot } = usePlant();
-  const rate = String((boot?.company as { sift_percent?: string } | null)?.sift_percent ?? "15.00");
+type Need = Awaited<ReturnType<typeof getContainerPreview>>;
+
+/** The kilograms of each grade a container takes, next to what the store has. */
+function useNeed(lines: PackDraft[]): Need | null {
   const packed = packLines(lines);
-  const packedKey = packed.map((l) => `${l.packSizeKg}:${l.bags}`).join("|");
-  const local = useMemo(() => {
-    if (!packed.length) return null;
-    try {
-      const plan = planPack({ lines: packed, sourceBagWeightKg: sourceKg, siftPercent: rate });
-      return {
-        netKg: Number(plan.netKgText),
-        yardBags: plan.yardBags,
-        dustBags: plan.dustBags,
-        dustKg: plan.dustKgText,
-        yardKg: plan.yardKgText,
-        sourceKg: plan.sourceKgText,
-        short: false,
-      };
-    } catch {
-      return null;
-    }
-  }, [packedKey, sourceKg, rate]);
-  const [server, setServer] = useState<Awaited<ReturnType<typeof getContainerPreview>> | null>(null);
+  const key = JSON.stringify(packed);
+  const [need, setNeed] = useState<Need | null>(null);
   useEffect(() => {
-    if (!packed.length) {
-      setServer(null);
+    let gone = false;
+    const wanted = JSON.parse(key) as typeof packed;
+    if (!wanted.length) {
+      setNeed(null);
       return;
     }
-    void getContainerPreview({ data: { sourceBagWeightKg: sourceKg, lines: packed } })
-      .then(setServer)
-      .catch(() => setServer(null));
-  }, [packedKey, sourceKg]);
-  if (server) {
-    return {
-      netKg: Number(server.netKg),
-      yardBags: server.yardBags,
-      dustBags: server.dustBags,
-      dustKg: server.dustKg,
-      yardKg: server.yardKg,
-      sourceKg: server.sourceKg,
-      short: Boolean(server.short),
+    void getContainerPreview({ data: { lines: wanted } })
+      .then((n) => !gone && setNeed(n))
+      .catch(() => !gone && setNeed(null));
+    return () => {
+      gone = true;
     };
-  }
-  return local;
+  }, [key]);
+  return need;
 }
+
+function NeedText({ need }: { need: Need | null }) {
+  const { tr, lang } = usePlant();
+  if (!need?.grades.length) return null;
+  const kg = (value: string) => weightLabel(value, "kg", tr("kg"), tr("ton"));
+  return (
+    <div className="span-all text-sm text-ink-soft">
+      {need.grades.map((g) => (
+        <p key={g.id}>
+          {locName(lang, g)}: {tr("needsKilos")} {kg(g.kg)} · {tr("onHand")} {kg(g.onHandKg)}
+        </p>
+      ))}
+      {need.short ? <p className="text-danger">{tr("notEnoughSorted")}</p> : null}
+    </div>
+  );
+}
+
+function NeedLine({ lines }: { lines: PackDraft[] }) {
+  return <NeedText need={useNeed(lines)} />;
+}
+
+const draftOf = (
+  packs: NonNullable<Awaited<ReturnType<typeof getContainer>>>["packs"],
+  sizes: { kg: string }[],
+): PackDraft[] =>
+  packs.map((p) => ({
+    packSizeKg: p.pack_size_kg,
+    bags: String(p.bags),
+    unitPrice: p.unit_price ?? "0.00",
+    custom: !sizes.some((s) => Number(s.kg) === Number(p.pack_size_kg)),
+    gradeId: p.grade_id,
+  }));
 
 function ContainerSheet({
   doc,
@@ -503,21 +501,14 @@ function ContainerSheet({
   const ship = doc.ship!;
   const preparing = ship.status === "Preparing";
   const headerEdit = preparing || (ship.status === "Shipped" && role === "Admin");
-  const [lines, setLines] = useState<PackDraft[]>(() =>
-    doc.packs.map((p) => ({
-      packSizeKg: p.pack_size_kg,
-      bags: String(p.bags),
-      unitPrice: p.unit_price ?? "0.00",
-      custom: !(boot?.packSizes ?? []).some((s) => Number(s.kg) === Number(p.pack_size_kg)),
-    })),
-  );
+  const [lines, setLines] = useState<PackDraft[]>(() => draftOf(doc.packs, boot?.packSizes ?? []));
   const [laborNotes, setLaborNotes] = useState(ship.labor_notes ?? "");
   const [sealNo, setSealNo] = useState(ship.seal_no ?? "");
   const [booking, setBooking] = useState(ship.booking_ref ?? "");
   const [vesselBl, setVesselBl] = useState(ship.vessel_bl ?? "");
   const [containerNo, setContainerNo] = useState(ship.container_number ?? "");
   const [busy, setBusy] = useState(false);
-  const preview = useYardPreview(ship.source_bag_weight_kg, lines);
+  const need = useNeed(preparing ? lines : []);
   const tare = Number(doc.company?.default_bag_tare_kg ?? 0.3);
   const packed = packLines(lines);
   const packBags = packed.reduce((s, l) => s + l.bags, 0);
@@ -529,14 +520,7 @@ function ContainerSheet({
   const remaining = total - paid;
 
   useEffect(() => {
-    setLines(
-      doc.packs.map((p) => ({
-        packSizeKg: p.pack_size_kg,
-        bags: String(p.bags),
-        unitPrice: p.unit_price ?? "0.00",
-        custom: !(boot?.packSizes ?? []).some((s) => Number(s.kg) === Number(p.pack_size_kg)),
-      })),
-    );
+    setLines(draftOf(doc.packs, boot?.packSizes ?? []));
     setLaborNotes(ship.labor_notes ?? "");
     setSealNo(ship.seal_no ?? "");
     setBooking(ship.booking_ref ?? "");
@@ -613,11 +597,6 @@ function ContainerSheet({
           <Field label={tr("vesselBl")}>
             <Input value={vesselBl} onChange={(e) => setVesselBl(e.target.value)} disabled={!headerEdit} />
           </Field>
-          <Field label={tr("sourceBags")}>
-            <p className="min-h-11 content-center text-sm">
-              <WeightPair kg={ship.source_bag_weight_kg} kgLabel={tr("kg")} tonLabel={tr("ton")} />
-            </p>
-          </Field>
           <Field label={tr("packedDate")}>
             <p className="min-h-11 content-center text-sm">{ship.doc_date}</p>
           </Field>
@@ -664,15 +643,7 @@ function ContainerSheet({
             <dd><WeightPair kg={grossKg} kgLabel={tr("kg")} tonLabel={tr("ton")} /></dd>
           </div>
         </dl>
-        {preview ? (
-          <p className="mt-3 text-sm text-ink-soft">
-            {tr("yardPreview")}: {tr("willTake")} {preview.yardBags} × {weightLabel(preview.sourceKg, "kg", tr("kg"), tr("ton"))}
-            {" "}({weightLabel(preview.yardKg ?? "", "kg", tr("kg"), tr("ton"))}) {tr("fromCharcoalBags")}
-            {" · "}{tr("packedGood")} {weightLabel(preview.netKg, "kg", tr("kg"), tr("ton"))}
-            {" · "}{tr("dustPlus")} {weightLabel(preview.dustKg ?? preview.dustBags, "kg", tr("kg"), tr("ton"))}
-            {preview.short ? <span className="ms-2 text-danger">{tr("yardShort")}</span> : null}
-          </p>
-        ) : null}
+        <div className="mt-3"><NeedText need={need} /></div>
         <Field label={tr("laborNotes")}>
           <Input value={laborNotes} onChange={(e) => setLaborNotes(e.target.value)} disabled={!preparing} />
         </Field>
@@ -688,6 +659,7 @@ function ContainerSheet({
           <h2 className="font-medium">{tr("otherCosts")}</h2>
           <CostTable costs={doc.costs} />
           <CostForm shipmentId={ship.id} onDone={onReload} />
+          <ContainerBagsForm shipmentId={ship.id} onDone={onReload} />
         </Card>
       ) : allow("seeMoney") && doc.costs.length ? (
         <Card>
@@ -718,7 +690,7 @@ function ContainerSheet({
         <Card>
           <div className="form-actions" style={{ justifyContent: "start" }}>
             <Button
-              disabled={busy || Boolean(preview?.short)}
+              disabled={busy || Boolean(need?.short)}
               onClick={async () => {
                 setBusy(true);
                 try {
@@ -1067,6 +1039,30 @@ function CostForm({ shipmentId, onDone }: { shipmentId: number; onDone: () => Pr
         <Input value={notes} onChange={(e) => setNotes(e.target.value)} required={kind === "Other"} />
       </Field>
       <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
+    </form>
+  );
+}
+
+/** Empty bags taken from stock for this container. */
+function ContainerBagsForm({ shipmentId, onDone }: { shipmentId: number; onDone: () => Promise<void> }) {
+  const { tr } = usePlant();
+  const { busy, save } = useSave();
+  const [rows, setRows] = useState<PackingRow[]>([]);
+  return (
+    <form
+      className="form-grid mt-4 border-t border-line pt-5"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save(async () => {
+          await saveContainerPacking({ data: { shipmentId, docDate: todayISO(), uses: packingUses(rows) } });
+          toast.success(tr("success"));
+          setRows([]);
+          await onDone();
+        });
+      }}
+    >
+      <PackingPicker rows={rows} onChange={setRows} />
+      {rows.length ? <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div> : null}
     </form>
   );
 }

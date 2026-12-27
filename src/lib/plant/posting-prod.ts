@@ -8,6 +8,7 @@ import {
   formatKg,
   formatPct4,
   formatRate6,
+  formatScaled,
   formatTons,
   parseCents,
   parseKg,
@@ -18,6 +19,9 @@ import {
   yieldPercent,
 } from "./decimal.ts";
 import { type StockMove, logCharcoalMoves } from "./charcoal-stock.ts";
+import { signedLine } from "./late-cost.ts";
+import { correctionDay } from "./periods.ts";
+import { usersOfCharcoal } from "./posting-buy.ts";
 import { assertDocumentDate, localTodayISO } from "./dates.ts";
 import { PlantError } from "./errors.ts";
 import { consumeWoodFifo } from "./fifo.ts";
@@ -47,6 +51,8 @@ import {
   postTreasury,
   tons,
 } from "./posting-core.ts";
+import { shareLineWages } from "./posting-labor.ts";
+import { type PackingUse, quotePacking, returnPacking, takePacking } from "./posting-packing.ts";
 
 /* ─────────────── production ─────────────── */
 
@@ -220,7 +226,16 @@ export async function startBatch(
     const count = await lastWoodCount(q, load.woodTypeId);
     if (!count) continue;
     if (count.docDate > args.startDocDate) countAgain = true;
-    if (count.docDate === args.startDocDate && count.toLoad < load.need) countAgain = true;
+    if (count.docDate !== args.startDocDate) continue;
+    // Every load typed after that count took part of the tons it left for the kilns.
+    const loaded = await one<{ t: string }>(
+      q,
+      `select coalesce(sum(s.tons), 0)::text as t
+         from batch_species s join production_batches b on b.id = s.batch_id
+        where s.wood_type_id = $1 and b.created_at_utc >= $2::timestamptz`,
+      [load.woodTypeId, count.typedAt],
+    );
+    if (count.toLoad < tons(loaded.t)) countAgain = true;
   }
   return { id: batch.id, fifoWoodCost: formatCents(fifoWoodCost), countAgain };
 }
@@ -233,6 +248,7 @@ export async function startLine(
   if (!args.chamberIds.length) throw new PlantError("VALIDATION", "Choose the kilns to start.");
   const runs = [];
   for (const chamberId of args.chamberIds) runs.push(await startBatch(q, { ...args, chamberId }));
+  await shareLineWages(q, { from: args.startDocDate, createdBy: args.createdBy });
   return { ids: runs.map((r) => r.id), countAgain: runs.some((r) => r.countAgain) };
 }
 
@@ -273,14 +289,108 @@ export async function setBatchStatus(
   }
   if (args.docDate) {
     assertDocumentDate(args.docDate);
-    if (args.docDate < b.start_doc_date.slice(0, 10)) {
-      throw new PlantError("INVALID_DATE", "This day is before the kiln was started.");
+    const [last] = await q<{ d: string }>(
+      `select max(doc_date)::text as d from batch_steps where batch_id = $1`,
+      [args.batchId],
+    );
+    if (args.docDate < (last?.d ?? b.start_doc_date).slice(0, 10)) {
+      throw new PlantError("INVALID_DATE", "This day is before the step that came before it.");
     }
     await noteStep(q, { ...args, docDate: args.docDate });
   }
   const chamberStatus: ChamberStatus = args.status;
   await q(`update production_batches set status = $2 where id = $1`, [args.batchId, args.status]);
   await q(`update chambers set status = $2 where id = $1`, [b.chamber_id, chamberStatus]);
+}
+
+/** Put the day of a step right. The steps stay in their order. The loading day belongs to the wood. */
+export async function setStepDate(q: Q, args: { batchId: number; status: BatchStatus; docDate: string; userId: string }) {
+  assertDocumentDate(args.docDate);
+  if (args.status === "Loading") {
+    throw new PlantError("VALIDATION", "The loading day cannot change here. Cancel the load and start the kiln again.");
+  }
+  const steps = await q<{ status: BatchStatus; doc_date: string }>(
+    `select status, doc_date::text as doc_date from batch_steps where batch_id = $1 for update`,
+    [args.batchId],
+  );
+  const place = (status: BatchStatus) => BATCH_FLOW.indexOf(status);
+  if (!steps.some((s) => s.status === args.status)) throw new PlantError("NOT_FOUND", "The kiln has not reached this step.", 404);
+  for (const s of steps) {
+    const day = s.doc_date.slice(0, 10);
+    const wrong = place(s.status) < place(args.status) ? day > args.docDate : place(s.status) > place(args.status) && day < args.docDate;
+    if (wrong) throw new PlantError("INVALID_DATE", `This would put the step on the wrong side of ${day}.`);
+  }
+  await q(`update batch_steps set doc_date = $3 where batch_id = $1 and status = $2`, [args.batchId, args.status, args.docDate]);
+  await audit(q, args.userId, "ProductionBatch", args.batchId, "Update", null, { step: args.status, docDate: args.docDate });
+}
+
+/**
+ * Take a load back out of a kiln, when the wrong wood or weight was typed. The wood returns to
+ * its own lots at its own cost. Refused while the run has costs of its own.
+ */
+export async function cancelLoad(q: Q, args: { batchId: number; userId: string }) {
+  const b = await loadBatch(q, args.batchId);
+  if (b.status === "Closed" || b.reopened) {
+    throw new PlantError("IMMUTABLE", "This run was finished, so its load cannot be cancelled.");
+  }
+  const costs = await q<{ id: number }>(
+    `select id from batch_direct_costs where batch_id = $1 and source_type <> 'Labor' and reversed_on is null`,
+    [args.batchId],
+  );
+  if (costs.length) throw new PlantError("HAS_COSTS", "This run already has costs. Cancel them first.");
+  const typed = await q<{ d: string }>(
+    `select distinct l.doc_date::text as d from daily_labor_logs l
+      where ('Kiln:' || $1::int::text) = any(string_to_array(l.targets, ',')) order by d`,
+    [args.batchId],
+  );
+  if (typed.length) {
+    throw new PlantError(
+      "HAS_COSTS",
+      `Wages of ${typed.map((t) => t.d.slice(0, 10)).join(", ")} were typed on this kiln. Change the work of those days first.`,
+    );
+  }
+  const from = b.start_doc_date.slice(0, 10);
+  const { date: docDate } = await correctionDay(q, from);
+  const layers = await q<{ wood_lot_id: number; tons: string; cost: string }>(
+    `select wood_lot_id, take_tons::text as tons, round(layer_cost * 100)::bigint::text as cost
+       from batch_wood_layers where batch_id = $1`,
+    [args.batchId],
+  );
+  for (const layer of layers) {
+    await q(
+      `update wood_lots set tons_remaining = tons_remaining + $2::numeric, value_piastres = value_piastres + $3::bigint
+        where id = $1`,
+      [layer.wood_lot_id, layer.tons, layer.cost],
+    );
+  }
+  const cost = layers.reduce((sum, l) => sum + BigInt(l.cost), 0n);
+  if (cost !== 0n) {
+    await postJournal(q, {
+      sourceType: "BatchLoadBack",
+      sourceId: args.batchId,
+      docDate,
+      createdBy: args.userId,
+      memo: `Load of batch ${args.batchId} cancelled`,
+      lines: [signedLine(ACCOUNTS.WoodInventory, cost), signedLine(ACCOUNTS.WIP, -cost)],
+    });
+  }
+  const woods = await q<{ wood_type_id: number }>(`select wood_type_id from batch_species where batch_id = $1`, [args.batchId]);
+  // Wages typed on the whole line go to its other kilns.
+  await shareLineWages(q, { from, createdBy: args.userId, without: args.batchId });
+  await q(`update daily_labor_logs set batch_id = null where batch_id = $1`, [args.batchId]);
+  await q(`update expenses_ledger set batch_id = null where batch_id = $1`, [args.batchId]);
+  for (const table of ["batch_direct_costs", "batch_steps", "batch_species", "batch_wood_layers"]) {
+    await q(`delete from ${table} where batch_id = $1`, [args.batchId]);
+  }
+  await q(`delete from production_batches where id = $1`, [args.batchId]);
+  await q(`update chambers set status = 'Available' where id = $1`, [b.chamber_id]);
+  await audit(q, args.userId, "ProductionBatch", args.batchId, "Cancel", b, null);
+  let countAgain = false;
+  for (const w of woods) {
+    const count = await lastWoodCount(q, w.wood_type_id);
+    if (count && count.docDate >= from) countAgain = true;
+  }
+  return { countAgain };
 }
 
 export async function setChamberMaintenance(
@@ -400,13 +510,17 @@ type BatchRow = {
   total_bags_produced: number | null;
   bag_weight_kg: string | null;
   average_bag_kg: string | null;
+  end_doc_date: string | null;
+  /** Finished once and opened again to put it right. */
+  reopened: boolean;
 };
 
 function loadBatch(q: Q, batchId: number) {
   return one<BatchRow>(
     q,
     `select status, chamber_id, start_doc_date::text as start_doc_date, wood_consumed_tons, fifo_wood_cost,
-            total_direct_cost, total_batch_cost, total_bags_produced, bag_weight_kg, average_bag_kg
+            total_direct_cost, total_batch_cost, total_bags_produced, bag_weight_kg, average_bag_kg,
+            end_doc_date::text as end_doc_date, reopened
        from production_batches where id = $1`,
     [batchId],
   );
@@ -428,7 +542,13 @@ type SpeciesPlan = {
   handOver: Cents | null;
 };
 
-type TypedRates = { overheadRate?: string; marketPrices?: { woodTypeId: number; price: string }[] };
+/** Typed on the finish form and not saved yet. */
+type TypedOnFinish = {
+  overheadRate?: string;
+  marketPrices?: { woodTypeId: number; price: string }[];
+  /** Empty bags taken from stock to pack this run. */
+  packing?: PackingUse[];
+};
 
 type ClosePlan = {
   woodTons: bigint;
@@ -450,8 +570,7 @@ async function planClose(
   q: Q,
   batchId: number,
   output: { bags: number; bagKg: bigint; averageKg: bigint; endDocDate: string },
-  /** Rates typed on the form and not saved yet. */
-  typed: TypedRates = {},
+  typed: TypedOnFinish = {},
 ): Promise<ClosePlan> {
   const b = await loadBatch(q, batchId);
   const rows = await q<{
@@ -470,14 +589,15 @@ async function planClose(
   const direct = (
     await q<{ v: string }>(
       `select coalesce(sum(amount), 0)::text as v from batch_direct_costs
-        where batch_id = $1 and source_type <> 'Overhead'`,
+        where batch_id = $1 and source_type <> 'Overhead' and reversed_on is null`,
       [batchId],
     )
   )[0]!;
   const woodTons = tons(b.wood_consumed_tons);
   const overheadRate = typed.overheadRate?.trim() || (await rateOn(q, "Overhead", "", output.endDocDate));
   const overhead = overheadRate == null ? 0n : timesRate(woodTons, 4, overheadRate);
-  const shared = money(direct.v) + overhead;
+  const allDirect = money(direct.v) + (await quotePacking(q, typed.packing ?? []));
+  const shared = allDirect + overhead;
   const weights = rows.map((r) => tons(r.tons));
   const sharedParts = allocateSigned(weights, shared);
   const bagParts = allocateByWeight(weights, BigInt(output.bags));
@@ -508,7 +628,7 @@ async function planClose(
     yield: woodTons > 0n && outputTons > 0n ? yieldPercent(outputTons, woodTons) : 0n,
     overheadRate,
     overhead,
-    direct: money(direct.v),
+    direct: allDirect,
     total: money(b.fifo_wood_cost) + shared,
     species,
   };
@@ -534,7 +654,7 @@ export async function previewCloseBatch(
     bagWeightKg?: string;
     averageBagKg?: string;
     endDocDate?: string;
-  } & TypedRates = {},
+  } & TypedOnFinish = {},
 ) {
   const b = await loadBatch(q, batchId);
   const bags = input.totalBags ?? b.total_bags_produced ?? 0;
@@ -542,9 +662,9 @@ export async function previewCloseBatch(
   const averageKg = input.averageBagKg?.trim() ? parseKg(input.averageBagKg) : bagKg;
   const endDocDate = input.endDocDate ?? localTodayISO();
   const plan = await planClose(q, batchId, { bags, bagKg, averageKg, endDocDate }, input);
-  const costs = await q<{ amount: string; description: string; source_type: string }>(
-    `select amount::text as amount, description, source_type from batch_direct_costs
-      where batch_id = $1 and source_type <> 'Overhead' order by id`,
+  const costs = await q<{ id: number; amount: string; description: string; source_type: string; source_id: number | null }>(
+    `select id, amount::text as amount, description, source_type, source_id from batch_direct_costs
+      where batch_id = $1 and source_type <> 'Overhead' and reversed_on is null order by id`,
     [batchId],
   );
   const limits = await yieldLimits(q);
@@ -552,10 +672,25 @@ export async function previewCloseBatch(
     `select bag_weight_kg::text as kg from production_batches
       where status = 'Closed' order by end_doc_date desc, id desc limit 1`,
   );
+  const steps = await q<{ status: BatchStatus; doc_date: string }>(
+    `select status, doc_date::text as doc_date from batch_steps where batch_id = $1 order by doc_date, id`,
+    [batchId],
+  );
   return {
     /** The bag size of the last finished run, offered first on the form. */
     usualBagKg: lastSize[0]?.kg ?? "20.000",
-    batch: { status: b.status, wood_consumed_tons: b.wood_consumed_tons, start_doc_date: b.start_doc_date.slice(0, 10) },
+    batch: {
+      status: b.status,
+      wood_consumed_tons: b.wood_consumed_tons,
+      start_doc_date: b.start_doc_date.slice(0, 10),
+      reopened: b.reopened,
+      /** What a run that was opened again was finished with, so the form starts from it. */
+      bags: b.total_bags_produced,
+      bagKg: b.bag_weight_kg,
+      averageBagKg: b.average_bag_kg,
+      endDate: b.end_doc_date?.slice(0, 10) ?? null,
+    },
+    steps: steps.map((s) => ({ status: s.status, docDate: s.doc_date.slice(0, 10) })),
     totalBags: bags,
     fifoWoodCost: b.fifo_wood_cost,
     directCost: formatCents(plan.direct),
@@ -579,7 +714,14 @@ export async function previewCloseBatch(
       marketPrice: s.price,
       internal: s.handOver == null ? null : formatCents(s.handOver - s.cost),
     })),
-    costs: costs.map((c) => ({ amount: c.amount, description: c.description, wage: c.source_type === "Labor" })),
+    costs: costs.map((c) => ({
+      amount: c.amount,
+      description: c.description,
+      wage: c.source_type === "Labor",
+      /** Set when the cost can be cancelled from the run. */
+      runCostId: c.source_type === "Direct" ? c.id : null,
+      expenseId: c.source_type === "Expense" ? c.source_id : null,
+    })),
   };
 }
 
@@ -643,8 +785,8 @@ export async function finishBatch(
     averageBagKg?: string;
     endDocDate: string;
     closedBy: string;
-    /** Typed on the form. Saved as dated rates from the closing day when they changed. */
-  } & TypedRates,
+    /** Prices typed on the form are saved as dated rates from the closing day when they changed. */
+  } & TypedOnFinish,
 ) {
   const b = await loadBatch(q, args.batchId);
   if (b.status === "Closed") throw new PlantError("IMMUTABLE", "Batch is already closed.");
@@ -674,11 +816,41 @@ export async function finishBatch(
     endDocDate: args.endDocDate,
   });
   await advanceBatchToUnloading(q, args.batchId, args.closedBy);
+  await packRun(q, { batchId: args.batchId, uses: args.packing ?? [], docDate: args.endDocDate, createdBy: args.closedBy });
   return closeBatch(q, {
     batchId: args.batchId,
     closedBy: args.closedBy,
     acceptAbnormalYield: true,
     endDocDate: args.endDocDate,
+  });
+}
+
+/** Empty bags used to pack a run are one of its costs. Reopening the run gives them back. */
+async function packRun(q: Q, args: { batchId: number; uses: PackingUse[]; docDate: string; createdBy: string }) {
+  if (!args.uses.length) return;
+  const source = { docDate: args.docDate, sourceType: "BatchPacking", sourceId: args.batchId };
+  const cost = await takePacking(q, source, "Kiln", args.uses);
+  if (cost === 0n) return;
+  await q(
+    `insert into batch_direct_costs
+      (batch_id, category_id, amount, payment_method, doc_date, description, source_type, created_by)
+     values ($1, (select id from expense_categories where code = 'Other' limit 1), $2, 'Stock', $3,
+             'Empty bags', 'Packing', $4)`,
+    [args.batchId, formatCents(cost), args.docDate, args.createdBy],
+  );
+  await q(`update production_batches set total_direct_cost = total_direct_cost + $2::numeric where id = $1`, [
+    args.batchId,
+    formatCents(cost),
+  ]);
+  await postJournal(q, {
+    ...source,
+    repeatable: true,
+    createdBy: args.createdBy,
+    memo: `Empty bags for batch ${args.batchId}`,
+    lines: [
+      { account: ACCOUNTS.WIP, debit: cost, credit: 0n },
+      { account: ACCOUNTS.PackingMaterials, debit: 0n, credit: cost },
+    ],
   });
 }
 
@@ -711,6 +883,18 @@ export async function closeBatch(
   }
   if (args.endDocDate < b.start_doc_date.slice(0, 10)) {
     throw new PlantError("INVALID_DATE", "This day is before the kiln was started.");
+  }
+  const later = await one<{ d: string | null }>(
+    q,
+    `select max(l.doc_date)::text as d from labor_shares s join daily_labor_logs l on l.id = s.log_id
+      where s.batch_id = $1 and l.doc_date > $2::date`,
+    [args.batchId, args.endDocDate],
+  );
+  if (later.d) {
+    throw new PlantError(
+      "LATER_WAGE",
+      `This run already has wages of ${later.d.slice(0, 10)}. Close it with that date or later, or change the work of that day first.`,
+    );
   }
   const bags = b.total_bags_produced ?? 0;
   if (bags < 1) throw new PlantError("INVALID_QTY", "Total bags produced must be at least 1.");
@@ -819,6 +1003,7 @@ export async function closeBatch(
         cost_per_bag = $7,
         accept_abnormal_yield = $8,
         overhead_rate = $9,
+        reopened = false,
         end_doc_date = $10,
         closed_at = now(),
         closed_by = $11
@@ -837,7 +1022,7 @@ export async function closeBatch(
       args.closedBy,
     ],
   );
-  await q(`update chambers set status = 'Available' where id = $1`, [b.chamber_id]);
+  if (!b.reopened) await q(`update chambers set status = 'Available' where id = $1`, [b.chamber_id]);
   if (plan.total !== 0n) {
     await postJournal(q, {
       sourceType: "BatchClose",
@@ -867,7 +1052,7 @@ async function assertCostLines(q: Q, batchId: number, b: BatchRow) {
     `select (select coalesce(sum(layer_cost), 0) from batch_wood_layers where batch_id = $1)::text as layers,
             (select coalesce(sum(wood_cost), 0) from batch_species where batch_id = $1)::text as species,
             (select coalesce(sum(tons), 0) from batch_species where batch_id = $1)::text as tons,
-            (select coalesce(sum(amount), 0) from batch_direct_costs where batch_id = $1)::text as directs`,
+            (select coalesce(sum(amount), 0) from batch_direct_costs where batch_id = $1 and reversed_on is null)::text as directs`,
     [batchId],
   );
   const wood = money(b.fifo_wood_cost);
@@ -882,88 +1067,114 @@ async function assertCostLines(q: Q, batchId: number, b: BatchRow) {
   }
 }
 
-/** Open a closed run again. Its lots are cancelled, and its overhead is taken back. */
+/**
+ * Open a finished run again. Its lots are cancelled, and its overhead and empty bags are taken
+ * back. The entries carry the date the run was finished, so the same month holds the hand-over
+ * and its undoing. When that month is closed, they go to the first day of the oldest open one.
+ * Counts of these bags are undone with it: the run will say how many there really were.
+ */
 export async function reopenBatch(
   q: Q,
-  args: { batchId: number; reason: string; userId: string; docDate: string },
+  args: { batchId: number; reason: string; userId: string },
 ) {
-  assertDocumentDate(args.docDate);
   if (!args.reason.trim()) throw new PlantError("REASON", "Reopen requires a reason.");
   const b = await loadBatch(q, args.batchId);
   if (b.status !== "Closed") throw new PlantError("NOT_CLOSED", "Only closed batches can be reopened.");
+  const { date: docDate } = await correctionDay(q, b.end_doc_date!.slice(0, 10));
   const lots = await q<{
     id: number;
     bags_original: string;
     bags_remaining: string;
     value_piastres: string;
     internal_piastres: string;
+    made_cost: string;
+    made_internal: string;
   }>(
-    `select id, bags_original::text as bags_original, bags_remaining::text as bags_remaining,
-            value_piastres::text as value_piastres, internal_piastres::text as internal_piastres
-       from charcoal_lots where batch_id = $1 and cancelled_on is null order by id for update`,
+    `select l.id, l.bags_original::text as bags_original, l.bags_remaining::text as bags_remaining,
+            l.value_piastres::text as value_piastres, l.internal_piastres::text as internal_piastres,
+            round((s.wood_cost + s.shared_cost) * 100)::bigint::text as made_cost,
+            coalesce((select sum(m.internal_piastres) from internal_moves m
+                       where m.lot_id = l.id and m.kind = 'HandOver'), 0)::text as made_internal
+       from charcoal_lots l
+       join batch_species s on s.batch_id = l.batch_id and s.wood_type_id = l.wood_type_id
+      where l.batch_id = $1 and l.cancelled_on is null order by l.id for update of l`,
     [args.batchId],
   );
-  if (lots.some((l) => parseScaled(l.bags_remaining, 3) !== parseScaled(l.bags_original, 3))) {
-    throw new PlantError(
-      "BAGS_SOLD",
-      "Reopen rejected: bags from this lot have already been sold or adjusted.",
-    );
+  const users = await usersOfCharcoal(q, lots.map((l) => l.id), { counts: false });
+  if (users) {
+    throw new PlantError("BAGS_SOLD", `Charcoal of this run was already used by ${users}, so it cannot be opened again.`);
   }
-  const open = await q<{ id: number }>(
-    `select id from production_batches where chamber_id = $1 and status <> 'Closed'`,
-    [b.chamber_id],
-  );
-  if (open[0]) throw new PlantError("CHAMBER_BUSY", "Chamber already has an open batch.");
 
-  const value = lots.reduce((sum, l) => sum + BigInt(l.value_piastres), 0n);
-  await logCharcoalMoves(
-    q,
-    { kind: "Reopen", docDate: args.docDate, sourceType: "Batch", sourceId: args.batchId },
-    lots.map((l) => ({
+  const moves: StockMove[] = [];
+  const undoneCounts: StockMove[] = [];
+  for (const l of lots) {
+    const made = { bags: Number(l.bags_original), cost: BigInt(l.made_cost), internal: BigInt(l.made_internal) };
+    moves.push({
+      lotId: l.id, batchId: args.batchId, bags: -made.bags, costCents: -made.cost, internalCents: -made.internal,
+    });
+    const counted = {
       lotId: l.id,
-      batchId: args.batchId,
-      bags: -Number(l.bags_remaining),
-      costCents: -BigInt(l.value_piastres),
-      internalCents: -BigInt(l.internal_piastres),
-    })),
-  );
+      bags: Number(formatScaled(parseScaled(l.bags_original, 3) - parseScaled(l.bags_remaining, 3), 3)),
+      costCents: made.cost - BigInt(l.value_piastres),
+      internalCents: made.internal - BigInt(l.internal_piastres),
+    };
+    if (counted.bags !== 0 || counted.costCents !== 0n || counted.internalCents !== 0n) undoneCounts.push(counted);
+  }
+  const source = { docDate, sourceType: "Batch", sourceId: args.batchId };
+  await logCharcoalMoves(q, { kind: "Reopen", ...source }, moves);
+  await logCharcoalMoves(q, { kind: "Count", ...source }, undoneCounts);
   await q(
     `update charcoal_lots
         set bags_remaining = 0, tons_remaining = 0, value_piastres = 0, internal_piastres = 0, cancelled_on = $2
       where batch_id = $1 and cancelled_on is null`,
-    [args.batchId, args.docDate],
+    [args.batchId, docDate],
   );
-  if (value !== 0n) {
+  const total = money(b.total_batch_cost);
+  const inStock = lots.reduce((sum, l) => sum + BigInt(l.value_piastres), 0n);
+  if (total !== 0n || inStock !== 0n) {
     await postJournal(q, {
+      ...source,
       sourceType: "BatchReopen",
       repeatable: true,
-      sourceId: args.batchId,
-      docDate: args.docDate,
       createdBy: args.userId,
       memo: `Reopen batch ${args.batchId}`,
       lines: [
-        { account: ACCOUNTS.WIP, debit: value, credit: 0n },
-        { account: ACCOUNTS.CharcoalInventory, debit: 0n, credit: value },
+        signedLine(ACCOUNTS.WIP, total),
+        signedLine(ACCOUNTS.CharcoalInventory, -inStock),
+        ...(total === inStock ? [] : [signedLine(ACCOUNTS.StockCount, inStock - total)]),
       ],
     });
   }
-  const overhead = (
-    await q<{ amount: string }>(
-      `delete from batch_direct_costs where batch_id = $1 and source_type = 'Overhead' returning amount::text as amount`,
-      [args.batchId],
-    )
-  ).reduce((sum, row) => sum + money(row.amount), 0n);
+  const takeBack = async (sourceType: "Overhead" | "Packing") =>
+    (
+      await q<{ amount: string }>(
+        `delete from batch_direct_costs where batch_id = $1 and source_type = $2 returning amount::text as amount`,
+        [args.batchId, sourceType],
+      )
+    ).reduce((sum, row) => sum + money(row.amount), 0n);
+  const back = { sourceId: args.batchId, docDate, createdBy: args.userId, repeatable: true };
+  const overhead = await takeBack("Overhead");
   if (overhead !== 0n) {
     await postJournal(q, {
+      ...back,
       sourceType: "BatchOverheadBack",
-      repeatable: true,
-      sourceId: args.batchId,
-      docDate: args.docDate,
-      createdBy: args.userId,
       memo: `Take back the factory overhead of batch ${args.batchId}`,
       lines: [
         { account: ACCOUNTS.OverheadVariance, debit: overhead, credit: 0n },
         { account: ACCOUNTS.WIP, debit: 0n, credit: overhead },
+      ],
+    });
+  }
+  const packing = await takeBack("Packing");
+  if (packing !== 0n) {
+    await returnPacking(q, { docDate, sourceType: "BatchPacking", sourceId: args.batchId });
+    await postJournal(q, {
+      ...back,
+      sourceType: "BatchPackingBack",
+      memo: `Give back the empty bags of batch ${args.batchId}`,
+      lines: [
+        { account: ACCOUNTS.PackingMaterials, debit: packing, credit: 0n },
+        { account: ACCOUNTS.WIP, debit: 0n, credit: packing },
       ],
     });
   }
@@ -974,9 +1185,9 @@ export async function reopenBatch(
   await q(
     `update production_batches set
         status = 'Unloading',
+        reopened = true,
         closed_at = null,
         closed_by = null,
-        end_doc_date = null,
         overhead_rate = null,
         total_direct_cost = total_direct_cost - $2::numeric,
         total_batch_cost = 0,
@@ -984,9 +1195,8 @@ export async function reopenBatch(
         yield_percent = null,
         cost_per_bag = null
       where id = $1`,
-    [args.batchId, formatCents(overhead)],
+    [args.batchId, formatCents(overhead + packing)],
   );
-  await q(`update chambers set status = 'Unloading' where id = $1`, [b.chamber_id]);
   await q(
     `insert into batch_reopens (batch_id, reason, user_id) values ($1,$2,$3)`,
     [args.batchId, args.reason, args.userId],

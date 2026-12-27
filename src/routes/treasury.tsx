@@ -1,4 +1,5 @@
 import { AppShell } from "@/components/shell";
+import { CorrectNote, RowActions, useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, CardGrid, DateInput, Field, Input, Modal, Money, nonce, PageHead, PageStack, Select, todayISO } from "@/components/ui";
 import { walletName, walletOptions } from "@/components/wallet-options";
@@ -18,6 +19,8 @@ function Page() {
   );
 }
 
+type OwnerMove = Awaited<ReturnType<typeof listTreasury>>["ownerMoves"][number];
+
 function Inner() {
   const { tr } = usePlant();
   const [from, setFrom] = useState("");
@@ -25,7 +28,7 @@ function Inner() {
   const [wallet, setWallet] = useState<Wallet>("Vault");
   const [countDate, setCountDate] = useState(todayISO());
   const [countWallet, setCountWallet] = useState<Wallet>("Vault");
-  const [ownerOpen, setOwnerOpen] = useState(false);
+  const [owner, setOwner] = useState<OwnerMove | "new" | null>(null);
   const [data, setData] = useState<Awaited<ReturnType<typeof listTreasury>> | null>(null);
   async function load(f = from, t = to, w = wallet, bd = countDate, bw = countWallet) {
     setData(
@@ -41,13 +44,13 @@ function Inner() {
   return (
     <PageStack>
       <PageHead title={tr("treasury")}>
-        <Button onClick={() => setOwnerOpen(true)}>{tr("ownerMoney")}</Button>
+        <Button onClick={() => setOwner("new")}>{tr("ownerMoney")}</Button>
       </PageHead>
-      <CardGrid>
+      <CardGrid className="sm:grid-cols-2">
         {(data?.balances ?? []).map((b) => (
           <Card key={b.wallet}>
             <p className="text-xs text-ink-faint">{walletName(tr, b.wallet)}</p>
-            <p className="font-display text-3xl"><Money value={b.balance} /></p>
+            <p className="font-display text-2xl whitespace-nowrap"><Money value={b.balance} /></p>
           </Card>
         ))}
       </CardGrid>
@@ -152,47 +155,81 @@ function Inner() {
           </tbody>
         </table>
       </Card>
-      <Modal open={ownerOpen} onOpenChange={setOwnerOpen} title={tr("ownerMoney")}>
-        <form
-          className="form-grid"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            const fd = new FormData(e.currentTarget);
-            try {
-              await saveOwnerMove({
-                data: {
-                  docDate: String(fd.get("docDate")),
-                  direction: String(fd.get("direction")) as "Took" | "PutIn",
-                  wallet: String(fd.get("wallet")) as Wallet,
-                  amount: String(fd.get("amount")),
-                  notes: String(fd.get("notes") ?? ""),
-                  clientNonce: nonce(),
-                },
-              });
-              toast.success(tr("success"));
-              setOwnerOpen(false);
+      {data?.ownerMoves.length ? (
+        <Card className="overflow-x-auto">
+          <h2 className="mb-3 font-medium">{tr("ownerMoney")}</h2>
+          <table className="w-full text-sm">
+            <tbody>
+              {data.ownerMoves.map((m) => (
+                <tr key={m.id} className="border-t border-line">
+                  <td>{m.doc_date.slice(0, 10)}</td>
+                  <td>{m.direction === "Took" ? tr("ownerTook") : tr("ownerPutIn")} · {walletName(tr, m.wallet)}</td>
+                  <td><Money value={m.amount} /></td>
+                  <td>{m.notes}</td>
+                  <td><RowActions kind="OwnerMove" id={m.id} replaces={m.replaces_id} onCorrect={() => setOwner(m)} onDone={() => load()} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      ) : null}
+      <Modal open={owner != null} onOpenChange={(o) => !o && setOwner(null)} title={tr("ownerMoney")}>
+        {owner ? (
+          <OwnerForm
+            correct={owner === "new" ? undefined : owner}
+            onDone={async () => {
+              setOwner(null);
               await load();
-            } catch (err) {
-              toast.error(err instanceof Error ? err.message : "Error");
-            }
-          }}
-        >
-          <p className="span-all text-sm text-ink-soft">{tr("ownerHint")}</p>
-          <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={todayISO()} /></Field>
-          <Field label={tr("movement")}>
-            <Select name="direction" defaultValue="Took">
-              <option value="Took">{tr("ownerTook")}</option>
-              <option value="PutIn">{tr("ownerPutIn")}</option>
-            </Select>
-          </Field>
-          <Field label={tr("wallet")}>
-            <Select name="wallet" defaultValue="Vault">{walletOptions(tr)}</Select>
-          </Field>
-          <Field label={tr("amount")}><Input name="amount" inputMode="decimal" required /></Field>
-          <Field label={tr("notes")}><Input name="notes" /></Field>
-          <div className="form-actions"><Button type="submit">{tr("confirm")}</Button></div>
-        </form>
+            }}
+          />
+        ) : null}
       </Modal>
     </PageStack>
+  );
+}
+
+function OwnerForm({ correct, onDone }: { correct?: OwnerMove; onDone: () => void }) {
+  const { tr } = usePlant();
+  const { busy, save } = useSave();
+  const [clientNonce] = useState(nonce);
+  return (
+    <form
+      className="form-grid"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const fd = new FormData(e.currentTarget);
+        void save(async () => {
+          await saveOwnerMove({
+            data: {
+              docDate: String(fd.get("docDate")),
+              direction: String(fd.get("direction")) as "Took" | "PutIn",
+              wallet: String(fd.get("wallet")) as Wallet,
+              amount: String(fd.get("amount")),
+              notes: String(fd.get("notes") ?? ""),
+              clientNonce,
+              corrects: correct?.id,
+            },
+          });
+          toast.success(tr("success"));
+          onDone();
+        });
+      }}
+    >
+      <p className="span-all text-sm text-ink-soft">{tr("ownerHint")}</p>
+      <CorrectNote show={correct != null} />
+      <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={correct?.doc_date.slice(0, 10) ?? todayISO()} /></Field>
+      <Field label={tr("movement")}>
+        <Select name="direction" defaultValue={correct?.direction ?? "Took"}>
+          <option value="Took">{tr("ownerTook")}</option>
+          <option value="PutIn">{tr("ownerPutIn")}</option>
+        </Select>
+      </Field>
+      <Field label={tr("wallet")}>
+        <Select name="wallet" defaultValue={correct?.wallet ?? "Vault"}>{walletOptions(tr)}</Select>
+      </Field>
+      <Field label={tr("amount")}><Input name="amount" inputMode="decimal" defaultValue={correct?.amount} required /></Field>
+      <Field label={tr("notes")}><Input name="notes" defaultValue={correct?.notes} /></Field>
+      <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
+    </form>
   );
 }

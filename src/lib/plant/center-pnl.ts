@@ -51,7 +51,7 @@ export async function centerPnl(
   const accounts = await q<{ code: string; v: string }>(
     `select jl.account_code as code, sum(jl.debit - jl.credit)::text as v
        from journal_lines jl join journal_entries je on je.id = jl.entry_id
-      where jl.account_code = any($3::text[])
+      where jl.account_code = any($3::text[]) and je.corrects_on is null
         and ($1::date is null or je.doc_date >= $1::date) and ($2::date is null or je.doc_date <= $2::date)
       group by jl.account_code`,
     [range.from, range.to, [ACCOUNTS.StockCount, ACCOUNTS.OverheadVariance]],
@@ -101,6 +101,14 @@ export async function centerPnl(
 export async function internalHeld(q: Q): Promise<Cents> {
   const rows = await q<{ v: string }>(
     `select coalesce(sum(internal_piastres), 0)::text as v from charcoal_lots`,
+  );
+  return BigInt(rows[0]?.v ?? "0");
+}
+
+/** The part of it that came from corrections of closed months. No month's profit shows it. */
+export async function internalCorrected(q: Q): Promise<Cents> {
+  const rows = await q<{ v: string }>(
+    `select coalesce(sum(internal_piastres), 0)::text as v from internal_moves where corrects_on is not null`,
   );
   return BigInt(rows[0]?.v ?? "0");
 }

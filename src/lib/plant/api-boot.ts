@@ -195,8 +195,12 @@ export const getHomeSnapshot = createServerFn({ method: "GET" })
                 b.wood_consumed_tons as wood_tons, b.start_doc_date, b.status as batch_status,
                 (select max(p.doc_date) from batch_steps p where p.batch_id = b.id and p.status = b.status)::text as step_date
          from chambers c
-         left join production_batches b on b.chamber_id = c.id and b.status <> 'Closed'
+         left join production_batches b on b.chamber_id = c.id and b.status <> 'Closed' and not b.reopened
          order by c.id`,
+      );
+      const reopened = await q<{ id: number; chamber_id: number; end_date: string | null }>(
+        `select id, chamber_id, end_doc_date::text as end_date from production_batches
+          where reopened and status <> 'Closed' order by id`,
       );
       const wood = await q<{ code: string; name_en: string; name_ar: string; tons: string }>(
         `select t.code, t.name_en, t.name_ar, coalesce(sum(l.tons_remaining),0) as tons
@@ -216,6 +220,7 @@ export const getHomeSnapshot = createServerFn({ method: "GET" })
       );
       return {
         chambers,
+        reopened,
         wood,
         bags: bags.map((b) => ({ ...b, bags: Number(b.bags) })),
         workers,

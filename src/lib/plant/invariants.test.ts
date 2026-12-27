@@ -60,7 +60,7 @@ describe("demo seed invariants T1-T17", () => {
     const checks = await runStructuralChecks(q);
     assert.deepEqual(
       checks.map((c) => c.id),
-      ["T1", "T2", "T3", "T8", "T9", "T12", "T13", "T14", "T15", "T18", "T19", "T20", "T21", "T22", "T23"],
+      ["T1", "T2", "T3", "T8", "T9", "T12", "T13", "T14", "T15", "T18", "T19", "T20", "T21", "T22", "T23", "T25", "T27"],
     );
     const failed = checks.filter((c) => !c.ok);
     assert.equal(failed.length, 0, failed.map((f) => `${f.id}: ${f.detail}`).join("\n"));
@@ -553,74 +553,6 @@ describe("demo seed invariants T1-T17", () => {
     assert.equal(cogs, formatCents(DEMO.saleCogs));
   });
 
-  it("container 400×5kg + 50×20kg consumes 176.471 × 20 kg and books dust", async () => {
-    const { q } = await makeDb();
-    await seedDemo(q);
-    const { postCharcoalPurchase, createContainer, shipContainer, planPack } = await import(
-      "./posting.ts"
-    );
-    const packed = planPack({
-      lines: [
-        { packSizeKg: "5.000", bags: 400 },
-        { packSizeKg: "20.000", bags: 50 },
-      ],
-      sourceBagWeightKg: "20.000",
-      siftPercent: "15.00",
-    });
-    assert.equal(packed.yardBags, 176.471);
-    const grade = (await q<{ id: number }>(`select id from charcoal_grades where code='lemon'`))[0]!;
-    const sup = (await q<{ id: number }>(`select id from suppliers limit 1`))[0]!;
-    await postCharcoalPurchase(q, {
-      docDate: "2026-03-20",
-      supplierId: sup.id,
-      gradeId: grade.id,
-      bagWeightKg: "20.000",
-      bags: 130,
-      pricePerBag: "150.00",
-      paymentMethod: "CreditOnAccount",
-      notes: "",
-      createdBy: "test",
-      clientNonce: "extra-yard",
-    });
-    const cust = (
-      await q<{ id: number }>(
-        `insert into customers (name, customer_type) values ('EU Buyer', 'Export') returning id`,
-      )
-    )[0]!;
-    const created = await createContainer(q, {
-      customerId: cust.id,
-      docDate: "2026-03-22",
-      containerNo: "MSCU123",
-      containerType: "20'",
-      sealNo: "SEAL1",
-      booking: "BK-1",
-      vesselBl: "",
-      loadingPort: "Alexandria",
-      dischargePort: "Rotterdam",
-      incoterm: "FOB",
-      sourceBagWeightKg: "20.000",
-      laborNotes: "",
-      notes: "",
-      lines: [
-        { packSizeKg: "5.000", bags: 400 },
-        { packSizeKg: "20.000", bags: 50 },
-      ],
-      createdBy: "test",
-      clientNonce: "ctr-1",
-    });
-    const yardBefore = await yardBags(q);
-    const dustBefore = await finesBags(q);
-    const shipped = await shipContainer(q, {
-      shipmentId: created.id,
-      shipDate: "2026-03-25",
-      createdBy: "test",
-    });
-    assert.equal(shipped.yardBags, 176.471);
-    assert.equal(shipped.dustBags, packed.dustBags);
-    assert.equal(Number((await yardBags(q)).toFixed(3)), Number((yardBefore - 176.471).toFixed(3)));
-    assert.equal(Number((await finesBags(q)).toFixed(3)), Number((dustBefore + shipped.dustBags).toFixed(3)));
-  });
-
   it("ship posts product + logistics in the ship month; remaining works on export invoice", async () => {
     const { q } = await makeDb();
     await seedDemo(q);
@@ -630,11 +562,16 @@ describe("demo seed invariants T1-T17", () => {
       shipContainer,
       invoiceContainer,
       postExportPayment,
+      postCharcoalPurchase,
       accountBalance,
     } = await import("./posting.ts");
     const { ACCOUNTS } = await import("./types.ts");
-    const grade = (await q<{ id: number }>(`select id from charcoal_grades where code='lemon'`))[0]!;
-    void grade;
+    const grade = (await q<{ id: number }>(`select id from charcoal_grades where code='natural'`))[0]!;
+    const sup = (await q<{ id: number }>(`select id from suppliers limit 1`))[0]!;
+    await postCharcoalPurchase(q, {
+      docDate: "2026-03-20", supplierId: sup.id, gradeId: grade.id, bagWeightKg: "1.000", bags: 200,
+      pricePerBag: "7.50", paymentMethod: "CreditOnAccount", notes: "", createdBy: "test",
+    });
     const cust = (
       await q<{ id: number }>(
         `insert into customers (name, customer_type) values ('EU Buyer', 'Export') returning id`,
@@ -651,7 +588,6 @@ describe("demo seed invariants T1-T17", () => {
       loadingPort: "",
       dischargePort: "",
       incoterm: "FOB",
-      sourceBagWeightKg: "20.000",
       laborNotes: "4 packers",
       notes: "",
       lines: [{ packSizeKg: "20.000", bags: 10, unitPrice: "300.00" }],
@@ -729,7 +665,6 @@ describe("demo seed invariants T1-T17", () => {
       loadingPort: "",
       dischargePort: "",
       incoterm: "FOB",
-      sourceBagWeightKg: "20.000",
       laborNotes: "",
       notes: "",
       lines: [{ packSizeKg: "20.000", bags: 1, unitPrice: "0.00" }],

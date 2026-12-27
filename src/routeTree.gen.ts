@@ -23,6 +23,7 @@ import { Route as LoginRouteImport } from './routes/login'
 import { Route as ReportsRouteImport } from './routes/reports'
 import { Route as SalesRouteImport } from './routes/sales'
 import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as SortingRouteImport } from './routes/sorting'
 import { Route as StaffRouteImport } from './routes/staff'
 import { Route as TreasuryRouteImport } from './routes/treasury'
 import { Route as WoodRouteImport } from './routes/wood'
@@ -99,6 +100,11 @@ const SettingsRoute = SettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SortingRoute = SortingRouteImport.update({
+  id: '/sorting',
+  path: '/sorting',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const StaffRoute = StaffRouteImport.update({
   id: '/staff',
   path: '/staff',
@@ -140,6 +146,7 @@ export interface FileRoutesByFullPath {
   '/reports': typeof ReportsRoute
   '/sales': typeof SalesRoute
   '/settings': typeof SettingsRoute
+  '/sorting': typeof SortingRoute
   '/staff': typeof StaffRoute
   '/treasury': typeof TreasuryRoute
   '/wood': typeof WoodRoute
@@ -161,6 +168,7 @@ export interface FileRoutesByTo {
   '/reports': typeof ReportsRoute
   '/sales': typeof SalesRoute
   '/settings': typeof SettingsRoute
+  '/sorting': typeof SortingRoute
   '/staff': typeof StaffRoute
   '/treasury': typeof TreasuryRoute
   '/wood': typeof WoodRoute
@@ -183,6 +191,7 @@ export interface FileRoutesById {
   '/reports': typeof ReportsRoute
   '/sales': typeof SalesRoute
   '/settings': typeof SettingsRoute
+  '/sorting': typeof SortingRoute
   '/staff': typeof StaffRoute
   '/treasury': typeof TreasuryRoute
   '/wood': typeof WoodRoute
@@ -206,6 +215,7 @@ export interface FileRouteTypes {
     | '/reports'
     | '/sales'
     | '/settings'
+    | '/sorting'
     | '/staff'
     | '/treasury'
     | '/wood'
@@ -227,6 +237,7 @@ export interface FileRouteTypes {
     | '/reports'
     | '/sales'
     | '/settings'
+    | '/sorting'
     | '/staff'
     | '/treasury'
     | '/wood'
@@ -248,6 +259,7 @@ export interface FileRouteTypes {
     | '/reports'
     | '/sales'
     | '/settings'
+    | '/sorting'
     | '/staff'
     | '/treasury'
     | '/wood'
@@ -270,6 +282,7 @@ export interface RootRouteChildren {
   ReportsRoute: typeof ReportsRoute
   SalesRoute: typeof SalesRoute
   SettingsRoute: typeof SettingsRoute
+  SortingRoute: typeof SortingRoute
   StaffRoute: typeof StaffRoute
   TreasuryRoute: typeof TreasuryRoute
   WoodRoute: typeof WoodRoute
@@ -377,6 +390,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/sorting': {
+      id: '/sorting'
+      path: '/sorting'
+      fullPath: '/sorting'
+      preLoaderRoute: typeof SortingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/staff': {
       id: '/staff'
       path: '/staff'
@@ -430,6 +450,7 @@ const rootRouteChildren: RootRouteChildren = {
   ReportsRoute: ReportsRoute,
   SalesRoute: SalesRoute,
   SettingsRoute: SettingsRoute,
+  SortingRoute: SortingRoute,
   StaffRoute: StaffRoute,
   TreasuryRoute: TreasuryRoute,
   WoodRoute: WoodRoute,

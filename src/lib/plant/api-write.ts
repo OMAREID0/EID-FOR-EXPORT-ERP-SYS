@@ -4,11 +4,15 @@ import { z } from "zod";
 import { PlantError } from "./errors";
 import {
   addBatchDirectCost,
+  cancelLoad,
+  correctCharcoalPurchase,
+  correctPlain,
+  correctSale,
+  correctWoodDelivery,
   finishBatch,
   postCustomerPayment,
   postExpense,
   postExportPayment,
-  postExportShipment,
   postLaborLog,
   postOpening,
   postOwnerMove,
@@ -36,6 +40,7 @@ import {
   reopenBatch,
   setBatchStatus,
   setChamberMaintenance,
+  setStepDate,
   startLine,
 } from "./posting";
 import { costTrace, loadCounts } from "./cost-trace";
@@ -46,8 +51,11 @@ import { getQ, withTx } from "./tx";
 import {
   ATTENDANCE,
   CASH_METHODS,
+  CONTAINER_COST_KINDS,
   PARTY_TYPES,
   PAYMENT_METHODS,
+  SALE_CHANNELS,
+  SALE_COST_KINDS,
   WALLETS,
 } from "./types";
 import { parseCents } from "./decimal";
@@ -57,6 +65,10 @@ import { assertBagName, assertBagWeightKg } from "./validate";
 const cashMethodZ = z.enum(CASH_METHODS);
 const payMethodZ = z.enum([...CASH_METHODS, "CreditOnAccount"]);
 const walletZ = z.enum(WALLETS);
+
+/** With `corrects`, the new document takes the place of that one. */
+const correctsZ = { corrects: z.number().int().positive().optional() };
+const packingZ = z.array(z.object({ itemId: z.number(), quantity: z.number() })).optional();
 
 const woodPatchZ = z.object({
   weightTons: z.string(),
@@ -81,13 +93,16 @@ export const saveWoodDelivery = createServerFn({ method: "POST" })
       patches: z.array(woodPatchZ).optional(),
       unloadingCost: z.string().optional(),
       unloadingMethod: payMethodZ.optional(),
+      ...correctsZ,
     }),
   )
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "wood");
-        return postWoodDelivery(q, { ...data, notes: data.notes ?? "", createdBy: s.userId });
+        const { corrects, ...typed } = data;
+        const args = { ...typed, notes: data.notes ?? "", createdBy: s.userId };
+        return corrects ? correctWoodDelivery(q, corrects, args) : postWoodDelivery(q, args);
       });
     } catch (e) {
       fail(e);
@@ -128,17 +143,16 @@ export const saveSupplierPayment = createServerFn({ method: "POST" })
       paymentMethod: cashMethodZ,
       notes: z.string().optional(),
       clientNonce: z.string(),
+      ...correctsZ,
     }),
   )
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "wood");
-        return postSupplierPayment(q, {
-          ...data,
-          notes: data.notes ?? "",
-          createdBy: s.userId,
-        });
+        const { corrects, ...typed } = data;
+        const args = { ...typed, notes: data.notes ?? "", createdBy: s.userId };
+        return corrects ? correctPlain(q, "SupplierPayment", corrects, args, postSupplierPayment) : postSupplierPayment(q, args);
       });
     } catch (e) {
       fail(e);
@@ -258,13 +272,16 @@ export const saveDirectCost = createServerFn({ method: "POST" })
       docDate: z.string(),
       description: z.string(),
       supplierId: z.number().nullable().optional(),
+      ...correctsZ,
     }),
   )
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "expenses");
-        return addBatchDirectCost(q, { ...data, createdBy: s.userId });
+        const { corrects, ...typed } = data;
+        const args = { ...typed, createdBy: s.userId };
+        return corrects ? correctPlain(q, "RunCost", corrects, args, addBatchDirectCost) : addBatchDirectCost(q, args);
       });
     } catch (e) {
       fail(e);
@@ -301,6 +318,7 @@ export const getClosePreview = createServerFn({ method: "GET" })
       endDocDate: z.string().optional(),
       marketPrices: z.array(z.object({ woodTypeId: z.number(), price: z.string() })).optional(),
       overheadRate: z.string().optional(),
+      packing: packingZ,
     }),
   )
   .handler(async ({ context, data }) => {
@@ -339,6 +357,7 @@ export const saveFinishBatch = createServerFn({ method: "POST" })
       endDocDate: z.string(),
       marketPrices: z.array(z.object({ woodTypeId: z.number(), price: z.string() })).optional(),
       overheadRate: z.string().optional(),
+      packing: packingZ,
     }),
   )
   .handler(async ({ context, data }) => {
@@ -421,9 +440,38 @@ export const listRates = createServerFn({ method: "GET" })
     }
   });
 
+export const saveStepDate = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ batchId: z.number(), status: z.enum(["InProgress", "Cooling", "Unloading"]), docDate: z.string() }))
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actor(q, context.userId, "startBatch");
+        await setStepDate(q, { ...data, userId: s.userId });
+        return { ok: true };
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const saveCancelLoad = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ batchId: z.number() }))
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actor(q, context.userId, "startBatch");
+        return cancelLoad(q, { ...data, userId: s.userId });
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
 export const saveReopenBatch = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator(z.object({ batchId: z.number(), reason: z.string(), docDate: z.string() }))
+  .validator(z.object({ batchId: z.number(), reason: z.string() }))
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
@@ -461,18 +509,36 @@ export const saveSale = createServerFn({ method: "POST" })
       bagWeightKg: z.string(),
       quantityBags: z.number(),
       unitPrice: z.string(),
+      bagCount: z.number().nullable().optional(),
+      averageBagKg: z.string().nullable().optional(),
+      bagTypeId: z.number().nullable().optional(),
       amountPaid: z.string(),
       paymentMethod: z.enum(PAYMENT_METHODS),
       paidWallet: walletZ.optional(),
+      channel: z.enum(SALE_CHANNELS).optional(),
+      packing: packingZ,
+      costs: z
+        .array(
+          z.object({
+            kind: z.enum(SALE_COST_KINDS),
+            amount: z.string(),
+            paymentMethod: payMethodZ,
+            supplierId: z.number().nullable().optional(),
+          }),
+        )
+        .optional(),
       notes: z.string().optional(),
       clientNonce: z.string(),
+      ...correctsZ,
     }),
   )
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "sales");
-        const r = await postSale(q, { ...data, notes: data.notes ?? "", createdBy: s.userId });
+        const { corrects, ...typed } = data;
+        const args = { ...typed, notes: data.notes ?? "", createdBy: s.userId };
+        const r = corrects ? await correctSale(q, corrects, args) : await postSale(q, args);
         if (!can(s.role, "seeCost")) return { id: r.id, revenue: r.revenue, weightTons: r.weightTons, cogs: null };
         return r;
       });
@@ -491,13 +557,16 @@ export const saveCustomerPayment = createServerFn({ method: "POST" })
       paymentMethod: cashMethodZ,
       notes: z.string().optional(),
       clientNonce: z.string(),
+      ...correctsZ,
     }),
   )
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "sales");
-        return postCustomerPayment(q, { ...data, notes: data.notes ?? "", createdBy: s.userId });
+        const { corrects, ...typed } = data;
+        const args = { ...typed, notes: data.notes ?? "", createdBy: s.userId };
+        return corrects ? correctPlain(q, "CustomerPayment", corrects, args, postCustomerPayment) : postCustomerPayment(q, args);
       });
     } catch (e) {
       fail(e);
@@ -514,21 +583,16 @@ export const saveSalePayment = createServerFn({ method: "POST" })
       wallet: walletZ,
       notes: z.string().optional(),
       clientNonce: z.string(),
+      ...correctsZ,
     }),
   )
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "sales");
-        return postSalePayment(q, {
-          saleId: data.saleId,
-          docDate: data.docDate,
-          amount: data.amount,
-          wallet: data.wallet,
-          notes: data.notes ?? "",
-          createdBy: s.userId,
-          clientNonce: data.clientNonce,
-        });
+        const { corrects, ...typed } = data;
+        const args = { ...typed, notes: data.notes ?? "", createdBy: s.userId };
+        return corrects ? correctPlain(q, "SalePayment", corrects, args, postSalePayment) : postSalePayment(q, args);
       });
     } catch (e) {
       fail(e);
@@ -543,6 +607,8 @@ export const saveLabor = createServerFn({ method: "POST" })
       workerId: z.number(),
       attendance: z.enum(ATTENDANCE),
       nightShift: z.boolean().optional(),
+      dayRate: z.string().optional(),
+      nightRate: z.string().optional(),
       bonus: z.string().optional(),
       deduction: z.string().optional(),
       targets: z.array(z.object({ kind: z.enum(LABOR_KINDS), id: z.number().int().optional() })).optional(),
@@ -572,13 +638,16 @@ export const savePayroll = createServerFn({ method: "POST" })
       docDate: z.string(),
       clientNonce: z.string(),
       advance: z.boolean().optional(),
+      ...correctsZ,
     }),
   )
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "laborPayout");
-        return postPayroll(q, { ...data, createdBy: s.userId });
+        const { corrects, ...typed } = data;
+        const args = { ...typed, createdBy: s.userId };
+        return corrects ? correctPlain(q, "Payroll", corrects, args, postPayroll) : postPayroll(q, args);
       });
     } catch (e) {
       fail(e);
@@ -598,54 +667,16 @@ export const saveExpense = createServerFn({ method: "POST" })
       batchId: z.number().nullable(),
       clientNonce: z.string(),
       supplierId: z.number().nullable().optional(),
+      ...correctsZ,
     }),
   )
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "expenses");
-        return postExpense(q, { ...data, createdBy: s.userId });
-      });
-    } catch (e) {
-      fail(e);
-    }
-  });
-
-export const saveShipment = createServerFn({ method: "POST" })
-  .middleware([authMiddleware])
-  .validator(
-    z.object({
-      customerId: z.number(),
-      docDate: z.string(),
-      containerType: z.string(),
-      containerNumber: z.string(),
-      loadingPort: z.string(),
-      dischargePort: z.string(),
-      bookingRef: z.string(),
-      incoterm: z.string(),
-      currencyUsd: z.string().nullable(),
-      revenueEgp: z.string(),
-      notes: z.string().optional(),
-      loads: z.array(
-        z.object({ gradeId: z.number(), bagWeightKg: z.string(), bags: z.number() }),
-      ),
-      costs: z.array(
-        z.object({
-          kind: z.enum(["Inland", "Customs", "Ocean", "Certificates"]),
-          amount: z.string(),
-          paymentMethod: payMethodZ,
-          docDate: z.string(),
-        }),
-      ),
-    }),
-  )
-  .handler(async ({ context, data }) => {
-    try {
-      return await withTx(async (q) => {
-        const s = await actor(q, context.userId, "export");
-        const r = await postExportShipment(q, { ...data, notes: data.notes ?? "", createdBy: s.userId });
-        if (!can(s.role, "seeCost")) return { id: r.id, cogs: null };
-        return r;
+        const { corrects, ...typed } = data;
+        const args = { ...typed, createdBy: s.userId };
+        return corrects ? correctPlain(q, "Expense", corrects, args, postExpense) : postExpense(q, args);
       });
     } catch (e) {
       fail(e);
@@ -656,6 +687,7 @@ const packLineZ = z.object({
   packSizeKg: z.string(),
   bags: z.number(),
   unitPrice: z.string().optional(),
+  gradeId: z.number().nullable().optional(),
 });
 
 export const saveContainer = createServerFn({ method: "POST" })
@@ -672,7 +704,6 @@ export const saveContainer = createServerFn({ method: "POST" })
       loadingPort: z.string().optional(),
       dischargePort: z.string().optional(),
       incoterm: z.string().optional(),
-      sourceBagWeightKg: z.string(),
       laborNotes: z.string().optional(),
       notes: z.string().optional(),
       lines: z.array(packLineZ).min(1),
@@ -694,7 +725,6 @@ export const saveContainer = createServerFn({ method: "POST" })
           loadingPort: data.loadingPort ?? "",
           dischargePort: data.dischargePort ?? "",
           incoterm: data.incoterm ?? "FOB",
-          sourceBagWeightKg: data.sourceBagWeightKg,
           laborNotes: data.laborNotes ?? "",
           notes: data.notes ?? "",
           lines: data.lines,
@@ -754,7 +784,7 @@ export const saveContainerCost = createServerFn({ method: "POST" })
   .validator(
     z.object({
       shipmentId: z.number(),
-      kind: z.enum(["Labor", "THC", "Permit", "LocalShipping", "Broker", "Other"]),
+      kind: z.enum(CONTAINER_COST_KINDS),
       docDate: z.string(),
       amount: z.string(),
       paymentMethod: payMethodZ,
@@ -967,12 +997,7 @@ export const saveDeleteContainerFile = createServerFn({ method: "POST" })
 
 export const getContainerPreview = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator(
-    z.object({
-      sourceBagWeightKg: z.string(),
-      lines: z.array(packLineZ),
-    }),
-  )
+  .validator(z.object({ lines: z.array(packLineZ) }))
   .handler(async ({ context, data }) => {
     try {
       const q = await getQ();
@@ -993,13 +1018,16 @@ export const saveOwnerMove = createServerFn({ method: "POST" })
       amount: z.string(),
       notes: z.string().optional(),
       clientNonce: z.string(),
+      ...correctsZ,
     }),
   )
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "treasury");
-        return postOwnerMove(q, { ...data, notes: data.notes ?? "", createdBy: s.userId });
+        const { corrects, ...typed } = data;
+        const args = { ...typed, notes: data.notes ?? "", createdBy: s.userId };
+        return corrects ? correctPlain(q, "OwnerMove", corrects, args, postOwnerMove) : postOwnerMove(q, args);
       });
     } catch (e) {
       fail(e);
@@ -1069,19 +1097,16 @@ export const saveCharcoalPurchase = createServerFn({ method: "POST" })
       paymentMethod: payMethodZ,
       notes: z.string().optional(),
       clientNonce: z.string(),
+      ...correctsZ,
     }),
   )
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
         const s = await actorAny(q, context.userId, ["wood", "sales"]);
-        const r = await postCharcoalPurchase(q, {
-          ...data,
-          notes: data.notes ?? "",
-          createdBy: s.userId,
-        });
-        if (!can(s.role, "seeCost")) return { id: r.id, totalAmount: r.totalAmount };
-        return r;
+        const { corrects, ...typed } = data;
+        const args = { ...typed, notes: data.notes ?? "", createdBy: s.userId };
+        return corrects ? correctCharcoalPurchase(q, corrects, args) : postCharcoalPurchase(q, args);
       });
     } catch (e) {
       fail(e);

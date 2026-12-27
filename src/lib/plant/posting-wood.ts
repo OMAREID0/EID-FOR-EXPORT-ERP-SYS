@@ -8,6 +8,7 @@ import {
   formatTons,
   parseCents,
   parseTons,
+  shareOfValue,
   tonsTimesPrice,
 } from "./decimal.ts";
 import { assertDocumentDate } from "./dates.ts";
@@ -41,7 +42,7 @@ async function lastDelivery(q: Q, woodTypeId: number, docDate: string) {
             (d.total_amount + d.unloading_cost)::text as cost,
             (select max(l.cut_date) from wood_lots l where l.delivery_id = d.id)::text as cut_date
        from wood_deliveries d
-      where d.wood_type_id = $1 and d.doc_date <= $2::date
+      where d.wood_type_id = $1 and d.doc_date <= $2::date and d.reversed_on is null
       order by d.doc_date desc, d.id desc limit 1`,
     [woodTypeId, docDate],
   );
@@ -51,7 +52,7 @@ async function lastDelivery(q: Q, woodTypeId: number, docDate: string) {
 async function assertNothingLater(q: Q, woodTypeId: number, docDate: string) {
   const later = await q<{ d: string }>(
     `select max(d)::text as d from (
-       select doc_date as d from wood_deliveries where wood_type_id = $1
+       select doc_date as d from wood_deliveries where wood_type_id = $1 and reversed_on is null
        union all select b.start_doc_date from production_batches b
                    join batch_species s on s.batch_id = b.id where s.wood_type_id = $1
        union all select doc_date from wood_settlements where wood_type_id = $1) x
@@ -65,6 +66,59 @@ async function assertNothingLater(q: Q, woodTypeId: number, docDate: string) {
       `This wood already has a delivery, a load or a count on ${last.slice(0, 10)}. Count it with that date or later.`,
     );
   }
+}
+
+type CountLine = { lotId: number; tons: bigint; value: Cents };
+
+async function moveWood(q: Q, line: CountLine) {
+  await q(
+    `update wood_lots
+        set tons_remaining = tons_remaining + $2::numeric, value_piastres = value_piastres + $3::bigint
+      where id = $1`,
+    [line.lotId, formatTons(line.tons), line.value.toString()],
+  );
+}
+
+/**
+ * What the last count still holds in each lot. Wood that count missed and this one finds is the
+ * same wood, so it goes back to its own lots at its own cost. In the same way, wood that count
+ * found is the first to be missing. Without this, a count typed wrong and typed again would
+ * leave a profit or a loss that never happened.
+ */
+async function undoLastCount(q: Q, woodTypeId: number, docDate: string, difference: bigint): Promise<CountLine[]> {
+  const rows = await q<{ lot: number; tons: string; value: string; left_tons: string; left_value: string }>(
+    `select l.wood_lot_id as lot, sum(l.tons)::text as tons, sum(l.value_piastres)::text as value,
+            w.tons_remaining::text as left_tons, w.value_piastres::text as left_value
+       from wood_settlement_lines l
+       join wood_settlements s on s.id = l.settlement_id
+       join wood_lots w on w.id = l.wood_lot_id
+      where s.wood_type_id = $1
+        and s.doc_date = (select max(doc_date) from wood_settlements where wood_type_id = $1 and doc_date <= $2::date)
+      group by l.wood_lot_id, w.tons_remaining, w.value_piastres
+     having sum(l.tons) <> 0
+      order by l.wood_lot_id desc`,
+    [woodTypeId, docDate],
+  );
+  const found = difference > 0n;
+  let need = found ? difference : -difference;
+  const lines: CountLine[] = [];
+  for (const row of rows) {
+    const held = tons(row.tons);
+    if (need === 0n || held > 0n === found) continue;
+    // Found wood may be burned since. Only what is left of it can go.
+    const size = held < 0n ? -held : held;
+    const left = tons(row.left_tons);
+    const most = found || size < left ? size : left;
+    const take = most < need ? most : need;
+    if (take <= 0n) continue;
+    lines.push(
+      found
+        ? { lotId: row.lot, tons: take, value: shareOfValue(-BigInt(row.value), take, size) }
+        : { lotId: row.lot, tons: -take, value: -shareOfValue(BigInt(row.left_value), take, left) },
+    );
+    need -= take;
+  }
+  return lines;
 }
 
 /**
@@ -109,8 +163,8 @@ export async function settleWoodPile(
   if (counted < 0n || toLoad < 0n) throw new PlantError("INVALID_QTY", "Tons cannot be negative.");
   await assertNothingLater(q, args.woodTypeId, args.docDate);
 
-  const lots = await loadWoodLots(q, args.woodTypeId, { lock: true, everyStage: true });
-  const inBooks = lots.reduce((sum, lot) => sum + lot.tonsRemaining, 0n);
+  const load = () => loadWoodLots(q, args.woodTypeId, { lock: true, everyStage: true });
+  const inBooks = (await load()).reduce((sum, lot) => sum + lot.tonsRemaining, 0n);
   const expected = inBooks - toLoad;
   const difference = counted - expected;
   if (difference < 0n && toLoad > 0n) {
@@ -120,27 +174,25 @@ export async function settleWoodPile(
     );
   }
 
-  const lines: { lotId: number; tons: bigint; value: Cents }[] = [];
-  if (difference < 0n) {
-    for (const take of consumeWoodFifo(lots, -difference).takes) {
-      await q(
-        `update wood_lots
-            set tons_remaining = tons_remaining - $2::numeric, value_piastres = value_piastres - $3::bigint
-          where id = $1`,
-        [take.lotId, formatTons(take.takeTons), take.layerCostCents.toString()],
-      );
-      lines.push({ lotId: take.lotId, tons: -take.takeTons, value: -take.layerCostCents });
+  const lines = await undoLastCount(q, args.woodTypeId, args.docDate, difference);
+  for (const line of lines) await moveWood(q, line);
+  const rest = lines.reduce((left, line) => left - line.tons, difference);
+  if (rest < 0n) {
+    for (const take of consumeWoodFifo(await load(), -rest).takes) {
+      const line = { lotId: take.lotId, tons: -take.takeTons, value: -take.layerCostCents };
+      await moveWood(q, line);
+      lines.push(line);
     }
   }
-  if (difference > 0n) {
+  if (rest > 0n) {
     const last = await lastDelivery(q, args.woodTypeId, args.docDate);
     if (!last && !args.pricePerTon?.trim()) {
       throw new PlantError("PRICE_NEEDED", "This wood never had a delivery. Type its price per ton.");
     }
     const price = last ? money(last.price) : parseCents(args.pricePerTon!);
     const value = last
-      ? divAway(money(last.cost) * difference, tons(last.tons))
-      : tonsTimesPrice(difference, price);
+      ? divAway(money(last.cost) * rest, tons(last.tons))
+      : tonsTimesPrice(rest, price);
     const lot = await one<{ id: number }>(
       q,
       `insert into wood_lots
@@ -150,13 +202,13 @@ export async function settleWoodPile(
       [
         args.woodTypeId,
         formatCents(price),
-        formatTons(difference),
+        formatTons(rest),
         args.docDate,
         last?.cut_date?.slice(0, 10) ?? args.docDate,
         value.toString(),
       ],
     );
-    lines.push({ lotId: lot.id, tons: difference, value });
+    lines.push({ lotId: lot.id, tons: rest, value });
   }
 
   const value = lines.reduce((sum, line) => sum + line.value, 0n);

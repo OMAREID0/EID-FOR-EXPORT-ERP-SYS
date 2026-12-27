@@ -2,21 +2,17 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { makeTestDb } from "./test-db.ts";
-import {
-  cutDustFromYard,
-  dustBagsCut,
-  formatKg,
-  parseKg,
-  yardPullFromGoodKg,
-} from "./decimal.ts";
+import { assertBooksSurviveBackup, makeTestDb } from "./test-db.ts";
+import { cutDustFromYard, dustBagsCut, formatKg, parseKg } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
-import { planPack, yardBagsFromNetKg } from "./pack-math.ts";
-import { type Q } from "./posting.ts";
-import { seedDemo } from "./seed.ts";
+import { planContainer } from "./pack-math.ts";
+import {
+  type PackLineArg, type Q, createContainer, deleteContainer, postCharcoalPurchase, previewContainerTake,
+  reverseContainer, shipContainer,
+} from "./posting.ts";
 import { containerFilesRoot } from "./container-files.ts";
 
-describe("planPack math — dust cut from bags", () => {
+describe("dust cut from raw bags, until go-live", () => {
   it("1000 × 10 kg at 15% → good 850, dust 1,500 kg", () => {
     const c = cutDustFromYard({ yardBags: 1000, bagKg: parseKg("10"), percent: "15.00" });
     assert.equal(c.goodBags, 850);
@@ -26,88 +22,36 @@ describe("planPack math — dust cut from bags", () => {
     assert.equal(c.yardKgText, "10000.000");
   });
 
-  it("100 × 20 kg at 15% → good 85, dust 300 kg", () => {
-    const c = cutDustFromYard({ yardBags: 100, bagKg: parseKg("20"), percent: "15.00" });
-    assert.equal(c.goodBags, 85);
-    assert.equal(c.dustBags, 15);
-    assert.equal(c.dustKgText, "300.000");
-  });
-
-  it("rate 0 → good = all, dust 0", () => {
-    const p = planPack({
-      lines: [{ packSizeKg: "5", bags: 10 }],
-      sourceBagWeightKg: "20",
-      siftPercent: "0",
-    });
-    assert.equal(p.yardBags, 2.5);
-    assert.equal(p.yardKgText, "50.000");
-    assert.equal(p.dustKgText, "0.000");
+  it("rate 0 → no dust", () => {
     assert.equal(dustBagsCut(1000, "0"), 0);
   });
+});
 
-  it("10×5 from 20 does not throw; pack kg is good, yard pull includes dust", () => {
-    const p = planPack({
-      lines: [{ packSizeKg: "5", bags: 10 }],
-      sourceBagWeightKg: "20",
-      siftPercent: "15.00",
+describe("what a container needs", () => {
+  it("adds up bags, weight, and the kilograms of each grade", () => {
+    const p = planContainer([
+      { packSizeKg: "5", bags: 400, gradeId: 1 },
+      { packSizeKg: "20", bags: 50, gradeId: 1 },
+      { packSizeKg: "2.5", bags: 3, gradeId: 2 },
+    ]);
+    assert.equal(p.packBags, 453);
+    assert.equal(formatKg(p.netKg), "3007.500");
+    assert.deepEqual(p.byGrade.map((g) => [g.gradeId, formatKg(g.kg)]), [[1, "3000.000"], [2, "7.500"]]);
+  });
+
+  for (const [name, lines, code] of [
+    ["no lines", [], "NO_LOADS"],
+    ["no bags", [{ packSizeKg: "5", bags: 0, gradeId: 1 }], "INVALID_QTY"],
+    ["part of a bag", [{ packSizeKg: "5", bags: 1.5, gradeId: 1 }], "INVALID_QTY"],
+    ["no weight", [{ packSizeKg: "0", bags: 1, gradeId: 1 }], "INVALID_QTY"],
+  ] as const) {
+    it(`refuses ${name}`, () => {
+      assert.throws(
+        () => planContainer([...lines]),
+        (e: unknown) => e instanceof PlantError && e.code === code,
+      );
     });
-    assert.equal(p.netKgText, "50.000");
-    assert.equal(p.goodKgText, "50.000");
-    assert.equal(p.yardBags, 2.941);
-    assert.equal(p.yardKgText, "58.820");
-    assert.equal(p.dustKgText, "8.820");
-  });
-
-  it("4×5 from 20 → millibag pull 1.176 / 23.520 kg, dust 3.520 kg", () => {
-    const p = planPack({
-      lines: [{ packSizeKg: "5", bags: 4 }],
-      sourceBagWeightKg: "20",
-      siftPercent: "15.00",
-    });
-    assert.equal(p.goodKgText, "20.000");
-    assert.equal(p.yardBags, 1.176);
-    assert.equal(p.yardKgText, "23.520");
-    assert.equal(p.dustKgText, "3.520");
-    const pull = yardPullFromGoodKg(parseKg("20"), parseKg("20"), "15.00");
-    assert.equal(formatKg(pull.yardKg), "23.520");
-    assert.equal(formatKg(pull.dustKg), "3.520");
-  });
-
-  it("400×5 + 50×20 → 3000 kg good, yard 176.471 bags", () => {
-    const p = planPack({
-      lines: [
-        { packSizeKg: "5", bags: 400 },
-        { packSizeKg: "20", bags: 50 },
-      ],
-      sourceBagWeightKg: "20",
-      siftPercent: "15.00",
-    });
-    assert.equal(p.netKgText, "3000.000");
-    assert.equal(p.yardBags, 176.471);
-    assert.equal(p.yardKgText, "3529.420");
-    assert.equal(yardBagsFromNetKg(parseKg("3000"), parseKg("20")), 150);
-  });
-
-  it("[] → NO_LOADS", () => {
-    assert.throws(
-      () => planPack({ lines: [], sourceBagWeightKg: "20" }),
-      (e: unknown) => e instanceof PlantError && e.code === "NO_LOADS",
-    );
-  });
-
-  it("bags 0 → INVALID_QTY", () => {
-    assert.throws(
-      () => planPack({ lines: [{ packSizeKg: "5", bags: 0 }], sourceBagWeightKg: "20" }),
-      (e: unknown) => e instanceof PlantError && e.code === "INVALID_QTY",
-    );
-  });
-
-  it("source 0 → INVALID_SOURCE_KG", () => {
-    assert.throws(
-      () => planPack({ lines: [{ packSizeKg: "5", bags: 10 }], sourceBagWeightKg: "0" }),
-      (e: unknown) => e instanceof PlantError && e.code === "INVALID_SOURCE_KG",
-    );
-  });
+  }
 });
 
 const makeDb = makeTestDb;
@@ -122,18 +66,6 @@ async function yardKg(q: Q) {
     )
   )[0]!;
   return Number(row.kg);
-}
-
-async function yardBagQty(q: Q) {
-  const row = (
-    await q<{ n: string }>(
-      `select coalesce(sum(l.bags_remaining),0)::text as n
-         from charcoal_lots l
-         join charcoal_grades g on g.id = l.grade_id
-        where g.code <> 'fines'`,
-    )
-  )[0]!;
-  return Number(row.n);
 }
 
 async function dustKg(q: Q) {
@@ -151,209 +83,74 @@ async function dustKg(q: Q) {
 async function setupParties(q: Q) {
   await q(`insert into suppliers (name) values ('S')`);
   await q(`insert into customers (name, customer_type) values ('E', 'Export')`);
-  const grade = (await q<{ id: number }>(`select id from charcoal_grades where code='casuarina'`))[0]!;
   const sup = (await q<{ id: number }>(`select id from suppliers limit 1`))[0]!;
   const cust = (await q<{ id: number }>(`select id from customers limit 1`))[0]!;
-  return { grade, sup, cust };
+  return { sup, cust };
 }
 
-describe("export pack posting by kg with 15% dust cut", () => {
-  it("yard 10×20 kg, pack 10×5 → remaining 7.059 bags / 141.180 kg", async () => {
+const gradeId = async (q: Q, code: string) =>
+  (await q<{ id: number }>(`select id from charcoal_grades where code = $1`, [code]))[0]!.id;
+
+/** Sorted charcoal in the store, bought by the kilo. */
+async function buySorted(q: Q, supplierId: number, code: string, kg: number, pricePerKg = "7.50") {
+  await postCharcoalPurchase(q, {
+    docDate: "2026-03-20", supplierId, gradeId: await gradeId(q, code), bagWeightKg: "1.000", bags: kg,
+    pricePerBag: pricePerKg, paymentMethod: "CreditOnAccount", notes: "", createdBy: "test",
+  });
+}
+
+async function newContainer(q: Q, customerId: number, containerNo: string, lines: PackLineArg[]) {
+  const made = await createContainer(q, {
+    customerId, docDate: "2026-03-22", containerNo, containerType: "20'", sealNo: "", booking: "", vesselBl: "",
+    loadingPort: "", dischargePort: "", incoterm: "FOB", laborNotes: "", notes: "", lines, createdBy: "test",
+  });
+  return made.id;
+}
+
+const ship = (q: Q, shipmentId: number) => shipContainer(q, { shipmentId, shipDate: "2026-03-25", createdBy: "test" });
+
+describe("a container takes sorted charcoal by the kilo", () => {
+  it("takes lump charcoal unless a line names another grade, and cuts no dust", async () => {
     const { q } = await makeDb();
-    const { postCharcoalPurchase, createContainer, shipContainer } = await import("./posting.ts");
-    const { grade, sup, cust } = await setupParties(q);
-    await postCharcoalPurchase(q, {
-      docDate: "2026-03-20",
-      supplierId: sup.id,
-      gradeId: grade.id,
-      bagWeightKg: "20.000",
-      bags: 10,
-      pricePerBag: "150.00",
-      paymentMethod: "CreditOnAccount",
-      notes: "",
-      createdBy: "test",
-      clientNonce: "p0-yard-10",
-    });
-    assert.equal(await yardKg(q), 200);
-    const created = await createContainer(q, {
-      customerId: cust.id,
-      docDate: "2026-03-22",
-      containerNo: "P0-A",
-      containerType: "20'",
-      sealNo: "",
-      booking: "",
-      vesselBl: "",
-      loadingPort: "",
-      dischargePort: "",
-      incoterm: "FOB",
-      sourceBagWeightKg: "20.000",
-      laborNotes: "",
-      notes: "",
-      lines: [{ packSizeKg: "5.000", bags: 10 }],
-      createdBy: "test",
-      clientNonce: "p0-pack-10x5",
-    });
-    const shipped = await shipContainer(q, {
-      shipmentId: created.id,
-      shipDate: "2026-03-25",
-      createdBy: "test",
-    });
-    assert.equal(shipped.yardBags, 2.941);
-    assert.equal(shipped.yardKg, "58.820");
-    assert.equal(shipped.dustKg, "8.820");
-    assert.equal(await yardKg(q), 141.18);
-    assert.equal(await yardBagQty(q), 7.059);
+    const { sup, cust } = await setupParties(q);
+    await buySorted(q, sup.id, "natural", 100, "10.00");
+    await buySorted(q, sup.id, "natural", 100, "12.00");
+    await buySorted(q, sup.id, "sinn", 30, "3.00");
+    const sinn = await gradeId(q, "sinn");
+    const lines = [
+      { packSizeKg: "5.000", bags: 30 },
+      { packSizeKg: "10.000", bags: 2, gradeId: sinn },
+    ];
+    const preview = await previewContainerTake(q, { lines });
+    assert.deepEqual(preview.grades.map((g) => [g.code, g.kg, g.onHandKg, g.short]), [
+      ["natural", "150.000", "200.000", false],
+      ["sinn", "20.000", "30.000", false],
+    ]);
+    const shipped = await ship(q, await newContainer(q, cust.id, "A", lines));
+    assert.equal(shipped.netKg, "170.000");
+    // 100 kg at 10, 50 kg at 12, and 20 kg of chips at 3.
+    assert.equal(shipped.cogs, "1660.00");
+    assert.equal(await yardKg(q), 60);
+    assert.equal(await dustKg(q), 0);
   });
 
-  it("yard 2×20, pack 4×5 → remaining 16.480 kg / 0.824 bags", async () => {
+  it("refuses raw charcoal, dust, and more kilos than the store has", async () => {
     const { q } = await makeDb();
-    const { postCharcoalPurchase, createContainer, shipContainer } = await import("./posting.ts");
-    const { grade, sup, cust } = await setupParties(q);
-    await postCharcoalPurchase(q, {
-      docDate: "2026-03-20",
-      supplierId: sup.id,
-      gradeId: grade.id,
-      bagWeightKg: "20.000",
-      bags: 2,
-      pricePerBag: "150.00",
-      paymentMethod: "CreditOnAccount",
-      notes: "",
-      createdBy: "test",
-      clientNonce: "p0-yard-2",
-    });
-    const created = await createContainer(q, {
-      customerId: cust.id,
-      docDate: "2026-03-22",
-      containerNo: "P0-B",
-      containerType: "20'",
-      sealNo: "",
-      booking: "",
-      vesselBl: "",
-      loadingPort: "",
-      dischargePort: "",
-      incoterm: "FOB",
-      sourceBagWeightKg: "20.000",
-      laborNotes: "",
-      notes: "",
-      lines: [{ packSizeKg: "5.000", bags: 4 }],
-      createdBy: "test",
-      clientNonce: "p0-pack-4x5",
-    });
-    const shipped = await shipContainer(q, {
-      shipmentId: created.id,
-      shipDate: "2026-03-25",
-      createdBy: "test",
-    });
-    assert.equal(shipped.yardKg, "23.520");
-    assert.equal(shipped.dustKg, "3.520");
-    assert.equal(await yardKg(q), 16.48);
-    assert.equal(await yardBagQty(q), 0.824);
-  });
-
-  it("yard 1×20, pack 4×5 → INSUFFICIENT, not PACK_DIVIDE", async () => {
-    const { q } = await makeDb();
-    const { postCharcoalPurchase, createContainer, shipContainer } = await import("./posting.ts");
-    const { grade, sup, cust } = await setupParties(q);
-    await postCharcoalPurchase(q, {
-      docDate: "2026-03-20",
-      supplierId: sup.id,
-      gradeId: grade.id,
-      bagWeightKg: "20.000",
-      bags: 1,
-      pricePerBag: "150.00",
-      paymentMethod: "CreditOnAccount",
-      notes: "",
-      createdBy: "test",
-      clientNonce: "p0-yard-short",
-    });
-    const created = await createContainer(q, {
-      customerId: cust.id,
-      docDate: "2026-03-22",
-      containerNo: "P0-C",
-      containerType: "20'",
-      sealNo: "",
-      booking: "",
-      vesselBl: "",
-      loadingPort: "",
-      dischargePort: "",
-      incoterm: "FOB",
-      sourceBagWeightKg: "20.000",
-      laborNotes: "",
-      notes: "",
-      lines: [{ packSizeKg: "5.000", bags: 4 }],
-      createdBy: "test",
-      clientNonce: "p0-pack-short",
-    });
+    const { sup, cust } = await setupParties(q);
+    for (const code of ["casuarina", "turaab", "fines"]) {
+      const id = await gradeId(q, code);
+      await assert.rejects(
+        () => newContainer(q, cust.id, code, [{ packSizeKg: "5.000", bags: 1, gradeId: id }]),
+        (e: unknown) => e instanceof PlantError && e.code === "VALIDATION",
+        code,
+      );
+    }
+    await buySorted(q, sup.id, "natural", 19);
+    const id = await newContainer(q, cust.id, "SHORT", [{ packSizeKg: "5.000", bags: 4 }]);
     await assert.rejects(
-      () => shipContainer(q, { shipmentId: created.id, shipDate: "2026-03-25", createdBy: "test" }),
-      (e: unknown) => e instanceof PlantError && e.code === "INSUFFICIENT_BAGS",
+      () => ship(q, id),
+      (e: unknown) => e instanceof PlantError && e.code === "INSUFFICIENT_BAGS" && e.message.includes("Only 19 kg"),
     );
-  });
-
-  it("2×5 + 1×10 pulls 1.176 bags; journals balance; dust sale does not sift again", async () => {
-    const { q } = await makeDb();
-    await seedDemo(q);
-    const { createContainer, shipContainer, postSale, accountBalance } = await import("./posting.ts");
-    const { ACCOUNTS } = await import("./types.ts");
-    const cust = (
-      await q<{ id: number }>(`insert into customers (name, customer_type) values ('EU2','Export') returning id`)
-    )[0]!;
-    const created = await createContainer(q, {
-      customerId: cust.id,
-      docDate: "2026-03-22",
-      containerNo: "P0-D",
-      containerType: "20'",
-      sealNo: "",
-      booking: "",
-      vesselBl: "",
-      loadingPort: "",
-      dischargePort: "",
-      incoterm: "FOB",
-      sourceBagWeightKg: "20.000",
-      laborNotes: "",
-      notes: "",
-      lines: [
-        { packSizeKg: "5.000", bags: 2 },
-        { packSizeKg: "10.000", bags: 1 },
-      ],
-      createdBy: "test",
-      clientNonce: "p0-mix",
-    });
-    const yardBefore = await yardBagQty(q);
-    const shipped = await shipContainer(q, {
-      shipmentId: created.id,
-      shipDate: "2026-03-25",
-      createdBy: "test",
-    });
-    assert.equal(shipped.yardBags, 1.176);
-    assert.equal(Number((await yardBagQty(q)).toFixed(3)), Number((yardBefore - 1.176).toFixed(3)));
-    const unbalanced = await q<{ n: number }>(
-      `select count(*)::int as n from journal_entries e
-        where (select coalesce(sum(debit),0) from journal_lines where entry_id=e.id)
-            <> (select coalesce(sum(credit),0) from journal_lines where entry_id=e.id)`,
-    );
-    assert.equal(unbalanced[0]!.n, 0);
-    const fines = (await q<{ id: number }>(`select id from charcoal_grades where code='fines'`))[0]!;
-    const local = (await q<{ id: number }>(`select id from customers where name='Cairo Grill'`))[0]!;
-    const dustBefore = await dustKg(q);
-    const yardKgBeforeSale = await yardKg(q);
-    await postSale(q, {
-      docDate: "2026-03-26",
-      customerId: local.id,
-      gradeId: fines.id,
-      bagWeightKg: "20.000",
-      quantityBags: 2,
-      unitPrice: "80.00",
-      amountPaid: "0.00",
-      paymentMethod: "CreditOnAccount",
-      notes: "",
-      createdBy: "test",
-      clientNonce: "p0-dust-sale",
-    });
-    assert.equal(await dustKg(q), dustBefore - 40);
-    assert.equal(await yardKg(q), yardKgBeforeSale);
-    void accountBalance;
-    void ACCOUNTS;
   });
 
   it("1000 × 10 kg yard sale at 15% → invoice 850, dust 1,500 kg, yard 0", async () => {
@@ -455,124 +252,43 @@ describe("export pack posting by kg with 15% dust cut", () => {
 });
 
 describe("container delete, unship, files", () => {
-  it("Preparing delete leaves inventory unchanged", async () => {
+  it("leaves the store alone when a container is deleted before it ships", async () => {
     const { q } = await makeDb();
-    const { postCharcoalPurchase, createContainer, deleteContainer } = await import("./posting.ts");
-    const { grade, sup, cust } = await setupParties(q);
-    await postCharcoalPurchase(q, {
-      docDate: "2026-03-20",
-      supplierId: sup.id,
-      gradeId: grade.id,
-      bagWeightKg: "20.000",
-      bags: 5,
-      pricePerBag: "150.00",
-      paymentMethod: "CreditOnAccount",
-      notes: "",
-      createdBy: "test",
-      clientNonce: "prep-yard",
-    });
-    const created = await createContainer(q, {
-      customerId: cust.id,
-      docDate: "2026-03-22",
-      containerNo: "PREP-1",
-      containerType: "20'",
-      sealNo: "",
-      booking: "",
-      vesselBl: "",
-      loadingPort: "",
-      dischargePort: "",
-      incoterm: "FOB",
-      sourceBagWeightKg: "20.000",
-      laborNotes: "",
-      notes: "",
-      lines: [{ packSizeKg: "5.000", bags: 4 }],
-      createdBy: "test",
-      clientNonce: "prep-ctr",
-    });
+    const { sup, cust } = await setupParties(q);
+    await buySorted(q, sup.id, "natural", 100);
+    const id = await newContainer(q, cust.id, "PREP-1", [{ packSizeKg: "5.000", bags: 4 }]);
+    await deleteContainer(q, { shipmentId: id, docDate: "2026-03-22", userId: "admin", role: "Admin" });
     assert.equal(await yardKg(q), 100);
-    await deleteContainer(q, {
-      shipmentId: created.id,
-      docDate: "2026-03-22",
-      userId: "admin",
-      role: "Admin",
-    });
-    assert.equal(await yardKg(q), 100);
-    const gone = await q<{ n: number }>(`select count(*)::int as n from export_shipments where id = $1`, [
-      created.id,
-    ]);
-    assert.equal(gone[0]!.n, 0);
+    assert.equal((await q(`select 1 from export_shipments where id = $1`, [id])).length, 0);
   });
 
-  it("delete shipped returns yard kg and unused dust; second delete is no-op", async () => {
+  it("gives the kilos back at their own cost, and can ship again", async () => {
     const { q } = await makeDb();
-    const { postCharcoalPurchase, createContainer, shipContainer, deleteContainer } = await import(
-      "./posting.ts"
-    );
-    const { grade, sup, cust } = await setupParties(q);
-    await postCharcoalPurchase(q, {
-      docDate: "2026-03-20",
-      supplierId: sup.id,
-      gradeId: grade.id,
-      bagWeightKg: "20.000",
-      bags: 2,
-      pricePerBag: "150.00",
-      paymentMethod: "CreditOnAccount",
-      notes: "",
-      createdBy: "test",
-      clientNonce: "ship-yard-2",
+    const { sup, cust } = await setupParties(q);
+    await buySorted(q, sup.id, "natural", 50, "10.00");
+    await buySorted(q, sup.id, "natural", 50, "20.00");
+    const id = await newContainer(q, cust.id, "SHIP-1", [{ packSizeKg: "5.000", bags: 14 }]);
+    const lots = () =>
+      q(`select bags_remaining::float8 as kg, value_piastres::text as value from charcoal_lots order by id`);
+    const before = await lots();
+    const first = await ship(q, id);
+    await reverseContainer(q, { shipmentId: id, docDate: "2026-03-26", userId: "admin", role: "Admin" });
+    assert.deepEqual(await lots(), before);
+    assert.equal((await ship(q, id)).cogs, first.cogs);
+    const voided = await deleteContainer(q, {
+      shipmentId: id, docDate: "2026-03-27", userId: "admin", role: "Admin", reverseCosts: true,
     });
-    const created = await createContainer(q, {
-      customerId: cust.id,
-      docDate: "2026-03-22",
-      containerNo: "SHIP-1",
-      containerType: "20'",
-      sealNo: "",
-      booking: "",
-      vesselBl: "",
-      loadingPort: "",
-      dischargePort: "",
-      incoterm: "FOB",
-      sourceBagWeightKg: "20.000",
-      laborNotes: "",
-      notes: "",
-      lines: [{ packSizeKg: "5.000", bags: 4 }],
-      createdBy: "test",
-      clientNonce: "ship-4x5",
-    });
-    await shipContainer(q, { shipmentId: created.id, shipDate: "2026-03-25", createdBy: "test" });
-    assert.equal(await yardKg(q), 16.48);
-    assert.ok(await dustKg(q) > 0);
-    await deleteContainer(q, {
-      shipmentId: created.id,
-      docDate: "2026-03-26",
-      userId: "admin",
-      role: "Admin",
-      reverseCosts: true,
-    });
-    assert.equal(await yardKg(q), 40);
-    assert.equal(await dustKg(q), 0);
-    const voided = (
-      await q<{ status: string }>(`select status from export_shipments where id = $1`, [created.id])
-    )[0]!;
-    assert.equal(voided.status, "Void");
-    const again = await deleteContainer(q, {
-      shipmentId: created.id,
-      docDate: "2026-03-27",
-      userId: "admin",
-      role: "Admin",
-    });
+    assert.equal(voided.voided, true);
+    assert.deepEqual(await lots(), before);
+    const again = await deleteContainer(q, { shipmentId: id, docDate: "2026-03-27", userId: "admin", role: "Admin" });
     assert.equal(again.already, true);
-    assert.equal(await yardKg(q), 40);
+    await assertBooksSurviveBackup(q);
   });
 
   it("upload + list + delete file; void container removes files", async () => {
     const { q } = await makeDb();
-    const { createContainer, addContainerFile, deleteContainerFile, deleteContainer } = await import(
-      "./posting.ts"
-    );
-    const { grade, sup, cust } = await setupParties(q);
-    void grade;
-    void sup;
+    const { addContainerFile, deleteContainerFile } = await import("./posting.ts");
+    const { cust } = await setupParties(q);
     const created = await createContainer(q, {
       customerId: cust.id,
       docDate: "2026-03-22",
@@ -584,7 +300,6 @@ describe("container delete, unship, files", () => {
       loadingPort: "",
       dischargePort: "",
       incoterm: "FOB",
-      sourceBagWeightKg: "20.000",
       laborNotes: "",
       notes: "",
       lines: [{ packSizeKg: "20.000", bags: 1 }],

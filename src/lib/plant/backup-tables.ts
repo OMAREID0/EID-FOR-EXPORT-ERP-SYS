@@ -73,6 +73,11 @@ export const MOVEMENT_TABLES = [
   "batch_species",
   "batch_steps",
   "internal_moves",
+  "sale_costs",
+  "packing_items",
+  "packing_purchases",
+  "packing_moves",
+  "late_costs",
 ] as const;
 
 /**
@@ -147,7 +152,7 @@ export async function backupBooks(q: Q): Promise<{ [key: string]: Json }> {
     tables: [...BOOK_TABLES],
   };
   for (const table of BOOK_TABLES) {
-    dump[table] = (await q(`select * from ${table}`)) as Json;
+    dump[table] = (await q(`select * from ${table} order by 1`)) as Json;
   }
   dump.containerFileWarnings = (await containerFileWarnings(q)) as Json;
   dump.checksum = backupChecksum(dump);
@@ -233,7 +238,7 @@ async function insertTable(q: Q, table: string, rows: unknown) {
   }
 }
 
-const BACKFILLS = ["plant_backfill_0018", "plant_backfill_0019"] as const;
+const BACKFILLS = ["plant_backfill_0018", "plant_backfill_0019", "plant_backfill_0020"] as const;
 
 /** Lists with a code. The program needs its own entries, such as a grade a later update added. */
 const CODED_LISTS = ["wood_types", "charcoal_grades", "expense_categories"] as const;
@@ -253,11 +258,22 @@ async function addMissingEntries(q: Q, lists: [string, Record<string, unknown>[]
 async function matchKilnsToRuns(q: Q, fileHasKilns: boolean) {
   await q(
     `update chambers c set status = coalesce(
-        (select b.status from production_batches b where b.chamber_id = c.id and b.status <> 'Closed' limit 1),
+        (select b.status from production_batches b where b.chamber_id = c.id and b.status <> 'Closed' and not b.reopened limit 1),
         case when $1::boolean and c.status = 'Maintenance' then 'Maintenance' else 'Available' end)`,
     [fileHasKilns],
   );
 }
+
+/**
+ * Rows of these tables can be deleted while their ledger entries stay. A number that was used
+ * must not be given out again, or the ledger refuses the new document as a double posting.
+ */
+const NUMBERS_IN_LEDGER: Record<string, string[]> = {
+  production_batches: ["BatchWoodConsume", "BatchLoadBack"],
+  export_shipments: ["Shipment", "ShipmentInvoice", "ShipmentReverse"],
+  export_container_costs: ["ContainerCost", "ContainerCostReverse"],
+  export_payments: ["ExportPayment", "ExportPaymentReverse"],
+};
 
 async function resetSerial(q: Q, table: string) {
   const hasId = await q(
@@ -269,7 +285,11 @@ async function resetSerial(q: Q, table: string) {
   const seqRows = await q<{ s: string | null }>(`select pg_get_serial_sequence('${table}', 'id') as s`);
   const seq = seqRows[0]?.s;
   if (!seq || !/^[a-z0-9_.]+$/.test(seq)) return;
-  const maxRows = await q<{ n: string | null }>(`select max(id)::text as n from ${table}`);
+  const maxRows = await q<{ n: string | null }>(
+    `select greatest((select max(id) from ${table}),
+                     (select max(source_id) from journal_entries where source_type = any($1::text[])))::text as n`,
+    [NUMBERS_IN_LEDGER[table] ?? []],
+  );
   const n = maxRows[0]?.n;
   if (n == null) await q(`select setval('${seq}', 1, false)`);
   else await q(`select setval('${seq}', $1::bigint, true)`, [n]);

@@ -23,6 +23,7 @@ export type CompanyPnl = {
 /**
  * Company profit for a date range, straight from the posted ledger. Stock is held at real
  * cost, so the internal Factory-to-Trading price cannot move this figure.
+ * An entry that puts right a document of a closed month counts as a correction, whatever it touches.
  * A null range means all time.
  */
 export async function companyPnl(
@@ -30,7 +31,8 @@ export async function companyPnl(
   range: { from: string | null; to: string | null },
 ): Promise<CompanyPnl> {
   const rows = await q<{ cls: string; center: string; v: string }>(
-    `select a.report_class as cls, coalesce(jl.cost_center, a.cost_center) as center,
+    `select case when je.corrects_on is null then a.report_class else 'correction' end as cls,
+            coalesce(jl.cost_center, a.cost_center) as center,
             sum(jl.credit - jl.debit)::text as v
        from journal_lines jl
        join journal_entries je on je.id = jl.entry_id

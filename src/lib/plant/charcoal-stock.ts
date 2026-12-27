@@ -37,17 +37,6 @@ export async function loadCharcoalLots(q: Q, gradeId: number, bagKg: string) {
   return rows.map(snap);
 }
 
-export async function loadYardLots(q: Q, bagKg: string) {
-  const rows = await q<LotRow>(
-    `select ${LOT_COLUMNS} from charcoal_lots l
-       join charcoal_grades g on g.id = l.grade_id
-      where l.bag_weight_kg = $1::numeric and l.bags_remaining > 0 and g.code <> 'fines'
-      order by l.closed_doc_date, l.id`,
-    [bagKg],
-  );
-  return rows.map(snap);
-}
-
 const bags3 = (bags: number | string) => parseScaled(String(bags), 3);
 
 type LotState = {

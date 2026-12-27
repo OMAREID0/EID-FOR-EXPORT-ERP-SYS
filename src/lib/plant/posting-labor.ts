@@ -15,6 +15,8 @@ import {
   NEEDS_ID,
   parseLaborTargets,
 } from "./labor-targets.ts";
+import { correctionDay } from "./periods.ts";
+import { spreadSortingWages } from "./posting-sort.ts";
 import {
   ACCOUNTS,
   type Attendance,
@@ -33,6 +35,7 @@ import {
   postJournal,
   postTreasury,
   requireNonce,
+  withSetting,
 } from "./posting-core.ts";
 
 /* ─────────────── what a day's pay was spent on ─────────────── */
@@ -79,28 +82,36 @@ class Shares {
 }
 
 /** Runs of the line that were open on that day. A run closed on the day itself counts. */
-async function runsOfLine(q: Q, line: number, docDate: string): Promise<number[]> {
+async function runsOfLine(q: Q, line: number, docDate: string, without?: number): Promise<number[]> {
   const range = KILN_LINES[line];
   if (!range) throw new PlantError("VALIDATION", "Unknown line.");
   const rows = await q<{ id: number }>(
     `select id from production_batches
       where chamber_id between $1 and $2
         and start_doc_date <= $3::date
-        and (status <> 'Closed' or end_doc_date >= $3::date)
+        and ((status <> 'Closed' and not reopened) or end_doc_date >= $3::date)
+        and id is distinct from $4::int
       order by chamber_id, id`,
-    [range.first, range.last, docDate],
+    [range.first, range.last, docDate, without ?? null],
   );
   return rows.map((r) => Number(r.id));
 }
 
 /** Split the pay equally over the chosen work, before looking at what is already closed. */
-async function wantedShares(q: Q, targets: LaborTarget[], docDate: string, pay: Cents): Promise<Shares> {
+async function wantedShares(
+  q: Q,
+  targets: LaborTarget[],
+  docDate: string,
+  pay: Cents,
+  /** A run that is being taken away. */
+  without?: number,
+): Promise<Shares> {
   const out = new Shares();
   const parts = allocateByWeight(targets.map(() => 1n), pay);
   for (const [i, t] of targets.entries()) {
     const part = parts[i]!;
     if (t.kind === "Line") {
-      const runs = await runsOfLine(q, t.id!, docDate);
+      const runs = await runsOfLine(q, t.id!, docDate, without);
       if (!runs.length) out.add("General", null, part);
       const each = allocateByWeight(runs.map(() => 1n), part);
       for (const [n, run] of runs.entries()) out.add("Kiln", run, each[n]!);
@@ -129,7 +140,7 @@ async function isShippedContainer(q: Q, id: number): Promise<boolean> {
  * A closed run and a shipped container keep the wages they already have. Whatever the new pay
  * would add or take there goes to Factory expense (run) or Trading expense (container).
  */
-async function keepClosedShares(q: Q, wanted: Shares, held: Shares): Promise<Shares> {
+async function keepClosedShares(q: Q, wanted: Shares, held: Shares, sameWork: boolean): Promise<Shares> {
   const out = new Shares();
   const both = new Map<string, Share>();
   for (const share of [...held.list(), ...wanted.list()]) both.set(shareKey(share.target, share.id), share);
@@ -138,7 +149,7 @@ async function keepClosedShares(q: Q, wanted: Shares, held: Shares): Promise<Sha
     const next = wanted.get(target, id);
     const chosen = wanted.list().some((s) => s.target === target && s.id === id);
     if (target === "Kiln" && (await isClosedRun(q, id!))) {
-      if (now !== 0n && !chosen) {
+      if (now !== 0n && !chosen && !sameWork) {
         throw new PlantError(
           "IMMUTABLE",
           `Kiln run ${id} is closed, so this wage cannot be moved off it. Reopen the run first.`,
@@ -235,7 +246,16 @@ async function moveContainerWage(
 /** Write the shares of one day and post what changed. Returns the shares that hold money. */
 async function applyShares(
   q: Q,
-  args: { logId: number; docDate: string; createdBy: string; held: Shares; next: Shares; isNew: boolean },
+  args: {
+    logId: number;
+    docDate: string;
+    /** The day of the ledger entry. Later than the work when the month of the work is closed. */
+    entryDate: string;
+    createdBy: string;
+    held: Shares;
+    next: Shares;
+    isNew: boolean;
+  },
 ): Promise<Share[]> {
   const all = new Map<string, Share>();
   for (const share of [...args.held.list(), ...args.next.list()]) all.set(shareKey(share.target, share.id), share);
@@ -277,7 +297,7 @@ async function applyShares(
       sourceType: args.isNew ? "LaborAccrual" : "LaborChange",
       repeatable: !args.isNew,
       sourceId: args.logId,
-      docDate: args.docDate,
+      docDate: args.entryDate,
       createdBy: args.createdBy,
       memo: args.isNew ? "Daily labor" : "Daily labor changed",
       lines,
@@ -300,6 +320,33 @@ function halfPay(base: Cents): Cents {
   return base / 2n + (base % 2n);
 }
 
+const sortingPart = (shares: Shares) => shares.get("Sorting", null);
+
+/**
+ * Wages typed on a line before its kilns were started went to factory expense. When the kilns
+ * start, the days from then on are shared again, so the order of typing does not matter.
+ */
+export async function shareLineWages(q: Q, args: { from: string; createdBy: string; without?: number }) {
+  const days = await q<{ id: number; doc_date: string; targets: string; pay: string }>(
+    `select l.id, l.doc_date::text as doc_date, l.targets, l.computed_pay::text as pay
+       from daily_labor_logs l
+      where l.doc_date >= $1::date and l.targets like '%Line:%'
+        and not exists (select 1 from fiscal_periods p
+                         where l.doc_date between p.start_date and p.end_date and p.status <> 'Open')
+      order by l.doc_date, l.id`,
+    [args.from],
+  );
+  for (const day of days) {
+    const docDate = day.doc_date.slice(0, 10);
+    const held = await heldShares(q, day.id);
+    const wanted = await wantedShares(q, parseLaborTargets(day.targets), docDate, money(day.pay), args.without);
+    const next = await keepClosedShares(q, wanted, held, true);
+    await applyShares(q, {
+      logId: day.id, docDate, entryDate: docDate, createdBy: args.createdBy, held, next, isNew: false,
+    });
+  }
+}
+
 /** One row per worker per day. Typing the day again replaces it, and posts only the change. */
 export async function postLaborLog(
   q: Q,
@@ -309,6 +356,9 @@ export async function postLaborLog(
     attendance: Attendance;
     /** Adds the worker's night rate to the day. */
     nightShift?: boolean;
+    /** The rates of this day only. Left out: the ones it was typed with, or the worker's own. */
+    dayRate?: string;
+    nightRate?: string;
     bonus?: string;
     deduction?: string;
     /** What the worker did. Left out: as typed before, or general work. */
@@ -332,14 +382,14 @@ export async function postLaborLog(
   const existing = (
     await q<{
       id: number;
-      attendance: string;
       night_shift: boolean;
-      earned_rate: string;
+      day_rate: string;
+      night_rate: string;
       bonus: string;
       deduction: string;
       targets: string;
     }>(
-      `select id, attendance, night_shift, earned_rate, bonus, deduction, targets
+      `select id, night_shift, day_rate, night_rate, bonus, deduction, targets
          from daily_labor_logs where doc_date = $1 and worker_id = $2`,
       [args.docDate, args.workerId],
     )
@@ -347,11 +397,13 @@ export async function postLaborLog(
   if (!worker.is_active && !existing) throw new PlantError("INACTIVE", "Worker is inactive.");
 
   const night = args.nightShift ?? existing?.night_shift ?? false;
-  const base = money(worker.base_daily_rate);
-  const day = args.attendance === "Full" ? base : args.attendance === "Half" ? halfPay(base) : 0n;
-  // A later raise must not change a day that was already typed.
-  const sameWork = existing?.attendance === args.attendance && existing.night_shift === night;
-  const earned = sameWork ? money(existing.earned_rate) : day + (night ? money(worker.night_rate) : 0n);
+  // A raise must not change a day that was already typed, so every day keeps its own rates.
+  const dayRate = parseCents(args.dayRate ?? existing?.day_rate ?? worker.base_daily_rate);
+  const usualNight = existing && money(existing.night_rate) > 0n ? existing.night_rate : worker.night_rate;
+  const nightRate = parseCents(args.nightRate ?? usualNight);
+  if (dayRate < 0n || nightRate < 0n) throw new PlantError("INVALID_AMOUNT", "Rates cannot be negative.");
+  const day = args.attendance === "Full" ? dayRate : args.attendance === "Half" ? halfPay(dayRate) : 0n;
+  const earned = day + (night ? nightRate : 0n);
   const bonus = parseCents(args.bonus ?? existing?.bonus ?? worker.default_bonus ?? "0");
   const deduction = parseCents(args.deduction ?? existing?.deduction ?? "0");
   const pay = earned + bonus - deduction;
@@ -359,7 +411,10 @@ export async function postLaborLog(
 
   const targets = checkTargets(args.targets ?? parseLaborTargets(existing?.targets ?? ""));
   const held = existing ? await heldShares(q, existing.id) : new Shares();
-  const next = await keepClosedShares(q, await wantedShares(q, targets, args.docDate, pay), held);
+  const sameWork = existing != null && formatLaborTargets(targets) === existing.targets;
+  const next = await keepClosedShares(q, await wantedShares(q, targets, args.docDate, pay), held, sameWork);
+  // A new day cannot be added to a closed month. A day that is there can still be put right.
+  const entry = existing ? await correctionDay(q, args.docDate) : { date: args.docDate, correctsOn: null };
   const kilns = targets.filter((t) => t.kind === "Kiln");
   const values = [
     args.attendance,
@@ -371,6 +426,8 @@ export async function postLaborLog(
     kilns.length === 1 ? kilns[0]!.id! : null,
     formatLaborTargets(targets),
     args.notes,
+    formatCents(dayRate),
+    night ? formatCents(nightRate) : "0.00",
   ];
   let logId = existing?.id;
   if (logId === undefined) {
@@ -378,8 +435,8 @@ export async function postLaborLog(
       q,
       `insert into daily_labor_logs
         (attendance, night_shift, earned_rate, bonus, deduction, computed_pay, batch_id, targets, notes,
-         doc_date, worker_id, created_by)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id`,
+         day_rate, night_rate, doc_date, worker_id, created_by)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) returning id`,
       [...values, args.docDate, args.workerId, args.createdBy],
     );
     logId = row.id;
@@ -387,18 +444,16 @@ export async function postLaborLog(
     await q(
       `update daily_labor_logs
           set attendance = $1, night_shift = $2, earned_rate = $3, bonus = $4, deduction = $5,
-              computed_pay = $6, batch_id = $7, targets = $8, notes = $9
-        where id = $10`,
+              computed_pay = $6, batch_id = $7, targets = $8, notes = $9, day_rate = $10, night_rate = $11
+        where id = $12`,
       [...values, logId],
     );
   }
-  const shares = await applyShares(q, {
-    logId,
-    docDate: args.docDate,
-    createdBy: args.createdBy,
-    held,
-    next,
-    isNew: !existing,
+  const log = { logId, docDate: args.docDate, entryDate: entry.date, createdBy: args.createdBy };
+  const shares = await withSetting(q, "app.corrects_on", entry.correctsOn ?? "", async () => {
+    const kept = await applyShares(q, { ...log, held, next, isNew: !existing });
+    if (sortingPart(held) !== sortingPart(next)) await spreadSortingWages(q, log);
+    return kept;
   });
   return {
     id: logId,
@@ -429,7 +484,7 @@ export async function workerWagesAccrued(q: Q, workerId: number): Promise<Cents>
                   from opening_balances o
                   where o.party_type = 'Worker' and o.party_id = $1), 0)
       + coalesce((select sum(computed_pay) from daily_labor_logs l where l.worker_id = $1), 0)
-      - coalesce((select sum(amount) from payroll_payouts p where p.worker_id = $1), 0)
+      - coalesce((select sum(amount) from payroll_payouts p where p.worker_id = $1 and p.reversed_on is null), 0)
     )::text as v`,
     [workerId],
   );

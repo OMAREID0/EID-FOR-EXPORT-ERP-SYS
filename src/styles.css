@@ -143,25 +143,25 @@
 }
 
 @layer components {
-  main table:not(.labor-sheet) {
+  :is(main, .nk-card) table:not(.labor-sheet) {
     width: max-content;
     min-width: 100%;
     text-align: start;
   }
-  main table:not(.labor-sheet) :is(th, td) {
+  :is(main, .nk-card) table:not(.labor-sheet) :is(th, td) {
     white-space: nowrap;
   }
-  main table:not(.labor-sheet) :is(th, td) {
-    padding-block: 0.75rem;
-    padding-inline: 0.75rem;
+  :is(main, .nk-card) table:not(.labor-sheet) :is(th, td) {
+    padding-block: 0.625rem;
+    padding-inline: 0.625rem;
     vertical-align: middle;
     text-align: start;
   }
-  main table:not(.labor-sheet) thead :is(th, td) {
+  :is(main, .nk-card) table:not(.labor-sheet) thead :is(th, td) {
     font-weight: 500;
     color: var(--color-ink-faint);
   }
-  main table:not(.labor-sheet) .text-end {
+  :is(main, .nk-card) table:not(.labor-sheet) .text-end {
     text-align: end;
   }
 
@@ -277,7 +277,7 @@
       display: none;
     }
     .plant-main {
-      padding: var(--space-9) var(--space-8);
+      padding: var(--space-7) var(--space-7);
     }
     .plant-bottom {
       display: none;
@@ -442,7 +442,7 @@
     overflow-x: auto;
     overflow-y: hidden;
     padding-block: var(--space-2) var(--space-4);
-    padding-inline: var(--space-3) var(--space-5);
+    padding-inline-end: var(--space-5);
     scrollbar-width: thin;
     scrollbar-color: var(--color-ink-faint) var(--color-surface);
   }
@@ -865,6 +865,7 @@
 }
 .nk-card:has(table) {
   overflow-x: auto;
+  padding: var(--space-5);
 }
 .nk-more-link {
   display: flex;
