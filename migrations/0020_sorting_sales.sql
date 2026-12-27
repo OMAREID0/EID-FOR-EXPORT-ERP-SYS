@@ -4,9 +4,6 @@
 /* ── grades ── */
 insert into charcoal_grades (code, name_en, name_ar) values ('natural', 'Lump charcoal', 'فحم')
 on conflict (code) do nothing;
-update charcoal_grades set name_en = 'Coarse' where code = 'dars' and name_en = 'Dars';
-update charcoal_grades set name_en = 'Chips' where code = 'sinn' and name_en = 'Sinn';
-update charcoal_grades set name_en = 'Dust' where code = 'turaab' and name_en = 'Turaab';
 
 /* ── sorting orders (the preparation tables) ── */
 alter table preparation_batches drop constraint if exists preparation_batches_status_check;

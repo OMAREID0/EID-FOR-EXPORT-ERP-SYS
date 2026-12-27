@@ -2,6 +2,7 @@ import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { z } from "zod";
 import { CHECK_NAMES, runStructuralChecks } from "./invariants";
+import { paperDay } from "./month-list";
 import { can } from "./rbac";
 import { getQ, withTx } from "./tx";
 import { actor, actorAny, boot, fail } from "./api-shared";
@@ -179,9 +180,10 @@ export const getSaleInvoice = createServerFn({ method: "GET" })
             notes: string;
             with_sale: boolean;
           }>(
-            `select id, doc_date, amount::text as amount, wallet, notes, with_sale
-             from sale_payments where sale_id = $1 and reversed_on is null order by doc_date, id`,
-            [sale.id],
+            // What was paid with the sale is on its paper, with the day of that paper.
+            `select id, case when with_sale then $2::text else doc_date::text end as doc_date, amount::text as amount, wallet, notes, with_sale
+             from sale_payments where sale_id = $1 and reversed_on is null order by 2, id`,
+            [sale.id, sale.doc_date],
           )
         : [];
       const company = (
@@ -194,7 +196,7 @@ export const getSaleInvoice = createServerFn({ method: "GET" })
           phones: string;
         }>(`select legal_name, slogan_en, slogan_ar, address, tax_id, phones from company_settings where id=1`)
       )[0] ?? null;
-      return { sale, company, payments: payments.map((p) => ({ ...p, doc_date: String(p.doc_date).slice(0, 10) })) };
+      return { sale, company, payments };
     } catch (e) {
       fail(e);
     }
@@ -257,13 +259,13 @@ export const getAttendanceMonth = createServerFn({ method: "GET" })
         payment_method: string;
         is_advance: boolean;
       }>(
-        `select p.id, p.doc_date, w.name as worker, p.worker_id, p.amount, p.period_from::text as period_from,
+        `select p.id, ${paperDay("Payroll", "p")}::text as doc_date, w.name as worker, p.worker_id, p.amount, p.period_from::text as period_from,
                 p.period_to::text as period_to,
                 p.payment_method, p.is_advance
          from payroll_payouts p
          join workers w on w.id = p.worker_id
-         where p.doc_date between $1 and $2 and p.reversed_on is null
-         order by p.doc_date desc, p.id desc`,
+         where ${paperDay("Payroll", "p")} between $1 and $2 and p.reversed_on is null
+         order by ${paperDay("Payroll", "p")} desc, p.id desc`,
         [from, to],
       );
       const balances = await q<{ id: number; name: string; balance: string; rate: string }>(
@@ -324,7 +326,7 @@ export const getAttendanceMonth = createServerFn({ method: "GET" })
           day_rate: hide ? null : l.day_rate,
           night_rate: hide ? null : l.night_rate,
         })),
-        payouts: hide ? [] : payouts.map((p) => ({ ...p, doc_date: String(p.doc_date).slice(0, 10) })),
+        payouts: hide ? [] : payouts,
         // A worker who left is listed until his account is settled.
         balances: balances.filter((b) => active.has(b.id) || Number(b.balance) !== 0).map((b) => ({
           ...b,

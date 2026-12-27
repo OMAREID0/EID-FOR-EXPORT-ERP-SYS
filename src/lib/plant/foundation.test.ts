@@ -206,6 +206,10 @@ describe("backup to another PC", () => {
     const old: Record<string, unknown> = { schemaVersion: 2 };
     for (const table of VERSION_2_TABLES) old[table] = dump[table];
     for (const lot of old.wood_lots as Record<string, unknown>[]) delete lot.value_piastres;
+    // The names it came with.
+    const first = (table: string) => (old[table] as Record<string, unknown>[])[0]!;
+    first("company_settings").legal_name = "Nile Kiln Charcoal";
+    first("bag_types").name_en = "25.000 kg";
     // The older program sealed only these tables, in this order.
     const body: Record<string, unknown> = {};
     for (const table of VERSION_2_TABLES) body[table] = old[table];
@@ -214,6 +218,8 @@ describe("backup to another PC", () => {
     await restoreBooks(q, old);
     const lots = await q<{ v: string }>(`select value_piastres::text as v from wood_lots`);
     assert.deepEqual(lots, [{ v: "500000" }]);
+    const names = await q(`select legal_name as company, (select name_en from bag_types order by id limit 1) as bag from company_settings`);
+    assert.deepEqual(names, [{ company: "EID FOR EXPORT", bag: "25 kg" }]);
     assert.ok((await q<{ n: number }>(`select count(*)::int as n from wood_types`))[0]!.n >= 4);
   });
 

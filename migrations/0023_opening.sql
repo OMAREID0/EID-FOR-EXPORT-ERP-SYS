@@ -46,6 +46,21 @@ create index if not exists treasury_ledger_date_idx on treasury_ledger (doc_date
 create index if not exists preparation_outputs_batch_idx on preparation_outputs (batch_id);
 create index if not exists wood_deliveries_supplier_idx on wood_deliveries (supplier_id);
 
--- The name and address the prototype came with were never his. They print on the export papers.
-update company_settings set legal_name = 'EID FOR EXPORT' where id = 1 and legal_name = 'Nile Kiln Charcoal';
-update company_settings set address = '' where id = 1 and address = 'Industrial Zone, Giza, Egypt';
+-- Names that came with the older program. Runs here, and again after an older backup is restored.
+create or replace function plant_backfill_0023() returns void
+language plpgsql
+as $$
+begin
+  -- This company was never his, and its name and address print on the export papers.
+  update company_settings set legal_name = 'EID FOR EXPORT' where legal_name = 'Nile Kiln Charcoal';
+  update company_settings set address = '' where address = 'Industrial Zone, Giza, Egypt';
+  update charcoal_grades set name_en = 'Coarse' where code = 'dars' and name_en = 'Dars';
+  update charcoal_grades set name_en = 'Chips' where code = 'sinn' and name_en = 'Sinn';
+  update charcoal_grades set name_en = 'Dust' where code = 'turaab' and name_en = 'Turaab';
+  -- "25.000 kg" is a bag of 25 kg.
+  update bag_types
+     set name_en = regexp_replace(regexp_replace(name_en, '^(\d+)\.0+ kg$', '\1 kg'), '^(\d+\.\d*[1-9])0+ kg$', '\1 kg'),
+         name_ar = regexp_replace(regexp_replace(name_ar, '^(\d+)\.0+ كجم$', '\1 كجم'), '^(\d+\.\d*[1-9])0+ كجم$', '\1 كجم');
+end;
+$$;
+select plant_backfill_0023();
