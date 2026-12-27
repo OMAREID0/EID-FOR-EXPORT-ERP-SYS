@@ -52,7 +52,7 @@ cost of a run = wood + wages + its other costs + overhead per ton of wood
 cost of a bag = cost of the run ÷ bags
 ```
 
-- **Wood.** The oldest wood burns first. A count at the end of the month finds what is missing or too much, and the pile keeps its price per ton.
+- **Wood.** The oldest wood burns first. A count at the end of the month finds what is missing or too much, and the pile keeps its price per ton. Found wood costs like the last truck, or like the piles of the first day when there was no truck yet.
 - **Wages.** The pay of a man is split equally over the jobs of his day. A line of kilns is split again over its runs that were open that day. A wage typed after its kiln was finished goes to factory expense.
 - **Overhead.** A rate per ton of wood, typed in Settings with its day. It is charged to the runs and taken off again in 4160, so the company is charged only what it really spent.
 - **Yield** is the weight of the charcoal ÷ the weight of the wood. Outside the usual range, the program warns.
@@ -100,7 +100,9 @@ The tax gives back after a losing month and is never below zero for the year. It
 
 ## The first day
 
-What the factory had is debited to its own account and credited to 3900, so it is never profit. Debts of the factory stand the other way round. Kilns that were full come with the wood and the money already in them, and are finished like every other run. The months before the first day are locked.
+What the factory had is debited to its own account and credited to 3900, so it is never profit. Debts of the factory stand the other way round. Kilns that were full come with the wood and the money already in them, and are finished like every other run. The days before the first day are locked.
+
+Until the month of the first day is closed, its money, debts, wood and charcoal can be corrected, also after some of it was used. The difference follows the goods, like the price of a truck. Everything else on that page can be cancelled while nothing of it was used.
 
 ## The day page
 

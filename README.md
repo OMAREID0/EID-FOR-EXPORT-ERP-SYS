@@ -54,5 +54,6 @@ npm run desktop:build     dist/desktop/PlantLedger.exe
 - `PLANT_DEMO=1` opens demo books in memory. Without it the books are in `Data/plant`, or in `PLANT_DATA_DIR`.
 - `src/lib/plant` holds the rules and `src/routes` the pages. Start with `posting-core.ts` (the ledger), `daily.ts` (the page of a day), `posting-correct.ts` (corrections) and `month-close.ts`.
 - A change of the tables is a new file in `migrations`, which runs once when the program starts. It must be safe to run twice. A new table with documents goes into `backup-tables.ts`, or backups would leave it out.
-- `npm run desktop:build` starts the built program on empty books before it packs it: the first sign-in, a backup, and the end.
+- PGLite does not wait for the disk by itself. `open-books.ts` makes it wait, so a posted day survives a power cut, and `open-books.test.ts` cuts the power. Open the books with it, and never with `new PGlite`.
+- `npm run desktop:build` starts the built program on empty books before it packs it: the first sign-in, a backup, the end, a second start, and books that are damaged.
 - All text of the screens is in `i18n.ts`, in English and Arabic. Messages of the rules have their Arabic in `messages-ar.ts`, and a test finds the ones without it.

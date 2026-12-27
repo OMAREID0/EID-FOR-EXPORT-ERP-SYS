@@ -1,5 +1,7 @@
 # On the factory PC
 
+It needs a 64-bit Windows 10 or later. **Settings, System, About** of Windows says which one the PC has.
+
 ## The first start
 
 1. Copy **PlantLedger.exe** to the desktop and double-click it. Nothing else has to be installed. The first start takes up to a minute.
@@ -8,7 +10,7 @@
 4. In **Settings** (الإعدادات), type the address, the tax number and the phones. They are printed on the export papers.
 5. In **Settings**, choose the **Second folder** (المجلد الثاني) for the backups: a USB stick, or a folder that a cloud program copies.
 
-**Books from the old program.** If you typed in the old one in a browser (`npm run start:plant`), its books are in `Data\plant` of that folder. Before the first start, copy that folder to `%AppData%\PlantLedger\plant`. The program copies the old books, then brings them up to date.
+**Books from the old program.** If you typed in the old one in a browser (`npm run start:plant`), its books are in the folder `Data` there. Before the first start, copy `Data\plant` and `Data\container-files` (the scanned papers) into `%AppData%\PlantLedger`. The program copies the old books, then brings them up to date.
 
 ## The first day
 
@@ -17,7 +19,7 @@
 3. Type two or three old runs from the notebooks as a test, and compare their cost with your own numbers.
 4. After the test, **Empty the books** (تفريغ الدفاتر) on the same page. The books are saved first. Names, prices, settings and the page you typed stay, and the numbers start at 1 again.
 
-This page is there until the first month is closed.
+This page is there until the first month is closed. Until then something you forgot can be added, and a wrong amount, weight or price can be corrected (تصحيح) although some of it was used since.
 
 ## Every evening
 
@@ -33,16 +35,23 @@ After the last day of a month, open **Close the month** (إقفال الشهر).
   container-files\    scanned papers
   backups\            one file for each day it was used
   before-upgrade\     the books before a new version opened them
+  plant-damaged-...\  books that did not open, kept when a backup took their place
   logs\
 ```
 
-In Settings, **Open data folder** goes there. To carry the books on a USB disk instead, put an empty file named `portable.lock` beside the program. The books are then in the folder `data` next to it.
+In Settings, **Open data folder** goes there. To carry the books on a USB disk instead, put an empty text file named `portable.lock` beside the program. The books are then in the folder `data` next to it.
 
 ## Backups
 
 The program saves a backup after every posted day, after a month is closed, and when it closes. It goes to `backups` and to the second folder, with the scanned papers. It keeps every file of the last 30 days, and after that the last one of each month. **Home** shows when the last one was made, in red when something is wrong.
 
-To go back: Settings, choose a file, **Restore** (استرجاع). The present books are saved first.
+To go back: Settings, choose a file, **Restore** (استرجاع). The list shows the last day in each file. The present books are saved first.
+
+## After a power cut
+
+Start the program again. What was posted is there, and so is the page you were typing, up to its last line or two. The start may take a minute longer than usual.
+
+If the books do not open, because the disk is damaged for example, the program says so and offers the last backup. Choose **Try again** first. If it stays so, choose **Put the last backup back** (استرجاع آخر نسخة) and choose a password again. The damaged books are kept in a folder of their own.
 
 ## A new version
 
@@ -54,11 +63,11 @@ If the new version is bad: close it, rename the folder `plant` to `plant-new`, c
 
 1. Start the program there and choose a password.
 2. In Settings, choose the USB stick or the folder with the backups as the second folder.
-3. The files on it are in the list now. **Restore** the newest one. The scanned papers come with it.
+3. The files on it are in the list now, the newest one on top, with the last day in each. **Restore** that one. The scanned papers come with it.
 
 ## A forgotten password
 
-Close the program. In the folder `plant`, make an empty file named `admin.secret`. The program asks for a new password when it opens.
+Close the program. In the folder `plant`, make an empty text file named `admin.secret`. The program asks for a new password when it opens.
 
 ## Building it
 

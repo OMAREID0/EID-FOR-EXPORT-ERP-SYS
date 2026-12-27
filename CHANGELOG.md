@@ -4,13 +4,15 @@ The program: [README.md](README.md). On the factory PC: [DESKTOP_README.md](DESK
 
 ## 11.0.0 — 2026-12-27 — the first day, and the program for the factory PC
 
-- **The first day of the books.** One page for what the factory had: money, debts, wood with its age, kilns that are full, charcoal, empty bags, machines and cars. It stands against the opening balances, so it is never profit. New names of suppliers and customers are added by themselves. A line can be added or taken back until the first month is closed, and an amount of money can be corrected although it was spent since. Days before the first day are locked.
+- **The first day of the books.** One page for what the factory had: money, debts, wood with its age, kilns that are full, charcoal, empty bags, machines and cars. It stands against the opening balances, so it is never profit. New names of suppliers and customers are added by themselves. Until the first month is closed a line can be added or taken back, and money, debts, wood and charcoal can be corrected although some of it was used since. Days before the first day are locked.
 - **Empty the books after a test.** The books are saved first. Names, prices, settings and the page of the first day stay, and the numbers start at 1 again.
 - **The desktop program opens.** The build left out three files of the database and refused every sign-in. Each build is now started once on empty books before it is packed: a sign-in, a backup, and the end.
 - **He chooses his own password** the first time, and can change it in Settings.
 - **Before a new version opens the books, it copies them.** The last two copies are kept, and an older program does not open newer books.
-- **Made for Windows:** it starts again after a power cut, waits when a virus scanner holds a file, and closes its books when the window is gone.
-- **Backups:** the copy on this PC is made whatever happens to the second folder, and each says how it went. A restore of three years takes seconds. It brings the scans of the containers from the second folder, and refuses a file that is not a backup.
+- **A power cut does not harm the books.** The database left it to Windows when its files reach the disk. In 6 of 6 imitated cuts posted days were lost or the books did not open again. Now every posted line is on the disk before the screen says so: 38 of 38 imitated cuts lost nothing, 22 of them in the middle of the program's own writing.
+- **When the books do not open,** the program says so and offers the last backup. The damaged books are kept. Home says when a check of the books fails.
+- **Made for Windows:** it waits when a virus scanner holds a file, and closes its books when the window is gone.
+- **Backups:** the copy on this PC is made whatever happens to the second folder, and each says how it went. The list shows the last day in each file. A restore of three years takes seconds. It brings the scans of the containers from the second folder, and refuses a file that is not a backup.
 - **Faster:** posting a day, the book checks and the reports stay quick after years.
 - **The company is EID FOR EXPORT** on the papers. The sample name and address are gone.
 - **A worker who did not come** does not get his usual bonus. One that is typed still counts.
@@ -29,6 +31,25 @@ Found by the review of the last step and fixed:
 - The totals of a day counted money twice when a document was corrected on the same day.
 - A day typed late can leave a cash box below zero on that day. The page says so now.
 - The list for closing a month asked to count wood that came after it, and named the good thing where something was missing.
+
+Found by the review of this step and fixed:
+
+- The program ended without a word when the Windows user has an Arabic name, at the first start of a new version.
+- A debt to a supplier or a worker started as money that he owes the factory.
+- The reason why a line is refused was in English on the Arabic day page.
+- Wood, charcoal or bags that were forgotten on the first day, and added after a count had found them, were in the books twice and nothing said so. Charcoal and bags typed late on the day page too.
+- Wood found before the first truck took the price of the wood in a full kiln.
+- After "Empty the books", going back to the saved file did not find the scanned papers, or showed the paper of another customer.
+- On a new PC the files of the USB stick were not listed at once, and the newest one in the list was empty.
+- Exit in the hidden menu stopped the books before the last backup. The menu is gone. Its keys for bigger and smaller letters work.
+- Home showed cash that came in as less than nothing after a wrong line of the first day was cancelled.
+- A first day in the middle of a month let him type days before it. A wrong year on an empty page locked every month before it.
+- An older backup brought the sample company back on the export papers.
+- In books of the older program the first page offered to take back what they knew before that day, a debt of nothing blocked the real one, and books with a closed month could be emptied.
+- A man who worked on a line and on one kiln of it: the pay of his own kiln was spread over the line.
+- The first page asked for the age of the wood when it came, and used it as its age now.
+- Wages paid in a closed month left the list of that month when they were corrected.
+- What the browser says about an empty box was in English.
 
 ---
 
