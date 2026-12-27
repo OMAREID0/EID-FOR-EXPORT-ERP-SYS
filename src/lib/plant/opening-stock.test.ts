@@ -302,6 +302,9 @@ describe("starting the books", () => {
     await saveOpeningPage(b.q, { draft: { day: "2026-03-01", body }, posted: {} });
     await assertNotPosted(b.q, body);
     await b.post(body);
+    // Another line waits in the draft now. The posted one is not among them.
+    const { posted } = await readOpeningPage(b.q);
+    await saveOpeningPage(b.q, { draft: { day: "2026-03-01", body: { hadCash: page({ key: "later", box: "Vault", amount: "5" }) } }, posted });
     await assertRefused(b.q, () => assertNotPosted(b.q, body), "ALREADY_POSTED");
     await assertNotPosted(b.q, {});
   });
@@ -376,6 +379,7 @@ describe("starting the books", () => {
     const right = await (await month("1.5")).figures();
     const b = await month("15");
     await assertRefused(b.q, () => b.correct("hadWood", "5000", "1.5"), "STOCK_USED", "already used");
+    for (const section of ["hadWood", "hadCharcoal"]) await assertRefused(b.q, () => b.correct(section, "12000", "-1.5"), "INVALID_AMOUNT");
     assert.equal(await b.correct("hadWood", "12000", "1.5"), null);
     assert.deepEqual(await b.figures(), right);
     // The price of the charcoal, there and back.

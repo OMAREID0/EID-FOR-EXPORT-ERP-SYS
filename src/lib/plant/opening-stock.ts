@@ -536,6 +536,7 @@ export async function correctFirstStock(q: Q, args: { id: number; quantity: stri
     if (item.kind === "Wood") {
       const [weight, price] = [parseTons(kgInputToTons(args.quantity)), parseCents(kgPriceToPerTon(args.price))];
       if (weight <= 0n) throw new PlantError("INVALID_QTY", "Weight must be greater than zero.");
+      if (price < 0n) throw new PlantError("INVALID_AMOUNT", "Price cannot be negative.");
       const value = tonsTimesPrice(weight, price);
       const made = await write(formatTons(weight), value, ACCOUNTS.WoodInventory);
       await recostFirstWood(t, item.ref, { tons: weight, price, value }, made);
@@ -545,6 +546,7 @@ export async function correctFirstStock(q: Q, args: { id: number; quantity: stri
     if (bags <= 0n) throw new PlantError("INVALID_QTY", "Bags must be greater than zero.");
     const quantity = formatScaled(bags, 3);
     const value = timesPrice(Number(quantity), parsePrice(args.price));
+    if (value < 0n) throw new PlantError("INVALID_AMOUNT", "Price cannot be negative.");
     const made = await write(quantity, value, ACCOUNTS.CharcoalInventory);
     await recostFirstCharcoal(t, item.ref, { bags, value }, { ...made, was: parseCents(item.value) });
     return { id: made.id };
@@ -576,10 +578,11 @@ export async function openingWorth(q: Q, day: string): Promise<OpeningWorth> {
   };
 }
 
-/** A second click, or a second window, finds no draft of these lines and posts nothing. */
+/** A second click, or a second window, does not find these lines in the draft any more, and posts nothing. */
 export async function assertNotPosted(q: Q, body: DayBody) {
-  if (!OPENING_SECTIONS.some((s) => typedRows(body, s).length)) return;
-  if (!(await readOpeningPage(q)).draft) throw new PlantError("ALREADY_POSTED", "These lines were posted a moment ago.");
+  const keys = (of: DayBody) => OPENING_SECTIONS.flatMap((s) => typedRows(of, s).map((row) => row.key));
+  const waiting = new Set(keys((await readOpeningPage(q)).draft?.body ?? {}));
+  if (keys(body).some((key) => !waiting.has(key))) throw new PlantError("ALREADY_POSTED", "These lines were posted a moment ago.");
 }
 
 export type OpeningResult = {

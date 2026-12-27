@@ -11,6 +11,7 @@ import {
   existsSync,
   mkdirSync,
   renameSync,
+  statfsSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -214,6 +215,16 @@ const gone = () => new Promise((resolve) => {
 
 const TITLE = `${PRODUCT_NAME} ${VERSION}`;
 
+/** With less than 200 MB the books cannot write what they have to. */
+function diskIsFull() {
+  try {
+    const { bavail, bsize } = statfsSync(paths.root);
+    return bavail * bsize < 200_000_000;
+  } catch {
+    return false;
+  }
+}
+
 /** What to do with books that do not open: "again", "back" or "close". */
 function askAboutBooks(error, backup) {
   const [ar, en] = backup === null
@@ -228,7 +239,9 @@ function askAboutBooks(error, backup) {
   const choice = dialog.showMessageBoxSync(mainWindow, {
     type: "error",
     title: TITLE,
-    message: both("لم تُفتح الدفاتر. ربما انقطعت الكهرباء أثناء الكتابة على القرص.", "The books do not open. Perhaps the power went while they were being written."),
+    message: diskIsFull()
+      ? both("لم تُفتح الدفاتر، لأن القرص ممتلئ. وفّر مساحة عليه، ثم حاول مرة أخرى.", "The books do not open, because the disk is full. Make some room on it, then try again.")
+      : both("لم تُفتح الدفاتر. ربما انقطعت الكهرباء أثناء الكتابة على القرص.", "The books do not open. Perhaps the power went while they were being written."),
     detail: `${both(ar, en)}\n\n${error}`,
     buttons: ["حاول مرة أخرى · Try again", backup === null ? "ابدأ بدفاتر فارغة · Empty books" : "استرجاع آخر نسخة · Put the last backup back", "إغلاق · Close"],
     defaultId: 0,
@@ -328,6 +341,12 @@ function backupBeforeClosing() {
         await endServer();
         mainWindow.close();
       });
+  });
+  // He shuts the PC down with the program open. Windows waits for it for a moment.
+  mainWindow.on("query-session-end", (event) => {
+    if (done || !open) return;
+    event.preventDefault();
+    mainWindow.close();
   });
 }
 
