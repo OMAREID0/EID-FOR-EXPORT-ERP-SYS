@@ -2,7 +2,7 @@ import { CorrectNote, RowActions, useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import { CHANNEL_NAME, SaleForm, type SaleRow } from "@/components/sale-form";
 import { AppShell } from "@/components/shell";
-import { Badge, Button, Card, CardGrid, DateInput, Field, Input, Modal, Money, PageHead, PageStack, Select, WeightPair, nonce, todayISO } from "@/components/ui";
+import { Badge, Button, Card, CardGrid, DateInput, Field, Input, Modal, Money, PageHead, PageStack, Select, UnitPrice, WeightPair, nonce, todayISO } from "@/components/ui";
 import { methodName, methodOptions, walletName, walletOptions } from "@/components/wallet-options";
 import { getSaleInvoice, listSales, saveCustomerPayment, saveSalePayment } from "@/lib/plant/api";
 import { formatCents, parseCents } from "@/lib/plant/decimal";
@@ -276,7 +276,7 @@ function InvoicePrint({
             <td><WeightPair kg={sale.average_bag_kg ?? sale.bag_weight_kg} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
             <td className="tabular">{byKilo ? (sale.bag_count ?? "—") : sale.quantity_bags}</td>
             {byKilo ? <td className="tabular">{sale.quantity_bags}</td> : null}
-            <td><Money value={sale.unit_price} /></td>
+            <td><UnitPrice value={sale.unit_price} /></td>
             <td><Money value={formatCents(lineTotal)} /></td>
           </tr>
         </tbody>
@@ -332,7 +332,7 @@ function SaleSheet({
               {String(sale.doc_date).slice(0, 10)} · {sale.bag_count ? `${sale.bag_count} ${tr("bags")} · ` : ""}
               {sale.quantity_bags} {Number(sale.bag_weight_kg) === 1 ? tr("kg") : tr("bags")}
             </p>
-            <p className="mt-1 text-sm">{tr("unitPrice")}: <Money value={sale.unit_price} /></p>
+            <p className="mt-1 text-sm">{tr("unitPrice")}: <UnitPrice value={sale.unit_price} /></p>
             <p className="text-sm">{tr("invoiceTotal")}: <Money value={formatCents(total)} /></p>
           </div>
           <div className="text-end">

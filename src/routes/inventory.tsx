@@ -1,11 +1,11 @@
-import { CorrectNote, RowActions, SupplierField, errorText, useSave } from "@/components/form-kit";
+import { CorrectNote, PayField, RowActions, SupplierField, errorText, useSave } from "@/components/form-kit";
 import { PackingPanel } from "@/components/packing-panel";
 import { usePlant } from "@/components/plant-state";
 import { AppShell } from "@/components/shell";
 import { Button, Card, CardGrid, DateInput, DropItem, DropMenu, Field, Input, Modal, Money, PageHead, PageStack, Price, Select, WeightInput, WeightPair, confirmAction, nonce, todayISO } from "@/components/ui";
-import { methodOptions, type PayMethod } from "@/components/wallet-options";
-import { getBagStock, listInventory, listPacking, removeBagType, saveBagType, saveCharcoalCount, saveCharcoalPurchase, saveLotToPacking } from "@/lib/plant/api";
-import { displayMoney } from "@/lib/plant/decimal";
+import { methodName, type PayMethod } from "@/components/wallet-options";
+import { getBagStock, listInventory, listPacking, removeBagType, saveBagType, saveCharcoalCount, saveCharcoalPurchase, saveLotToPacking, savePurchaseCost } from "@/lib/plant/api";
+import { displayMoney, formatCents, parsePrice, timesPrice } from "@/lib/plant/decimal";
 import { locName } from "@/lib/plant/i18n";
 import { KILO_BAG, SORTED_GRADES, isSortedGrade } from "@/lib/plant/types";
 import { kgInputToKg, typedNumber, weightLabel } from "@/lib/plant/units";
@@ -43,6 +43,7 @@ function Inv() {
   const [data, setData] = useState<Stock | null>(null);
   const [editing, setEditing] = useState<BagTypeRow | "new" | null>(null);
   const [buying, setBuying] = useState<Purchase | "new" | null>(null);
+  const [costing, setCosting] = useState<number | null>(null);
   const [counting, setCounting] = useState(false);
   const [emptied, setEmptied] = useState<Lot | null>(null);
   const [packingRefresh, setPackingRefresh] = useState(0);
@@ -55,6 +56,7 @@ function Inv() {
     void load().catch((e) => toast.error(String(e.message ?? e)));
   }, []);
 
+  const costed = (data?.purchases ?? []).find((p) => p.id === costing);
   const bagTypes = ((data?.bagTypes ?? boot?.bagTypes ?? []) as BagTypeRow[]).filter((b) => b.code !== "small_dust");
   const inStore = (data?.charcoal ?? []).filter((l) => l.grade_code !== "fines");
   const lots = inStore.filter((l) => !isSortedGrade(l.grade_code));
@@ -249,6 +251,7 @@ function Inv() {
                 <th>{tr("weight")}</th>
                 <th>{tr("bags")}</th>
                 {allow("seeCost") ? <th>{tr("amount")}</th> : null}
+                {allow("seeCost") ? <th>{tr("laterCosts")}</th> : null}
                 <th />
               </tr>
             </thead>
@@ -261,6 +264,13 @@ function Inv() {
                   <td><WeightPair kg={String(p.bag_weight_kg)} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
                   <td className="tabular">{p.bags}</td>
                   {allow("seeCost") ? <td><Money value={p.total_amount} /></td> : null}
+                  {allow("seeCost") ? (
+                    <td>
+                      <button type="button" className="min-h-11 underline-offset-2 hover:underline" onClick={() => setCosting(p.id)}>
+                        {p.costs.length ? <Money value={p.costs.reduce((sum, c) => sum + c.amount, 0).toFixed(2)} /> : tr("add")}
+                      </button>
+                    </td>
+                  ) : null}
                   <td><RowActions kind="CharcoalPurchase" id={p.id} replaces={p.replaces_id} onCorrect={() => setBuying(p)} onDone={load} /></td>
                 </tr>
               ))}
@@ -330,6 +340,9 @@ function Inv() {
             }}
           />
         ) : null}
+      </Modal>
+      <Modal open={costed != null} onOpenChange={(o) => !o && setCosting(null)} title={tr("laterCosts")}>
+        {costed ? <PurchaseCosts purchase={costed} onChanged={load} /> : null}
       </Modal>
       <Modal open={counting} onOpenChange={setCounting} title={tr("countCharcoal")}>
         {counting ? (
@@ -433,7 +446,7 @@ function BuyCharcoalForm({ correct, onDone }: { correct?: Purchase; onDone: () =
   const [price, setPrice] = useState(correct?.price_per_bag ?? "");
   const byKilo = isSortedGrade(grades.find((g) => String(g.id) === gradeId)?.code ?? "");
   const bag = bagTypes.find((b) => String(b.id) === bagTypeId);
-  const total = (typedNumber(quantity) || 0) * (typedNumber(price) || 0);
+  const total = timesPrice(typedNumber(quantity) || 0, parsePrice(String(typedNumber(price) || 0)));
 
   return (
     <form
@@ -480,13 +493,95 @@ function BuyCharcoalForm({ correct, onDone }: { correct?: Purchase; onDone: () =
       <Field label={byKilo ? tr("pricePerKg") : tr("bagPrice")}>
         <Input value={price} onChange={(e) => setPrice(e.target.value)} inputMode="decimal" required />
       </Field>
-      <p className="span-all text-sm text-ink-soft">{tr("computedTotal")}: {displayMoney(total.toFixed(2))}</p>
-      <Field label={tr("paymentMethod")}>
-        <Select name="paymentMethod" defaultValue={correct?.payment_method ?? "CreditOnAccount"}>{methodOptions(tr, ["CreditOnAccount"])}</Select>
-      </Field>
+      <p className="span-all text-sm text-ink-soft">{tr("computedTotal")}: {displayMoney(formatCents(total))}</p>
+      <PayField name="paymentMethod" initial={correct?.payment_method ?? "CreditOnAccount"} credit />
       <Field label={tr("notes")}><Input name="notes" defaultValue={correct?.notes} /></Field>
       <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
     </form>
+  );
+}
+
+/** What was paid for bought charcoal after it came in. */
+function PurchaseCosts({ purchase, onChanged }: { purchase: Purchase; onChanged: () => Promise<void> }) {
+  const { tr } = usePlant();
+  const { busy, save } = useSave();
+  const [editing, setEditing] = useState<Purchase["costs"][number] | null>(null);
+  const [form, setForm] = useState(nonce);
+  return (
+    <div className="form-stack">
+      <p className="text-sm text-ink-soft">{tr("laterCostsHint")}</p>
+      {purchase.costs.length ? (
+        <table className="w-full text-sm">
+          <tbody>
+            {purchase.costs.map((c) => (
+              <tr key={c.id} className="border-t border-line">
+                <td>{c.doc_date}</td>
+                <td><Money value={c.amount} /></td>
+                <td>{methodName(tr, c.payment_method)}{c.description ? ` · ${c.description}` : ""}</td>
+                <td>
+                  <RowActions
+                    kind="PurchaseCost"
+                    id={c.id}
+                    replaces={c.replaces_id}
+                    onCorrect={() => {
+                      setEditing(c);
+                      setForm(nonce());
+                    }}
+                    onDone={onChanged}
+                  />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+      <form
+        key={form}
+        className="form-grid border-t border-line pt-5"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const fd = new FormData(e.currentTarget);
+          void save(async () => {
+            await savePurchaseCost({
+              data: {
+                purchaseId: purchase.id,
+                docDate: String(fd.get("docDate")),
+                amount: String(fd.get("amount")),
+                paymentMethod: String(fd.get("paymentMethod")) as PayMethod,
+                description: String(fd.get("description") ?? ""),
+                clientNonce: form,
+                corrects: editing?.id,
+              },
+            });
+            toast.success(tr("success"));
+            setEditing(null);
+            setForm(nonce());
+            await onChanged();
+          });
+        }}
+      >
+        <CorrectNote show={editing != null} />
+        <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={editing?.doc_date ?? todayISO()} /></Field>
+        <Field label={tr("amount")}><Input name="amount" inputMode="decimal" defaultValue={editing?.amount} required /></Field>
+        <PayField name="paymentMethod" initial={editing?.payment_method} credit />
+        <Field label={tr("description")}><Input name="description" defaultValue={editing?.description} /></Field>
+        <div className="form-actions">
+          {editing ? (
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                setEditing(null);
+                setForm(nonce());
+              }}
+            >
+              {tr("goBack")}
+            </Button>
+          ) : null}
+          <Button type="submit" disabled={busy}>{tr("confirm")}</Button>
+        </div>
+      </form>
+    </div>
   );
 }
 

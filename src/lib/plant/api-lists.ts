@@ -5,18 +5,11 @@ import { actor, actorAny, fail } from "./api-shared";
 import { getQ } from "./tx";
 import { can } from "./rbac";
 import { customerBalances, customerMoves, supplierBalances } from "./party-balance";
-import {
-  accountBalance,
-  lastWoodCount,
-  settledCostPerBag,
-  tonsSinceSettled,
-  walletBalance,
-  walletOpeningBook,
-} from "./posting";
+import { SALE_FIGURES } from "./sale-figures";
+import { accountBalance, lastWoodCount, settledCostPerBag, tonsSinceSettled } from "./posting";
 import { costPerBag6, formatCents, formatRate6, formatScaled, formatTons, parseBags3, parseTons } from "./decimal";
-import { localTodayISO } from "./dates";
 import { sumDustOnHand } from "./units";
-import { ACCOUNTS, type PaymentMethod, type SaleChannel, type SaleCostKind, WALLETS, type Wallet } from "./types";
+import { ACCOUNTS, type PaymentMethod, type SaleChannel, type SaleCostKind, type Wallet } from "./types";
 import { AGE_BUCKETS, ageBucket, ageDaysNow, formatCalendarAge } from "./wood-age";
 
 export const listWood = createServerFn({ method: "GET" })
@@ -221,6 +214,8 @@ export const listSales = createServerFn({ method: "GET" })
         grade_code: string;
         bag_weight_kg: string;
         quantity_bags: number;
+        /** Raw bags that left the store, with the ones that were cut as dust. */
+        yard_bags: number;
         bag_count: number | null;
         average_bag_kg: string | null;
         bag_type_id: number | null;
@@ -245,8 +240,8 @@ export const listSales = createServerFn({ method: "GET" })
             select st.id, st.doc_date::text as doc_date, st.customer_id, c.name as customer, st.grade_id,
                    g.name_en as grade, g.name_ar as grade_ar, g.code as grade_code,
                    st.bag_weight_kg::text as bag_weight_kg, st.quantity_bags::float8 as quantity_bags,
-                   st.bag_count, st.average_bag_kg::text as average_bag_kg, st.bag_type_id, st.channel,
-                   st.total_weight_tons::text as total_weight_tons, st.unit_price::text as unit_price,
+                   coalesce(st.yard_bags, st.quantity_bags)::float8 as yard_bags, st.bag_count, st.average_bag_kg::text as average_bag_kg, st.bag_type_id, st.channel,
+                   st.total_weight_tons::text as total_weight_tons, trim_scale(st.unit_price)::text as unit_price,
                    st.revenue, st.amount_paid::text as amount_paid, coalesce(p.amount, 0)::text as paid_with_sale,
                    p.wallet as paid_wallet, st.payment_method, st.notes, st.replaces_id,
                    (select json_agg(json_build_object('kind', k.kind, 'amount', k.amount::text,
@@ -255,13 +250,9 @@ export const listSales = createServerFn({ method: "GET" })
                       from sale_costs k where k.sale_id = st.id) as costs,
                    (select json_agg(json_build_object('itemId', m.item_id, 'quantity', -m.quantity) order by m.id)
                       from packing_moves m where m.source_type = 'Sale' and m.source_id = st.id) as packing,
-                   (coalesce((select sum(l.cogs_amount) from sale_lines_consumed l where l.sale_id = st.id), 0)
-                    + coalesce((select sum(t.amount_piastres) / 100.0 from late_costs t
-                                 where t.sale_id = st.id and not t.returned), 0))::numeric(18,2) as charcoal_cost,
-                   coalesce((select sum(k.amount) from sale_costs k where k.sale_id = st.id), 0)
-                    - coalesce((select sum(m.value_piastres) / 100.0 from packing_moves m
-                                 where m.source_type = 'Sale' and m.source_id = st.id), 0) as selling
+                   f.charcoal_cost, f.selling
               from sales_transactions st
+              ${SALE_FIGURES}
               join customers c on c.id = st.customer_id
               join charcoal_grades g on g.id = st.grade_id
               left join sale_payments p on p.sale_id = st.id and p.with_sale and p.reversed_on is null
@@ -389,72 +380,6 @@ export const listExpenses = createServerFn({ method: "GET" })
     }
   });
 
-export const listTreasury = createServerFn({ method: "GET" })
-  .middleware([authMiddleware])
-  .validator(
-    z.object({
-      from: z.string().optional(),
-      to: z.string().optional(),
-      wallet: z.enum(WALLETS).optional(),
-      bookDate: z.string().optional(),
-      bookWallet: z.enum(WALLETS).optional(),
-    }),
-  )
-  .handler(async ({ context, data }) => {
-    try {
-      const q = await getQ();
-      await actor(q, context.userId, "treasury");
-      const balances: { wallet: Wallet; balance: string }[] = [];
-      for (const w of WALLETS) balances.push({ wallet: w, balance: formatCents(await walletBalance(q, w)) });
-      const wallet = data.wallet ?? "Vault";
-      const from = data.from ?? "1900-01-01";
-      const to = data.to ?? "9999-12-31";
-      const bookDate = data.bookDate ?? localTodayISO();
-      const bookWallet = data.bookWallet ?? wallet;
-      const rows = await q<{
-        id: number;
-        doc_date: string;
-        direction: string;
-        wallet: string;
-        amount: string;
-        description: string;
-      }>(
-        `select id, doc_date, direction, wallet, amount, description from treasury_ledger
-         where doc_date between $1 and $2
-           and ($3::text is null or wallet = $3)
-         order by doc_date desc, id desc limit 300`,
-        [from, to, data.wallet ?? null],
-      );
-      const rec = await q(`select * from daily_reconciliation order by doc_date desc limit 30`);
-      const ownerMoves = await q<{
-        id: number;
-        doc_date: string;
-        direction: "Took" | "PutIn";
-        wallet: Wallet;
-        amount: string;
-        notes: string;
-        replaces_id: number | null;
-      }>(
-        `select id, doc_date::text as doc_date, direction, wallet, amount::text as amount, notes, replaces_id
-           from owner_moves where reversed_on is null and doc_date between $1 and $2
-          order by doc_date desc, id desc limit 100`,
-        [from, to],
-      );
-      return {
-        balances,
-        rows,
-        ownerMoves,
-        rec,
-        wallet,
-        bookDate,
-        openingBook: formatCents(await walletOpeningBook(q, bookWallet, bookDate)),
-        vaultOpenToday: formatCents(await walletOpeningBook(q, "Vault", localTodayISO())),
-      };
-    } catch (e) {
-      fail(e);
-    }
-  });
-
 export const listInventory = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
@@ -514,10 +439,15 @@ export const listInventory = createServerFn({ method: "GET" })
         payment_method: string;
         notes: string;
         replaces_id: number | null;
+        costs: {
+          id: number; doc_date: string; amount: number; payment_method: string; description: string; replaces_id: number | null;
+        }[];
       }>(
         `select p.id, p.doc_date, p.supplier_id, s.name as supplier, p.grade_id, g.name_en as grade, g.name_ar as grade_ar,
-                p.bag_weight_kg, p.bags::float8 as bags, p.price_per_bag, p.total_amount, p.payment_method, p.notes,
-                p.replaces_id
+                p.bag_weight_kg, p.bags::float8 as bags, trim_scale(p.price_per_bag)::text as price_per_bag, p.total_amount, p.payment_method, p.notes,
+                p.replaces_id,
+                (select coalesce(jsonb_agg(to_jsonb(c) order by c.id), '[]') from purchase_costs c
+                  where c.purchase_id = p.id and c.reversed_on is null) as costs
          from charcoal_purchases p
          join suppliers s on s.id = p.supplier_id
          join charcoal_grades g on g.id = p.grade_id
@@ -561,6 +491,7 @@ export const listInventory = createServerFn({ method: "GET" })
           doc_date: String(r.doc_date).slice(0, 10),
           price_per_bag: hide ? null : r.price_per_bag,
           total_amount: hide ? null : r.total_amount,
+          costs: hide ? [] : r.costs,
         })),
         batches: batches.map((r) => ({
           ...r,
@@ -603,55 +534,6 @@ export const listLedgers = createServerFn({ method: "GET" })
     }
   });
 
-export const listExport = createServerFn({ method: "GET" })
-  .middleware([authMiddleware])
-  .handler(async ({ context }) => {
-    try {
-      const q = await getQ();
-      const s = await actorAny(q, context.userId, ["export", "chambers"]);
-      const ships = await q<{
-        id: number;
-        container_number: string;
-        customer: string;
-        status: string;
-        net_kg: string;
-        ship_date: string | null;
-        amount_paid: string;
-        revenue_egp: string;
-        product_cogs: string;
-        logistics_cogs: string;
-      }>(
-        `select e.id, e.container_number, c.name as customer, e.status,
-           coalesce((select sum(line_net_kg) from export_pack_lines p where p.shipment_id=e.id),0)::text as net_kg,
-           e.ship_date, e.amount_paid, e.revenue_egp, e.product_cogs, e.logistics_cogs
-         from export_shipments e
-         join customers c on c.id = e.customer_id
-         where e.status <> 'Void'
-         order by e.doc_date desc, e.id desc`,
-      );
-      const seeProfit = can(s.role, "seeProfit");
-      const seeMoney = can(s.role, "seeMoney");
-      return ships.map((r) => ({
-        id: r.id,
-        container_number: r.container_number,
-        customer: r.customer,
-        status: r.status,
-        net_kg: r.net_kg,
-        ship_date: r.ship_date ? String(r.ship_date).slice(0, 10) : null,
-        amount_paid: seeMoney ? r.amount_paid : null,
-        revenue_egp: seeMoney ? r.revenue_egp : null,
-        cogs: can(s.role, "seeCost")
-          ? (Number(r.product_cogs) + Number(r.logistics_cogs)).toFixed(2)
-          : null,
-        margin: seeProfit
-          ? (Number(r.revenue_egp) - Number(r.product_cogs) - Number(r.logistics_cogs)).toFixed(2)
-          : null,
-      }));
-    } catch (e) {
-      fail(e);
-    }
-  });
-
 export const listDust = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
   .handler(async ({ context }) => {
@@ -679,15 +561,26 @@ export const listDust = createServerFn({ method: "GET" })
       const sales = await q<{
         id: number;
         doc_date: string;
+        customer_id: number;
         customer: string;
+        bag_weight_kg: string;
         quantity_bags: number;
+        unit_price: string;
         revenue: string;
         amount_paid: string;
+        paid_with_sale: string;
+        paid_wallet: Wallet | null;
+        payment_method: PaymentMethod;
+        replaces_id: number | null;
       }>(
-        `select st.id, st.doc_date, c.name as customer, st.quantity_bags::float8 as quantity_bags, st.revenue, st.amount_paid
+        `select st.id, st.doc_date::text as doc_date, st.customer_id, c.name as customer,
+                st.bag_weight_kg::text as bag_weight_kg, st.quantity_bags::float8 as quantity_bags,
+                trim_scale(st.unit_price)::text as unit_price, st.revenue, st.amount_paid,
+                coalesce(p.amount, 0)::text as paid_with_sale, p.wallet as paid_wallet, st.payment_method, st.replaces_id
            from sales_transactions st
            join customers c on c.id = st.customer_id
            join charcoal_grades g on g.id = st.grade_id
+           left join sale_payments p on p.sale_id = st.id and p.with_sale and p.reversed_on is null
           where g.code = 'fines' and st.reversed_on is null
           order by st.doc_date desc, st.id desc`,
       );
@@ -709,8 +602,10 @@ export const listDust = createServerFn({ method: "GET" })
         sales: sales.map((r) => ({
           ...r,
           doc_date: String(r.doc_date).slice(0, 10),
+          unit_price: hideMoney ? null : r.unit_price,
           revenue: hideMoney ? null : r.revenue,
           amount_paid: hideMoney ? null : r.amount_paid,
+          paid_with_sale: hideMoney ? "0" : r.paid_with_sale,
         })),
       };
     } catch (e) {

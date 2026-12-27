@@ -4,9 +4,11 @@ import { z } from "zod";
 import { actor, actorAny, fail } from "./api-shared";
 import {
   CORRECT_KINDS,
+  addPurchaseCost,
   buyPacking,
   cancelDocument,
   correctPacking,
+  correctPlain,
   countCharcoal,
   countPacking,
   moveLotToPacking,
@@ -31,6 +33,33 @@ export const saveCancelDocument = createServerFn({ method: "POST" })
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "reopen");
         return cancelDocument(q, { ...data, createdBy: s.userId });
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+/** Transport and other costs of bought charcoal, paid after it came in. */
+export const savePurchaseCost = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      purchaseId: z.number(),
+      docDate: z.string(),
+      amount: z.string(),
+      paymentMethod: payMethodZ,
+      description: z.string(),
+      clientNonce: z.string(),
+      corrects: z.number().int().positive().optional(),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actorAny(q, context.userId, ["expenses", "seeCost"]);
+        const { corrects, ...typed } = data;
+        const args = { ...typed, createdBy: s.userId };
+        return corrects ? correctPlain(q, "PurchaseCost", corrects, args, addPurchaseCost) : addPurchaseCost(q, args);
       });
     } catch (e) {
       fail(e);

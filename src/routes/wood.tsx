@@ -1,8 +1,8 @@
 import { AppShell } from "@/components/shell";
-import { CorrectNote, RowActions, SupplierField, useSave } from "@/components/form-kit";
+import { CorrectNote, PayField, RowActions, SupplierField, useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, CardGrid, DateInput, DropItem, DropMenu, Field, Input, Modal, Money, PageHead, PageStack, Select, WeightInput, WeightPair, nonce, onEnterNext, todayISO } from "@/components/ui";
-import { methodName, methodOptions, type PayMethod } from "@/components/wallet-options";
+import { methodName, type PayMethod } from "@/components/wallet-options";
 import { createSupplier, createWoodType, listWood, saveSupplierPayment, saveWoodCount, saveWoodDelivery } from "@/lib/plant/api";
 import type { CashMethod } from "@/lib/plant/types";
 import { locName } from "@/lib/plant/i18n";
@@ -402,9 +402,7 @@ export function DeliveryForm({
       <Field label={tr("unloadingCost")}>
         <Input value={unloading} onChange={(e) => setUnloading(e.target.value)} inputMode="decimal" />
       </Field>
-      <Field label={tr("unloadingPaid")}>
-        <Select name="unloadingMethod" defaultValue={correct?.unloading_method ?? "CashVault"}>{methodOptions(tr, ["CreditOnAccount"])}</Select>
-      </Field>
+      <PayField label={tr("unloadingPaid")} name="unloadingMethod" initial={correct?.unloading_method} credit />
       <p className="span-all text-sm text-ink-soft">
         {(() => {
           try {
@@ -578,9 +576,7 @@ function PayForm({ correct, onDone }: { correct?: PaymentRow; onDone: () => void
       <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={correct?.doc_date.slice(0, 10) ?? todayISO()} /></Field>
       <SupplierField value={supplierId} onChange={setSupplierId} />
       <Field label={tr("amount")}><Input name="amount" inputMode="decimal" defaultValue={correct?.amount} required /></Field>
-      <Field label={tr("paymentMethod")}>
-        <Select name="paymentMethod" defaultValue={correct?.payment_method ?? "CashVault"}>{methodOptions(tr)}</Select>
-      </Field>
+      <PayField name="paymentMethod" initial={correct?.payment_method} />
       <Field label={tr("notes")}><Input name="notes" defaultValue={correct?.notes} /></Field>
       <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
     </form>

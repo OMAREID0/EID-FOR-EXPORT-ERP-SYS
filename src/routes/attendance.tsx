@@ -1,8 +1,8 @@
 import { AppShell } from "@/components/shell";
-import { CorrectNote, RowActions, useSave } from "@/components/form-kit";
+import { CorrectNote, PayField, RowActions, useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, CardGrid, DateInput, Field, Input, Modal, Money, PageHead, PageStack, Select, confirmAction, nonce, todayISO } from "@/components/ui";
-import { methodName, methodOptions } from "@/components/wallet-options";
+import { methodName } from "@/components/wallet-options";
 import { createWorker, getAttendanceMonth, saveLabor, savePayroll, updateWorker } from "@/lib/plant/api";
 import { formatCents, parseCents } from "@/lib/plant/decimal";
 import type { DictKey } from "@/lib/plant/i18n";
@@ -561,9 +561,7 @@ function PayForm({
       <Field label={tr("from")}><DateInput name="from" defaultValue={correct?.period_from.slice(0, 10) ?? today} /></Field>
       <Field label={tr("to")}><DateInput name="to" defaultValue={correct?.period_to.slice(0, 10) ?? today} /></Field>
       <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={correct?.doc_date.slice(0, 10) ?? today} /></Field>
-      <Field label={tr("paymentMethod")}>
-        <Select name="paymentMethod" defaultValue={correct?.payment_method ?? "CashVault"}>{methodOptions(tr)}</Select>
-      </Field>
+      <PayField name="paymentMethod" initial={correct?.payment_method} />
       <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
     </form>
   );

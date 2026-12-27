@@ -256,6 +256,8 @@ export function RunningKilns() {
                   <span className="text-ink-soft">
                     {start}
                     {start ? ` · ${daysRunning(start)} ${tr("daysRunning")}` : ""}
+                    {` · ${stepName(tr, c.batch_status)}`}
+                    {c.step_date ? ` · ${daysRunning(c.step_date)} ${tr("daysInStep")}` : ""}
                   </span>
                 </Link>
               </li>

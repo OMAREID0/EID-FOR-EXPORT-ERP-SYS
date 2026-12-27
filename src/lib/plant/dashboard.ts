@@ -1,6 +1,8 @@
 import { formatCents, parseCents, type Cents } from "./decimal.ts";
 import { companyPnl, monthlyMarkup, type CompanyPnl } from "./company-pnl.ts";
 import { walletBalance } from "./posting-core.ts";
+import { customerBalances, supplierBalances } from "./party-balance.ts";
+import { workerBalances } from "./posting-labor.ts";
 import { ACCOUNTS } from "./types.ts";
 import type { Q } from "./posting.ts";
 
@@ -40,7 +42,7 @@ export async function dashboardViews(q: Q, filter: MonthFilter, seriesYear?: num
                           when direction = 'Inflow' and undone then -amount else 0 end), 0) as outflow
      from (select *, source_type ~ 'Revers(al|e)$' as undone from treasury_ledger) t
      where ($1::date is null or doc_date between $1 and $2)
-       and source_type <> 'Opening'`,
+       and source_type not in ('Opening', 'Transfer', 'TransferReversal')`,
     [from, to],
   );
   const cashIn = parseCents(cash[0]?.inflow ?? "0");
@@ -105,6 +107,9 @@ export async function dashboardViews(q: Q, filter: MonthFilter, seriesYear?: num
       woodTons: wood[0]?.tons ?? "0",
       charcoalTons: charcoal[0]?.tons ?? "0",
       monthRevenue: formatCents(revenue),
+      customersOwe: owed(await customerBalances(q)),
+      suppliersOwed: owed(await supplierBalances(q)),
+      workersOwed: owed(await workerBalances(q)),
     },
     chart: {
       revenue: formatCents(revenue),
@@ -117,13 +122,18 @@ export async function dashboardViews(q: Q, filter: MonthFilter, seriesYear?: num
   };
 }
 
-/** Debit minus credit. A reversing credit reduces the figure. */
+/** What is owed in all. Money that somebody was paid in advance does not make it smaller. */
+function owed(balances: { balance: string }[]): string {
+  return formatCents(balances.reduce((sum, b) => (b.balance.startsWith("-") ? sum : sum + parseCents(b.balance)), 0n));
+}
+
+/** Debit minus credit. A reversing credit reduces the figure. Corrections of closed months stay out. */
 async function glNet(q: Q, codes: string[], from: string | null, to: string | null): Promise<Cents> {
   const rows = await q<{ v: string }>(
     `select coalesce(sum(jl.debit - jl.credit), 0)::text as v
        from journal_lines jl
        join journal_entries je on je.id = jl.entry_id
-      where jl.account_code = any($3::text[])
+      where jl.account_code = any($3::text[]) and je.corrects_on is null
         and ($1::date is null or je.doc_date between $1 and $2)`,
     [from, to, codes],
   );

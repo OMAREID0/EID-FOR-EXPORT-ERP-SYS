@@ -1,8 +1,8 @@
-import { CorrectNote, RowActions, SupplierField, errorText, useSave } from "@/components/form-kit";
+import { CorrectNote, PayField, RowActions, SupplierField, errorText, useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import { AppShell } from "@/components/shell";
 import { Button, Card, DateInput, Field, Input, Modal, Money, PageHead, PageStack, Select, nonce, todayISO } from "@/components/ui";
-import { methodName, methodOptions, type PayMethod } from "@/components/wallet-options";
+import { methodName, type PayMethod } from "@/components/wallet-options";
 import { listExpenses, saveExpense } from "@/lib/plant/api";
 import { locName } from "@/lib/plant/i18n";
 import { createFileRoute } from "@tanstack/react-router";
@@ -55,7 +55,10 @@ function Inner() {
                 <td>{lang === "ar" ? r.category_ar : r.category}</td>
                 <td>{methodName(tr, r.payment_method)}{r.supplier ? ` · ${r.supplier}` : ""}</td>
                 <td><Money value={r.amount} /></td>
-                <td>{r.description}{r.batch_id ? ` · ${tr("kilnRun")} ${r.batch_id}` : ""}</td>
+                <td>
+                  {[r.description, r.chamber_id ? `${tr("kiln")} ${r.chamber_id}` : "", r.batch_id ? `${tr("kilnRun")} ${r.batch_id}` : ""]
+                    .filter(Boolean).join(" · ")}
+                </td>
                 <td><RowActions kind="Expense" id={r.id} replaces={r.replaces_id} onCorrect={() => setOpen(r)} onDone={load} /></td>
               </tr>
             ))}
@@ -83,6 +86,11 @@ function ExpenseForm({ correct, onDone }: { correct?: Expense; onDone: () => voi
   const [clientNonce] = useState(nonce);
   const [pay, setPay] = useState<PayMethod>((correct?.payment_method as PayMethod) ?? "CashVault");
   const [supplierId, setSupplierId] = useState(String(correct?.supplier_id ?? boot?.suppliers[0]?.id ?? ""));
+  const categories = boot?.categories ?? [];
+  const [categoryId, setCategoryId] = useState(String(correct?.category_id ?? categories[0]?.id ?? ""));
+  const [chamberId, setChamberId] = useState(String(correct?.chamber_id ?? ""));
+  // Repairs can name their kiln, so the report shows what each kiln costs.
+  const isRepair = categories.find((c) => String(c.id) === categoryId)?.code === "ChamberMaintenance";
   return (
     <form
       className="form-grid"
@@ -93,11 +101,11 @@ function ExpenseForm({ correct, onDone }: { correct?: Expense; onDone: () => voi
           await saveExpense({
             data: {
               docDate: String(fd.get("docDate")),
-              categoryId: Number(fd.get("categoryId")),
+              categoryId: Number(categoryId),
               amount: String(fd.get("amount")),
               paymentMethod: pay,
               description: String(fd.get("description") ?? ""),
-              chamberId: correct?.chamber_id ?? null,
+              chamberId: isRepair && chamberId ? Number(chamberId) : null,
               batchId: correct?.batch_id ?? null,
               clientNonce,
               supplierId: pay === "CreditOnAccount" && supplierId ? Number(supplierId) : null,
@@ -112,14 +120,20 @@ function ExpenseForm({ correct, onDone }: { correct?: Expense; onDone: () => voi
       <CorrectNote show={correct != null} />
       <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={correct?.doc_date.slice(0, 10) ?? todayISO()} /></Field>
       <Field label={tr("category")}>
-        <Select name="categoryId" defaultValue={correct ? String(correct.category_id) : undefined}>
-          {(boot?.categories ?? []).map((c) => <option key={c.id} value={c.id}>{locName(lang, c)}</option>)}
+        <Select value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+          {categories.map((c) => <option key={c.id} value={c.id}>{locName(lang, c)}</option>)}
         </Select>
       </Field>
+      {isRepair ? (
+        <Field label={tr("chamber")}>
+          <Select value={chamberId} onChange={(e) => setChamberId(e.target.value)}>
+            <option value="">{tr("allKilns")}</option>
+            {(boot?.chambers ?? []).map((c) => <option key={c.id} value={c.id}>{locName(lang, c)}</option>)}
+          </Select>
+        </Field>
+      ) : null}
       <Field label={tr("amount")}><Input name="amount" inputMode="decimal" defaultValue={correct?.amount} required /></Field>
-      <Field label={tr("paymentMethod")}>
-        <Select value={pay} onChange={(e) => setPay(e.target.value as PayMethod)}>{methodOptions(tr, ["CreditOnAccount"])}</Select>
-      </Field>
+      <PayField value={pay} onChange={setPay} credit />
       {pay === "CreditOnAccount" ? <SupplierField value={supplierId} onChange={setSupplierId} /> : null}
       <Field label={tr("description")}><Input name="description" defaultValue={correct?.description} /></Field>
       <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>

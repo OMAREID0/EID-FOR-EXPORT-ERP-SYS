@@ -47,7 +47,7 @@ describe("company profit from the ledger", () => {
     await q(`insert into accounts (code, name, kind, report_class, cost_center)
              values ('4199', 'Earlier months', 'expense', 'correction', 'Factory')`);
     await post(q, "2026-04-07", [["4199", 9_000n, 0n], [A.CharcoalInventory, 0n, 9_000n]]);
-    await post(q, "2026-04-08", [[A.RebatesReceivable, 7_000n, 0n], [A.ExportRebates, 0n, 7_000n]]);
+    await post(q, "2026-04-08", [[A.AR, 7_000n, 0n], [A.FxUnrealised, 0n, 7_000n]]);
     await post(q, "2026-04-30", [[A.IncomeTax, 2_000n, 0n], [A.IncomeTaxPayable, 0n, 2_000n]]);
     await post(q, "2026-05-01", [[A.FactoryExpenses, 99_999n, 0n], [A.CashVault, 0n, 99_999n]]);
     const pnl = await companyPnl(q, april);

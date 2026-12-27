@@ -79,15 +79,22 @@ export type SaleChannel = (typeof SALE_CHANNELS)[number];
 export const SALE_COST_KINDS = ["Transport", "Loading", "Commission", "Other"] as const;
 export type SaleCostKind = (typeof SALE_COST_KINDS)[number];
 
+/** Freight and Insurance are paid by the factory when the terms are CIF. */
 export const CONTAINER_COST_KINDS = [
-  "Labor",
-  "THC",
-  "Permit",
   "LocalShipping",
   "Broker",
+  "THC",
+  "Permit",
+  "Labor",
+  "Freight",
+  "Insurance",
   "Other",
 ] as const;
 export type ContainerCostKind = (typeof CONTAINER_COST_KINDS)[number];
+
+export const CURRENCIES = ["USD", "EUR", "EGP"] as const;
+export type Currency = (typeof CURRENCIES)[number];
+export const INCOTERMS = ["FOB", "CIF"] as const;
 
 export const AGE_INPUT_UNITS = ["NOW", "DAYS", "WEEKS", "MONTHS"] as const;
 export type AgeInputUnit = (typeof AGE_INPUT_UNITS)[number];
@@ -99,6 +106,8 @@ export const ACCOUNTS = {
   WoodInventory: "1300",
   WIP: "1350",
   CharcoalInventory: "1400",
+  /** What containers cost until their invoice. */
+  ContainersNotInvoiced: "1420",
   AP: "2100",
   WagesPayable: "2200",
   EquityOpen: "3900",

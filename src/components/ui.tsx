@@ -1,5 +1,5 @@
 import { cn } from "@/lib/utils";
-import { displayMoney, displayPriceOrDash } from "@/lib/plant/decimal";
+import { displayMoney, displayPrice, displayPriceOrDash, latinDigits } from "@/lib/plant/decimal";
 import { formatWeightFromKg, formatWeightFromTons } from "@/lib/plant/units";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Branch as DismissableBranch } from "@radix-ui/react-dismissable-layer";
@@ -34,9 +34,21 @@ export function Button({
 }
 
 export function Input(props: InputHTMLAttributes<HTMLInputElement>) {
+  const isNumber = props.inputMode === "decimal" || props.inputMode === "numeric";
   return (
     <input
       {...props}
+      onChange={(e) => {
+        const field = e.currentTarget;
+        const latin = isNumber ? latinDigits(field.value) : field.value;
+        if (latin !== field.value) {
+          // Typed with an Arabic keyboard. Every sign keeps its place, so the cursor does too.
+          const place = field.selectionStart;
+          field.value = latin;
+          field.setSelectionRange(place, place);
+        }
+        props.onChange?.(e);
+      }}
       className={cn(
         "h-12 min-h-12 w-full rounded-[12px] border border-ash bg-shelf px-4 text-bone outline-none",
         props.className,
@@ -397,7 +409,7 @@ export function Field({
   error?: string | null;
 }) {
   return (
-    <label className="grid gap-2 text-sm">
+    <label className="grid content-start gap-2 text-sm">
       <span className={tone === "rail" ? "nk-label text-clay" : "nk-label"}>{label}</span>
       {children}
       {error ? <span className="text-xs text-ember">{error}</span> : null}
@@ -604,9 +616,22 @@ export function CardGrid({
   );
 }
 
-export function Money({ value, hide }: { value: string | number | null | undefined; hide?: boolean }) {
+export function Money({
+  value,
+  hide,
+  currency,
+}: {
+  value: string | number | null | undefined;
+  hide?: boolean;
+  currency?: string;
+}) {
   if (hide || value == null || value === "") return <span className="text-ink-faint">—</span>;
-  return <span className="tabular">{displayMoney(value)}</span>;
+  return <span className="tabular">{displayMoney(value, currency)}</span>;
+}
+
+/** The price of one bag or one kilogram, with all its decimals. */
+export function UnitPrice({ value }: { value: string | number | null | undefined }) {
+  return <span className="tabular">{displayPrice(value)}</span>;
 }
 
 export function Price({ value }: { value: string | number | null | undefined }) {
@@ -677,14 +702,16 @@ export function onEnterNext(e: KeyboardEvent<HTMLFormElement>) {
   if (i >= 0 && i < nodes.length - 1) nodes[i + 1]?.focus();
 }
 
-export function downloadText(filename: string, text: string, mime = "text/csv") {
-  const blob = new Blob([text], { type: mime });
-  const url = URL.createObjectURL(blob);
+export function downloadFile(filename: string, content: BlobPart, mime: string) {
+  const url = URL.createObjectURL(new Blob([content], { type: mime }));
   const a = document.createElement("a");
   a.href = url;
   a.download = filename;
+  document.body.append(a);
   a.click();
-  URL.revokeObjectURL(url);
+  a.remove();
+  // Not at once: the browser still needs it to start the download.
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 export function backupFileName(d = new Date()) {

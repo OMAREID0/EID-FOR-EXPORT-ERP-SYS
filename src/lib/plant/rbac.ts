@@ -116,6 +116,7 @@ export function navFor(role: Role): { to: string; key: string; child?: boolean }
     { to: "/export", key: "export", need: "export" },
     { to: "/expenses", key: "expenses", need: "expenses" },
     { to: "/treasury", key: "treasury", need: "treasury" },
+    { to: "/assets", key: "assets", need: "treasury", child: true },
     { to: "/reports", key: "reports", need: "reports" },
     { to: "/staff", key: "staff", need: "users" },
     { to: "/settings", key: "settings", need: "settings" },

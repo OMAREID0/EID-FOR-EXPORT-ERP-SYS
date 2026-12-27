@@ -15,7 +15,7 @@ const errorText = (err: unknown) => (err instanceof Error ? err.message : "Error
 const plain = (value: string) => String(Number(value));
 
 export function RatesPanel() {
-  const { tr, lang, boot } = usePlant();
+  const { tr, lang, boot, reload } = usePlant();
   const [rates, setRates] = useState<Rate[]>([]);
   const load = useCallback(async () => setRates(await listRates()), []);
   useEffect(() => {
@@ -27,6 +27,7 @@ export function RatesPanel() {
       await saveRateValue({ data: { kind, key, fromDate, value } });
       toast.success(tr("success"));
       await load();
+      if (kind === "BankFee") await reload();
     } catch (err) {
       toast.error(errorText(err));
     }
@@ -108,6 +109,9 @@ export function RatesPanel() {
         </RateSection>
         <RateSection title="taxRate" rates={of("Tax")} onRemove={remove} percent>
           <PlainForm onSave={(from, value) => save("Tax", "", from, value)} />
+        </RateSection>
+        <RateSection title="bankFeePercent" rates={of("BankFee")} onRemove={remove} percent>
+          <PlainForm onSave={(from, value) => save("BankFee", "", from, value)} />
         </RateSection>
       </div>
     </Card>

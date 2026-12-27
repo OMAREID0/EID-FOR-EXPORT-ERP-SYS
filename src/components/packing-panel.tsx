@@ -1,8 +1,8 @@
 /** The stock of empty bags: what is there, buying more, counting them. */
-import { CorrectNote, RowActions, SupplierField, errorText, useSave } from "@/components/form-kit";
+import { CorrectNote, PayField, RowActions, SupplierField, errorText, useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, DateInput, Field, Input, Modal, Money, Select, nonce, todayISO } from "@/components/ui";
-import { methodOptions, type PayMethod } from "@/components/wallet-options";
+import type { PayMethod } from "@/components/wallet-options";
 import { listPacking, savePackingCount, savePackingKind, savePackingPurchase } from "@/lib/plant/api";
 import { displayMoney } from "@/lib/plant/decimal";
 import { typedNumber } from "@/lib/plant/units";
@@ -106,6 +106,9 @@ function BuyForm({ items, correct, onDone }: { items: Item[]; correct?: Purchase
   const { busy, save } = useSave();
   const [clientNonce] = useState(nonce);
   const [supplierId, setSupplierId] = useState(String(correct?.supplier_id ?? boot?.suppliers[0]?.id ?? ""));
+  const [quantity, setQuantity] = useState(correct ? String(correct.quantity) : "");
+  const [total, setTotal] = useState(correct?.total_amount ?? "");
+  const each = typedNumber(total) / typedNumber(quantity);
   return (
     <form
       className="form-grid"
@@ -117,8 +120,8 @@ function BuyForm({ items, correct, onDone }: { items: Item[]; correct?: Purchase
             data: {
               docDate: String(fd.get("docDate")),
               itemId: Number(fd.get("itemId")),
-              quantity: typedNumber(String(fd.get("quantity"))),
-              totalAmount: String(fd.get("total")),
+              quantity: typedNumber(quantity),
+              totalAmount: total,
               paymentMethod: String(fd.get("paymentMethod")) as PayMethod,
               supplierId: supplierId ? Number(supplierId) : null,
               notes: String(fd.get("notes") ?? ""),
@@ -139,11 +142,16 @@ function BuyForm({ items, correct, onDone }: { items: Item[]; correct?: Purchase
           {items.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
         </Select>
       </Field>
-      <Field label={tr("howMany")}><Input name="quantity" inputMode="numeric" defaultValue={correct?.quantity} required /></Field>
-      <Field label={tr("totalPrice")}><Input name="total" inputMode="decimal" defaultValue={correct?.total_amount} required /></Field>
-      <Field label={tr("paymentMethod")}>
-        <Select name="paymentMethod" defaultValue={correct?.payment_method ?? "CashVault"}>{methodOptions(tr, ["CreditOnAccount"])}</Select>
+      <Field label={tr("howMany")}>
+        <Input value={quantity} onChange={(e) => setQuantity(e.target.value)} inputMode="numeric" required />
       </Field>
+      <Field label={tr("totalPrice")}>
+        <Input value={total} onChange={(e) => setTotal(e.target.value)} inputMode="decimal" required />
+      </Field>
+      <p className="span-all text-sm text-ink-soft">
+        {tr("priceOfBag")}: {Number.isFinite(each) && each > 0 ? displayMoney(each.toFixed(2)) : "—"}
+      </p>
+      <PayField name="paymentMethod" initial={correct?.payment_method} credit />
       <Field label={tr("notes")}><Input name="notes" defaultValue={correct?.notes} /></Field>
       <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
     </form>

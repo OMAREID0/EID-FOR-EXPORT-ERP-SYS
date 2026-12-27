@@ -8,11 +8,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { centerPnl } from "./center-pnl.ts";
+import { containerFigures } from "./container-books.ts";
 import { PlantError } from "./errors.ts";
 import { runStructuralChecks } from "./invariants.ts";
 import type { LaborTarget } from "./labor-targets.ts";
 import { closePeriod } from "./periods.ts";
 import {
+  type AssetArgs,
   accountBalance,
   addBatchDirectCost,
   addPurchaseCost,
@@ -20,7 +22,10 @@ import {
   cancelDocument,
   cancelLoad,
   type CorrectKind,
+  correctAsset,
+  correctBankFee,
   correctCharcoalPurchase,
+  correctExportInvoice,
   correctPacking,
   correctPlain,
   correctSale,
@@ -28,33 +33,42 @@ import {
   countCharcoal,
   countPacking,
   createContainer,
-  deleteContainer,
+  disposeAsset,
   finishBatch,
   packContainerBags,
+  postAsset,
   postCharcoalPurchase,
+  postContainerCost,
   postCustomerPayment,
+  postDepreciation,
   postExpense,
+  postExportInvoice,
+  postExportPayment,
   postLaborLog,
   postOpening,
   postOwnerMove,
   postPayroll,
+  postRebate,
   postSale,
   postSalePayment,
   postSortingOrder,
   postSupplierPayment,
+  postTransfer,
   postWoodDelivery,
   type Q,
   reopenBatch,
-  reverseContainer,
   savePackingItem,
   settleWoodPile,
   shipContainer,
   startLine,
+  undoDisposal,
+  unshipContainer,
+  voidContainer,
   workerWagesAccrued,
 } from "./posting.ts";
 import { saveRate } from "./rates.ts";
 import { assertBooksSurviveBackup, giveRates, makeTestDb } from "./test-db.ts";
-import { ACCOUNTS as A } from "./types.ts";
+import { ACCOUNTS as A, CONTAINER_COST_KINDS, type Currency, WALLETS, walletAccount } from "./types.ts";
 
 const SEEDS = (process.env.RANDOM_BOOKS_SEEDS ?? "1,2").split(",").map(Number);
 const STEPS = Number(process.env.RANDOM_BOOKS_STEPS ?? "70");
@@ -89,10 +103,12 @@ async function world(r: Random) {
   await saveRate(q, { kind: "Overhead", key: "", fromDate: "2026-03-01", value: "33.333333", createdBy: "test" });
   await saveRate(q, { kind: "Overhead", key: "", fromDate: "2026-04-05", value: "71.07", createdBy: "test" });
   await saveRate(q, { kind: "MarketPrice", key: "lemon:20.000", fromDate: "2026-03-20", value: "3.33", createdBy: "test" });
-  await postOpening(q, {
-    partyType: "Vault", partyId: null, accountCode: A.CashVault, docDate: "2026-03-01",
-    amount: 9_000_000_00n, direction: "Debit", createdBy: "test",
-  });
+  for (const wallet of WALLETS) {
+    await postOpening(q, {
+      partyType: wallet, partyId: null, accountCode: walletAccount(wallet), docDate: "2026-03-01",
+      amount: 9_000_000_00n, direction: "Debit", createdBy: "test",
+    });
+  }
   const id = async (sql: string, args: unknown[] = []) => (await q<{ id: number }>(sql, args))[0]!.id;
   const workers = [];
   for (const name of ["a", "b", "c"]) {
@@ -128,7 +144,7 @@ const rows = <T>(q: Q, sql: string) => q<T>(sql);
 
 async function targets(w: World, r: Random): Promise<LaborTarget[]> {
   const runs = await rows<{ id: number }>(w.q, `select id from production_batches where status <> 'Closed'`);
-  const boxes = await rows<{ id: number }>(w.q, `select id from export_shipments where status = 'Preparing'`);
+  const boxes = await rows<{ id: number }>(w.q, `select id from export_shipments where status <> 'Void'`);
   const all: LaborTarget[] = [
     { kind: "General" }, { kind: "Sorting" }, { kind: "Line", id: 1 }, { kind: "Line", id: 2 },
     ...runs.map((b) => ({ kind: "Kiln" as const, id: b.id })),
@@ -142,7 +158,7 @@ async function targets(w: World, r: Random): Promise<LaborTarget[]> {
   return [...chosen.values()];
 }
 
-const CASH = ["CashVault", "CreditOnAccount"] as const;
+const CASH = ["CashVault", "CreditOnAccount", "Bank"] as const;
 const amount = (r: Random, max: number) => (0.01 + r.below(max * 100) / 100).toFixed(2);
 
 /* What the owner types for each document. The same words are used to type it again. */
@@ -161,6 +177,10 @@ const purchase = (w: World, r: Random, docDate: string) => {
     pricePerBag: amount(r, sorted ? 9 : 200), paymentMethod: r.pick(CASH),
   };
 };
+
+const costOfPurchase = (r: Random, docDate: string, purchaseId: number) => ({
+  purchaseId, docDate, amount: amount(r, 300), paymentMethod: r.pick(CASH), description: "", createdBy: "test",
+});
 
 const bagsBought = (w: World, r: Random, docDate: string) => ({
   ...by, docDate, itemId: r.pick(w.bags), quantity: 1 + r.below(400), totalAmount: amount(r, 900),
@@ -196,6 +216,50 @@ const expense = (w: World, r: Random, docDate: string, batchId: number | null) =
   batchId, createdBy: "test", supplierId: w.supplier,
 });
 
+type Box = { id: number; currency: Currency; open: string | null };
+
+/** Containers, with what the customer still owes in the currency of each. */
+const boxes = (w: World, where: string) =>
+  rows<Box>(
+    w.q,
+    `select e.id, e.currency, (i.total_fc - (select coalesce(sum(p.amount_fc), 0) from export_payments p
+                                              where p.shipment_id = e.id and p.reversed_on is null))::text as open
+       from export_shipments e left join export_invoices i on i.shipment_id = e.id and i.reversed_on is null
+      where ${where}`,
+  );
+const anyBox = async (w: World, r: Random, where = "true") => r.pick(await boxes(w, `e.status <> 'Void' and ${where}`));
+
+const RATE: Record<Currency, number> = { USD: 50, EUR: 55, EGP: 1 };
+const rateOf = (r: Random, currency: Currency) => (RATE[currency] * (0.85 + r.below(300_000) / 1_000_000)).toFixed(6);
+
+const exportInvoice = (r: Random, docDate: string, box: Box) => ({
+  shipmentId: box.id, docDate, createdBy: "test", fxRate: rateOf(r, box.currency),
+  ...(r.chance(0.4) ? { pricePerTon: amount(r, 900) } : {}),
+});
+
+const receipt = (r: Random, docDate: string, box: Box) => {
+  const typed = box.open && r.chance(0.4) ? box.open : amount(r, 400);
+  return {
+    ...by, shipmentId: box.id, docDate, amount: typed, received: (Number(typed) * Number(rateOf(r, box.currency))).toFixed(2),
+    wallet: r.pick(WALLETS),
+  };
+};
+
+const boxCost = (w: World, r: Random, docDate: string, shipmentId: number) => ({
+  ...by, shipmentId, docDate, amount: amount(r, 400), kind: r.pick(CONTAINER_COST_KINDS), paymentMethod: r.pick(CASH),
+  supplierId: w.supplier,
+});
+
+const transfer = (r: Random, docDate: string) => ({
+  ...by, docDate, fromWallet: r.pick(WALLETS), toWallet: r.pick(WALLETS), amount: amount(r, 900),
+});
+
+const asset = (w: World, r: Random, docDate: string): AssetArgs => ({
+  ...by, docDate, name: "Truck", center: r.pick(["Factory", "Trading"] as const), value: amount(r, 9000),
+  startMonth: r.pick(["2026-02", "2026-03", "2026-04"]), lifeMonths: r.pick([null, 1, 2, 7, 60]),
+  paymentMethod: r.pick([...CASH, "Owned"] as const), supplierId: w.supplier,
+});
+
 const openRun = async (w: World, r: Random) =>
   r.pick(await rows<{ id: number }>(w.q, `select id from production_batches where status <> 'Closed'`));
 
@@ -207,11 +271,15 @@ async function anyDocument(w: World, r: Random) {
     w.q,
     [
       live("WoodDelivery", "wood_deliveries"), live("CharcoalPurchase", "charcoal_purchases"),
+      live("PurchaseCost", "purchase_costs"),
       live("PackingPurchase", "packing_purchases"), live("Sale", "sales_transactions"),
       live("SalePayment", "sale_payments", "not with_sale"), live("CustomerPayment", "customer_payments"),
       live("SupplierPayment", "supplier_payments", "purchase_id is null and packing_purchase_id is null"),
       live("Expense", "expenses_ledger"), live("RunCost", "batch_direct_costs", "source_type = 'Direct'"),
       live("Payroll", "payroll_payouts"), live("OwnerMove", "owner_moves"),
+      live("ExportInvoice", "export_invoices"), live("ExportPayment", "export_payments"),
+      live("ContainerCost", "export_container_costs", "payment_method <> 'Wages'"), live("Rebate", "export_rebates"),
+      live("Transfer", "cash_transfers"), live("BankFee", "bank_fees"), live("Asset", "fixed_assets"),
     ].join(" union all "),
   ));
 }
@@ -236,6 +304,10 @@ async function correct(w: World, r: Random, doc: { kind: CorrectKind; id: number
       );
       const same = r.chance(0.7) ? { gradeId: old!.grade, bagWeightKg: old!.kg, bags: old!.bags + r.below(9) } : {};
       return correctCharcoalPurchase(q, doc.id, { ...purchase(w, r, docDate), ...same });
+    }
+    case "PurchaseCost": {
+      const [old] = await q<{ purchase: number }>(`select purchase_id as purchase from purchase_costs where id = $1`, [doc.id]);
+      return correctPlain(q, doc.kind, doc.id, costOfPurchase(r, docDate, old!.purchase), addPurchaseCost);
     }
     case "PackingPurchase":
       return correctPacking(q, doc.id, bagsBought(w, r, docDate));
@@ -262,6 +334,23 @@ async function correct(w: World, r: Random, doc: { kind: CorrectKind; id: number
       }, postPayroll);
     case "OwnerMove":
       return correctPlain(q, doc.kind, doc.id, { ...plain, direction: "PutIn" as const, wallet: "Shop" as const }, postOwnerMove);
+    case "ExportInvoice":
+    case "ExportPayment":
+    case "ContainerCost": {
+      const table = { ExportInvoice: "export_invoices", ExportPayment: "export_payments", ContainerCost: "export_container_costs" }[doc.kind];
+      const box = (await boxes(w, `e.id = (select shipment_id from ${table} where id = ${doc.id})`))[0]!;
+      if (doc.kind === "ExportInvoice") return correctExportInvoice(q, doc.id, exportInvoice(r, docDate, box));
+      if (doc.kind === "ExportPayment") return correctPlain(q, doc.kind, doc.id, receipt(r, docDate, box), postExportPayment);
+      return correctPlain(q, doc.kind, doc.id, boxCost(w, r, docDate, box.id), postContainerCost);
+    }
+    case "Rebate":
+      return correctPlain(q, doc.kind, doc.id, { ...plain, wallet: "Bank" as const }, postRebate);
+    case "Transfer":
+      return correctPlain(q, doc.kind, doc.id, transfer(r, docDate), postTransfer);
+    case "BankFee":
+      return correctBankFee(q, doc.id, { docDate, amount: amount(r, 20), createdBy: "test" });
+    case "Asset":
+      return correctAsset(q, doc.id, asset(w, r, docDate));
     default:
       return undefined;
   }
@@ -339,9 +428,7 @@ const ACTIONS: Record<string, Action> = {
   buyCharcoal: (w, r, docDate) => postCharcoalPurchase(w.q, purchase(w, r, docDate)),
   purchaseCost: async (w, r, docDate) => {
     const bought = r.pick(await rows<{ id: number }>(w.q, `select id from charcoal_purchases where reversed_on is null`));
-    return bought && addPurchaseCost(w.q, {
-      purchaseId: bought.id, docDate, amount: amount(r, 300), paymentMethod: r.pick(CASH), description: "", createdBy: "test",
-    });
+    return bought && addPurchaseCost(w.q, costOfPurchase(r, docDate, bought.id));
   },
   buyBags: (w, r, docDate) => buyPacking(w.q, bagsBought(w, r, docDate)),
   countEmpty: (w, r, docDate) => countPacking(w.q, { docDate, itemId: r.pick(w.bags), counted: r.below(300), createdBy: "test" }),
@@ -375,14 +462,14 @@ const ACTIONS: Record<string, Action> = {
   box: (w, r, docDate) =>
     createContainer(w.q, {
       ...by, customerId: w.buyer, docDate, containerNo: "", containerType: "20'", sealNo: "", booking: "", vesselBl: "",
-      loadingPort: "", dischargePort: "", incoterm: "FOB", laborNotes: "",
+      loadingPort: "", dischargePort: "", incoterm: "FOB", laborNotes: "", currency: r.pick(["USD", "EUR", "EGP"] as const),
       lines: [
         { packSizeKg: r.pick(["5.000", "2.500"]), bags: 1 + r.below(60), unitPrice: r.money(200) },
         ...(r.chance(0.3) ? [{ packSizeKg: "10.000", bags: 1 + r.below(4), unitPrice: "9.99", gradeId: w.sorted[1 + r.below(3)] }] : []),
       ],
     }),
   boxBags: async (w, r, docDate) => {
-    const box = r.pick(await rows<{ id: number }>(w.q, `select id from export_shipments where status = 'Preparing'`));
+    const box = await anyBox(w, r);
     const uses = await emptyBags(w, r, 60);
     return box && uses.length ? packContainerBags(w.q, { ...by, shipmentId: box.id, docDate, uses }) : undefined;
   },
@@ -390,15 +477,41 @@ const ACTIONS: Record<string, Action> = {
     const box = r.pick(await rows<{ id: number }>(w.q, `select id from export_shipments where status = 'Preparing'`));
     return box && shipContainer(w.q, { shipmentId: box.id, shipDate: docDate, createdBy: "test" });
   },
-  unship: async (w, r, docDate) => {
+  unship: async (w, r) => {
     const box = r.pick(await rows<{ id: number }>(w.q, `select id from export_shipments where status = 'Shipped'`));
-    return box && reverseContainer(w.q, { shipmentId: box.id, docDate, userId: "test", role: "Admin" });
+    return box && unshipContainer(w.q, { shipmentId: box.id, createdBy: "test" });
   },
   dropBox: async (w, r, docDate) => {
-    const box = r.pick(await rows<{ id: number }>(w.q, `select id from export_shipments where status <> 'Void'`));
-    return box && deleteContainer(w.q, {
-      shipmentId: box.id, docDate, userId: "test", role: "Admin", reverseCosts: r.chance(0.5),
+    const box = await anyBox(w, r);
+    return box && voidContainer(w.q, {
+      shipmentId: box.id, docDate, createdBy: "test", keepCosts: r.chance(0.5), refund: true,
     });
+  },
+  invoiceBox: async (w, r, docDate) => {
+    const box = await anyBox(w, r, "e.status = 'Shipped' and i.id is null");
+    return box && postExportInvoice(w.q, exportInvoice(r, docDate, box));
+  },
+  payBox: async (w, r, docDate) => {
+    const box = await anyBox(w, r, r.chance(0.3) ? "i.id is null" : "i.id is not null");
+    return box && postExportPayment(w.q, receipt(r, docDate, box));
+  },
+  boxCost: async (w, r, docDate) => {
+    const box = await anyBox(w, r);
+    return box && postContainerCost(w.q, boxCost(w, r, docDate, box.id));
+  },
+  rebate: async (w, r, docDate) => {
+    const box = r.chance(0.7) ? await anyBox(w, r, "e.status = 'Shipped'") : null;
+    return postRebate(w.q, { ...by, docDate, shipmentId: box?.id ?? null, amount: amount(r, 200), wallet: r.pick(WALLETS) });
+  },
+  transfer: (w, r, docDate) => postTransfer(w.q, transfer(r, docDate)),
+  asset: (w, r, docDate) => postAsset(w.q, asset(w, r, docDate)),
+  assetOut: async (w, r, docDate) => {
+    const old = r.pick(await rows<{ id: number }>(w.q, `select id from fixed_assets where reversed_on is null and disposed_on is null`));
+    return old && disposeAsset(w.q, { id: old.id, docDate, amount: r.chance(0.5) ? amount(r, 5000) : "", wallet: "Vault", createdBy: "test" });
+  },
+  assetBack: async (w, r) => {
+    const old = r.pick(await rows<{ id: number }>(w.q, `select id from fixed_assets where disposed_on is not null`));
+    return old && undoDisposal(w.q, { id: old.id, createdBy: "test" });
   },
   pay: (w, r, docDate) =>
     postPayroll(w.q, {
@@ -411,8 +524,10 @@ const ACTIONS: Record<string, Action> = {
 const DIARY = [
   "deliver", "deliver", "load", "load", "load", "countWood", "cost", "spend", "labor", "labor", "labor", "laborAgain",
   "finish", "finish", "finish", "finish", "finish", "reopen", "reopen", "cancelLoad", "sort", "sort", "sort", "unsort", "sell", "sell", "sell",
-  "buyCharcoal", "buyCharcoal", "purchaseCost", "buyBags", "countEmpty", "countStore", "countStore", "receive", "paySale",
-  "paySupplier", "owner", "correct", "correct", "correct", "cancel", "box", "boxBags", "ship", "unship", "dropBox", "pay",
+  "buyCharcoal", "buyCharcoal", "purchaseCost", "purchaseCost", "buyBags", "countEmpty", "countStore", "countStore", "receive", "paySale",
+  "paySupplier", "owner", "correct", "correct", "correct", "correct", "cancel", "cancel", "box", "box", "boxBags", "ship", "ship",
+  "ship", "unship", "dropBox", "pay", "invoiceBox", "invoiceBox", "invoiceBox", "payBox", "payBox", "payBox", "boxCost", "boxCost",
+  "rebate", "transfer", "asset", "assetOut", "assetBack",
 ];
 
 async function assertExact(w: World, step: string) {
@@ -429,6 +544,8 @@ async function assertExact(w: World, step: string) {
   let owed = 0n;
   for (const id of w.workers) owed += await workerWagesAccrued(w.q, id);
   assert.equal(await accountBalance(w.q, A.WagesPayable), -owed, `${step}: wages`);
+  const exchange = [...(await containerFigures(w.q)).values()].reduce((sum, b) => sum + b.exchange, 0n);
+  assert.equal(await accountBalance(w.q, A.FxRealised), -exchange, `${step}: exchange difference`);
   for (const month of ["2026-03", "2026-04"]) {
     const c = await centerPnl(w.q, { from: `${month}-01`, to: `${month}-30` });
     assert.equal(c.factory.profit + c.trading.profit - c.admin - c.internalChange, c.company, `${step}: ${month}`);
@@ -448,6 +565,7 @@ describe("random months", () => {
       for (let step = 0; step < STEPS; step += 1) {
         if (step === Math.floor(STEPS * 0.7)) {
           const month = (await w.q<{ id: number }>(`select id from fiscal_periods where code = '2026-03'`))[0]!;
+          await postDepreciation(w.q, { month: "2026-03-01", periodId: month.id, docDate: "2026-03-31", createdBy: "test" });
           await closePeriod(w.q, { periodId: month.id, mode: "HardClosed", closedBy: "test" });
           closed = await centerPnl(w.q, march);
         }

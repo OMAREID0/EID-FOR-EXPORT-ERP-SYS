@@ -60,14 +60,6 @@ export function removeContainerFile(shipmentId: number, storedName: string) {
   }
 }
 
-export function removeShipmentFiles(shipmentId: number) {
-  try {
-    rmSync(join(containerFilesRoot(), String(shipmentId)), { recursive: true, force: true });
-  } catch {
-    /* missing is fine */
-  }
-}
-
 export function removeAllContainerFiles() {
   try {
     rmSync(containerFilesRoot(), { recursive: true, force: true });

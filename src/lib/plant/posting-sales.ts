@@ -1,20 +1,24 @@
 import {
   type Cents,
+  type DustSeen,
   allocateByWeight,
-  bagsTimesPrice,
   bagsToTons,
   charcoalCogsLines,
   costPerBag6,
   dustBagsFor,
+  dustLike,
   formatCents,
   formatKg,
+  formatPrice,
   formatRate6,
   formatScaled,
   formatTons,
   parseCents,
   parseKg,
+  parsePrice,
   parseScaled,
   splitCutDust,
+  timesPrice,
 } from "./decimal.ts";
 import { assertDocumentDate } from "./dates.ts";
 import { PlantError } from "./errors.ts";
@@ -56,6 +60,7 @@ import {
   rate6,
   requireNonce,
   reverseEntries,
+  reverseOnOwnDay,
 } from "./posting-core.ts";
 
 
@@ -227,6 +232,8 @@ export type SaleArgs = {
   notes: string;
   createdBy: string;
   clientNonce?: string;
+  /** Set when this corrects a sale of raw charcoal: the dust that was cut from it. */
+  dustWas?: DustSeen;
 };
 
 /** Bags, or kilograms for sorted charcoal, that leave the stock and that the customer pays for. */
@@ -235,7 +242,12 @@ async function readQuantity(q: Q, args: SaleArgs) {
   if (!isSortedGrade(grade.code)) {
     if (!(args.quantityBags > 0)) throw new PlantError("INVALID_QTY", "Quantity must be greater than zero.");
     // Until the go-live date a fixed percent of raw bags is cut as dust.
-    const dust = grade.code === "fines" ? 0 : dustBagsFor(args.quantityBags, await loadSiftPercent(q));
+    const dust =
+      grade.code === "fines"
+        ? 0
+        : args.dustWas
+          ? dustLike(args.quantityBags, args.dustWas)
+          : dustBagsFor(args.quantityBags, await loadSiftPercent(q));
     return { sorted: false, bagKg: parseKg(args.bagWeightKg), taken: args.quantityBags, dust, average: null };
   }
   const average = args.averageBagKg?.trim() ? parseKg(args.averageBagKg) : null;
@@ -271,13 +283,13 @@ export async function postSale(q: Q, args: SaleArgs) {
     }
   }
   assertDocumentDate(args.docDate);
-  const price = parseCents(args.unitPrice);
+  const price = parsePrice(args.unitPrice);
   if (price < 0n) throw new PlantError("INVALID_AMOUNT", "Price cannot be negative.");
   const paid = parseCents(args.amountPaid);
   const { sorted, bagKg, taken, dust, average } = await readQuantity(q, args);
   const invoiced = Number(formatScaled(parseScaled(String(taken), 3) - parseScaled(String(dust), 3), 3));
   if (invoiced < 0) throw new PlantError("INVALID_QTY", "Dust cut cannot exceed yard bags.");
-  const revenue = bagsTimesPrice(invoiced, price);
+  const revenue = timesPrice(invoiced, price);
   if (paid > revenue) {
     throw new PlantError("OVERPAY", "Amount paid cannot exceed invoice revenue. Post extra as a receipt.");
   }
@@ -314,7 +326,7 @@ export async function postSale(q: Q, args: SaleArgs) {
       formatKg(bagKg),
       invoiced,
       formatTons(weight),
-      formatCents(price),
+      formatPrice(price),
       formatCents(revenue),
       formatCents(paid),
       args.paymentMethod,
@@ -391,6 +403,7 @@ export async function postSale(q: Q, args: SaleArgs) {
       wallet: paidWallet,
       amount: paid,
       description: "Local sale cash",
+      createdBy: args.createdBy,
     });
     await q(
       `insert into sale_payments (sale_id, doc_date, amount, wallet, notes, client_nonce, created_by, with_sale)
@@ -481,9 +494,22 @@ export async function postSaleCost(
       sourceType: "SaleCost",
       sourceId: row.id,
       description: `${args.kind} of sale ${args.saleId}`,
+      createdBy: args.createdBy,
     });
   }
   return { id: row.id };
+}
+
+/** The dust that was cut from a sale of raw charcoal, for its correction. */
+export async function dustOfSale(q: Q, saleId: number): Promise<DustSeen | undefined> {
+  const [sale] = await q<{ code: string; yard: number; dust: number }>(
+    `select g.code, coalesce(e.yard_bags, s.quantity_bags)::float8 as yard, coalesce(e.dust_bags, 0)::float8 as dust
+       from sales_transactions s join charcoal_grades g on g.id = s.grade_id
+       left join auto_sift_events e on e.source_type = 'Sale' and e.source_id = s.id
+      where s.id = $1`,
+    [saleId],
+  );
+  return sale && !isSortedGrade(sale.code) ? { yard: sale.yard, dust: sale.dust } : undefined;
 }
 
 /**
@@ -541,16 +567,8 @@ export async function reverseSale(
   }
   await returnPacking(q, source);
   await reverseEntries(q, { ...args, sourceType: "Sale", sourceId: args.id });
-  const late = await returnLateCosts(q, source, { saleId: args.id });
-  if (late !== 0n) {
-    await postJournal(q, {
-      ...source,
-      sourceType: "SaleReversal",
-      createdBy: args.createdBy,
-      memo: args.reason,
-      lines: [signedLine(ACCOUNTS.CharcoalInventory, late), signedLine(ACCOUNTS.SalesCOGS, -late)],
-    });
-  }
+  await reverseOnOwnDay(q, { ...args, sourceType: "SalePacking", sourceId: args.id });
+  await returnLateCosts(q, { ...source, createdBy: args.createdBy, reason: args.reason }, { saleId: args.id });
   for (const cost of await q<{ id: number }>(`select id from sale_costs where sale_id = $1 order by id`, [args.id])) {
     await reverseEntries(q, { ...args, sourceType: "SaleCost", sourceId: cost.id });
   }
@@ -620,6 +638,7 @@ export async function postCustomerPayment(
       sourceType: "CustomerPayment",
       sourceId: row.id,
       description: "Customer receipt",
+      createdBy: args.createdBy,
     });
   }
   return { id: row.id };
@@ -704,6 +723,7 @@ export async function postSalePayment(
     sourceType: "SalePayment",
     sourceId: row.id,
     description: `Sale ${args.saleId} installment`,
+    createdBy: args.createdBy,
   });
   return { id: row.id, remaining: formatCents(remaining - amt) };
 }

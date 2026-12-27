@@ -107,17 +107,23 @@ export async function applyCharcoalGives(
   }
 }
 
-/** Internal profit per bag when the lot was made, times the bags. For bags found by a count. */
+/** Internal profit of one bag of the whole lot, later costs included, times the bags. For bags found by a count. */
 export async function internalOfFoundBags(q: Q, lotId: number, bags: number): Promise<Cents> {
   const rows = await q<{ bags: string; internal: string }>(
-    `select sum(bags)::text as bags, sum(internal_piastres)::text as internal from internal_moves
-      where lot_id = $1 and kind in ('HandOver', 'Sort') and bags > 0`,
+    `select sum(m.bags)::text as bags, sum(m.internal_piastres)::text as internal
+       from internal_moves m join charcoal_lots l on l.id = m.lot_id
+      where m.lot_id = $1 and m.kind = case l.origin when 'Preparation' then 'Sort' else 'HandOver' end`,
     [lotId],
   );
   const made = bags3(rows[0]?.bags ?? "0");
   return made === 0n ? 0n : divAway(BigInt(rows[0]!.internal) * bags3(bags), made);
 }
 
+/**
+ * HandOver, Reopen  a kiln run closed, or was opened again
+ * Shipped           left its lot and waits for the sale. Always two rows that add up to zero
+ * Sold, Reversal    counted as sold, or taken back
+ */
 export type InternalKind = "HandOver" | "Reopen" | "Sold" | "Count" | "Reversal" | "Sort" | "Shipped";
 
 /** Signed from the side of the stock: what a lot gains is above zero. */
@@ -152,6 +158,41 @@ export async function logCharcoalMoves(
       ],
     );
   }
+}
+
+/**
+ * Charcoal, or a cost of it, that left its lot and is not sold yet. Written from both sides: the
+ * lot, and what waits. A minus sign brings it back.
+ */
+export async function logLeftLots(
+  q: Q,
+  source: { docDate: string; sourceType: string; sourceId: number },
+  left: { lotId: number; bags: number; cost: Cents; internal: Cents }[],
+) {
+  await logCharcoalMoves(
+    q,
+    { ...source, kind: "Shipped" },
+    left.flatMap((m) => [
+      { lotId: m.lotId, bags: -m.bags, costCents: -m.cost, internalCents: -m.internal },
+      { lotId: null, bags: m.bags, costCents: m.cost, internalCents: m.internal },
+    ]),
+  );
+}
+
+/**
+ * What waited counts as sold: a container got its invoice, or a late cost reached its sale or its
+ * count. The row belongs to the ledger entry, and is taken back with it.
+ */
+export async function logSoldBy(
+  q: Q,
+  entryId: number,
+  docDate: string,
+  sold: { bags: number; cost: Cents; internal: Cents },
+  kind: "Sold" | "Count" = "Sold",
+) {
+  await logCharcoalMoves(q, { kind, docDate, sourceType: "Journal", sourceId: entryId }, [
+    { lotId: null, bags: -sold.bags, costCents: -sold.cost, internalCents: -sold.internal },
+  ]);
 }
 
 /** What a document still holds of each lot: the sum of its moves, reversals included. */

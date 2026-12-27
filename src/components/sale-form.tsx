@@ -1,9 +1,28 @@
-import { CorrectNote, PackingPicker, SupplierField, packingRows, packingUses, useSave } from "@/components/form-kit";
+import {
+  CorrectNote,
+  PackingPicker,
+  PaidFields,
+  PayField,
+  SupplierField,
+  packingRows,
+  packingUses,
+  usePaid,
+  useSave,
+} from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import { Button, DateInput, Field, Input, Select, nonce, onEnterNext, todayISO } from "@/components/ui";
-import { methodOptions, type PayMethod, walletOptions } from "@/components/wallet-options";
+import type { PayMethod } from "@/components/wallet-options";
 import { getBagStock, type listSales, saveSale } from "@/lib/plant/api";
-import { bagsTimesPrice, displayMoney, dustBagsFor, formatCents, formatKg, parseCents, parseKg } from "@/lib/plant/decimal";
+import {
+  displayMoney,
+  dustBagsFor,
+  dustLike,
+  formatCents,
+  formatKg,
+  parseKg,
+  parsePrice,
+  timesPrice,
+} from "@/lib/plant/decimal";
 import { locName, type DictKey } from "@/lib/plant/i18n";
 import {
   KILO_BAG,
@@ -11,7 +30,6 @@ import {
   SALE_COST_KINDS,
   type SaleChannel,
   type SaleCostKind,
-  type Wallet,
   isSortedGrade,
   paymentWallet,
 } from "@/lib/plant/types";
@@ -33,7 +51,6 @@ const COST_NAME: Record<SaleCostKind, DictKey> = {
   Other: "other",
 };
 
-type Paid = "none" | "full" | "part";
 type CostRow = { key: string; kind: SaleCostKind; amount: string; method: PayMethod; supplierId: string };
 
 /** Text the owner is still typing is not an error yet. */
@@ -58,6 +75,7 @@ export function SaleForm({ correct, onDone }: { correct?: SaleRow; onDone: () =>
   const [docDate, setDocDate] = useState(correct?.doc_date.slice(0, 10) ?? todayISO());
   const [customerId, setCustomerId] = useState(String(correct?.customer_id ?? boot?.customers[0]?.id ?? ""));
   const [channel, setChannel] = useState<SaleChannel>(correct?.channel ?? "Local");
+  const paid = usePaid(correct);
   const [gradeId, setGradeId] = useState(correct?.grade_id ?? grades[0]?.id ?? 0);
   const sorted = isSortedGrade(grades.find((g) => g.id === gradeId)?.code ?? "");
   const bagOfRow =
@@ -66,15 +84,9 @@ export function SaleForm({ correct, onDone }: { correct?: SaleRow; onDone: () =>
     bagTypes[0];
   const [bagTypeId, setBagTypeId] = useState(String(bagOfRow?.id ?? ""));
   const bag = bagTypes.find((b) => String(b.id) === bagTypeId);
-  const [bags, setBags] = useState(String(correct ? (correct.bag_count ?? correct.quantity_bags) : ""));
+  const [bags, setBags] = useState(String(correct ? (correct.bag_count ?? correct.yard_bags) : ""));
   const [average, setAverage] = useState(correct?.average_bag_kg ?? "");
   const [price, setPrice] = useState(correct?.unit_price ?? "");
-  const [paid, setPaid] = useState<Paid>(() => {
-    if (!correct || Number(correct.paid_with_sale) === 0) return "none";
-    return correct.payment_method === "Mixed" ? "part" : "full";
-  });
-  const [part, setPart] = useState(correct && Number(correct.paid_with_sale) > 0 ? correct.paid_with_sale : "");
-  const [wallet, setWallet] = useState<Wallet>(correct?.paid_wallet ?? "Vault");
   const [packing, setPacking] = useState(packingRows(correct?.packing));
   const [costs, setCosts] = useState<CostRow[]>(
     (correct?.costs ?? []).map((c) => ({
@@ -90,11 +102,16 @@ export function SaleForm({ correct, onDone }: { correct?: SaleRow; onDone: () =>
   const count = typedNumber(bags) || 0;
   const siftRate = String((boot?.company as { sift_percent?: string } | null)?.sift_percent ?? "0");
   // Raw charcoal still loses a fixed part as dust, until the go-live date sets it to zero.
-  const dust = sorted ? 0 : dustBagsFor(count, siftRate);
+  const rawBefore = correct && !isSortedGrade(correct.grade_code);
+  const dust = sorted
+    ? 0
+    : rawBefore
+      ? dustLike(count, { yard: correct.yard_bags, dust: correct.yard_bags - correct.quantity_bags })
+      : dustBagsFor(count, siftRate);
   const kilos = attempt(() => (sorted ? BigInt(count) * parseKg(averageKg) : 0n), 0n);
   const quantity = sorted ? Number(formatKg(kilos)) : count;
-  const total = attempt(() => bagsTimesPrice(quantity - dust, parseCents(price || "0")), 0n);
-  const priceOfBag = attempt(() => bagsTimesPrice(Number(formatKg(parseKg(averageKg))), parseCents(price || "0")), 0n);
+  const total = attempt(() => timesPrice(quantity - dust, parsePrice(price || "0")), 0n);
+  const priceOfBag = attempt(() => timesPrice(Number(formatKg(parseKg(averageKg))), parsePrice(price || "0")), 0n);
 
   useEffect(() => {
     if (!gradeId) return;
@@ -124,10 +141,7 @@ export function SaleForm({ correct, onDone }: { correct?: SaleRow; onDone: () =>
               averageBagKg: sorted ? averageKg : null,
               bagTypeId: bag?.id ?? null,
               unitPrice: price,
-              amountPaid: paid === "none" ? "0" : paid === "full" ? formatCents(total) : part,
-              paymentMethod:
-                paid === "none" ? "CreditOnAccount" : paid === "part" ? "Mixed" : wallet === "Vault" ? "CashVault" : wallet,
-              paidWallet: paid === "part" ? wallet : undefined,
+              ...paid.saved(formatCents(total)),
               channel,
               packing: packingUses(packing),
               costs: costs
@@ -156,7 +170,17 @@ export function SaleForm({ correct, onDone }: { correct?: SaleRow; onDone: () =>
         </Select>
       </Field>
       <Field label={tr("channel")}>
-        <Select value={channel} onChange={(e) => setChannel(e.target.value as SaleChannel)}>
+        <Select
+          value={channel}
+          onChange={(e) => {
+            const next = e.target.value as SaleChannel;
+            setChannel(next);
+            if (correct) return;
+            // The shop is paid at once, into its own cash box.
+            paid.setHow(next === "Shop" ? "full" : "none");
+            paid.setWallet(next === "Shop" ? "Shop" : "Vault");
+          }}
+        >
           {SALE_CHANNELS.map((c) => <option key={c} value={c}>{tr(CHANNEL_NAME[c])}</option>)}
         </Select>
       </Field>
@@ -196,23 +220,7 @@ export function SaleForm({ correct, onDone }: { correct?: SaleRow; onDone: () =>
         {stock != null && quantity > stock ? <span className="ms-2 text-danger">{tr("yardShort")}</span> : null}
       </p>
       <p className="span-all font-display text-2xl">{tr("invoiceTotal")}: {displayMoney(formatCents(total))}</p>
-      <Field label={tr("howPaid")}>
-        <Select value={paid} onChange={(e) => setPaid(e.target.value as Paid)}>
-          <option value="none">{tr("payNone")}</option>
-          <option value="full">{tr("payFull")}</option>
-          <option value="part">{tr("payPart")}</option>
-        </Select>
-      </Field>
-      {paid === "part" ? (
-        <Field label={tr("amountPaid")}>
-          <Input value={part} onChange={(e) => setPart(e.target.value)} inputMode="decimal" required />
-        </Field>
-      ) : null}
-      {paid !== "none" ? (
-        <Field label={tr("paidInto")}>
-          <Select value={wallet} onChange={(e) => setWallet(e.target.value as Wallet)}>{walletOptions(tr)}</Select>
-        </Field>
-      ) : null}
+      <PaidFields paid={paid} />
       {allow("expenses") ? (
         <div className="span-all form-stack">
           {costs.map((c) => (
@@ -225,11 +233,7 @@ export function SaleForm({ correct, onDone }: { correct?: SaleRow; onDone: () =>
               <Field label={tr("amount")}>
                 <Input value={c.amount} onChange={(e) => patchCost(c.key, { amount: e.target.value })} inputMode="decimal" />
               </Field>
-              <Field label={tr("paymentMethod")}>
-                <Select value={c.method} onChange={(e) => patchCost(c.key, { method: e.target.value as PayMethod })}>
-                  {methodOptions(tr, suppliers.length ? ["CreditOnAccount"] : [])}
-                </Select>
-              </Field>
+              <PayField value={c.method} onChange={(method) => patchCost(c.key, { method })} credit={suppliers.length > 0} />
               {paymentWallet(c.method) == null ? (
                 <SupplierField value={c.supplierId || String(suppliers[0]?.id ?? "")} onChange={(supplierId) => patchCost(c.key, { supplierId })} />
               ) : null}

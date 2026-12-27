@@ -4,6 +4,7 @@ import {
   formatCents,
   parseCents,
 } from "./decimal.ts";
+import { countedSince, expenseCost, loadContainer, oneCost } from "./container-books.ts";
 import { assertDocumentDate } from "./dates.ts";
 import { PlantError } from "./errors.ts";
 import {
@@ -15,6 +16,7 @@ import {
   NEEDS_ID,
   parseLaborTargets,
 } from "./labor-targets.ts";
+import { signedLine } from "./late-cost.ts";
 import { correctionDay } from "./periods.ts";
 import { spreadSortingWages } from "./posting-sort.ts";
 import {
@@ -130,16 +132,7 @@ async function isClosedRun(q: Q, id: number): Promise<boolean> {
   return rows[0].status === "Closed";
 }
 
-async function isShippedContainer(q: Q, id: number): Promise<boolean> {
-  const rows = await q<{ status: string }>(`select status from export_shipments where id = $1`, [id]);
-  if (!rows[0]) throw new PlantError("NOT_FOUND", "Container not found.", 404);
-  return rows[0].status !== "Preparing";
-}
-
-/**
- * A closed run and a shipped container keep the wages they already have. Whatever the new pay
- * would add or take there goes to Factory expense (run) or Trading expense (container).
- */
+/** A closed run keeps the wages it already has. What the new pay adds or takes goes to Factory expense. */
 async function keepClosedShares(q: Q, wanted: Shares, held: Shares, sameWork: boolean): Promise<Shares> {
   const out = new Shares();
   const both = new Map<string, Share>();
@@ -157,15 +150,6 @@ async function keepClosedShares(q: Q, wanted: Shares, held: Shares, sameWork: bo
       }
       if (now !== 0n) out.add(target, id, now);
       out.add("General", null, next - now);
-    } else if (target === "Container" && (await isShippedContainer(q, id!))) {
-      if (now === 0n) {
-        throw new PlantError("IMMUTABLE", "This container has already shipped. A wage cannot be added to it.");
-      }
-      if (!chosen) {
-        throw new PlantError("IMMUTABLE", "This container has shipped, so the wage cannot be moved off it.");
-      }
-      out.add(target, id, now);
-      out.add("Trading", null, next - now);
     } else {
       out.add(target, id, next);
     }
@@ -178,9 +162,6 @@ function shareLine(share: Share, delta: Cents): JournalLine {
   const credit = delta < 0n ? -delta : 0n;
   if (share.target === "Kiln") {
     return { account: ACCOUNTS.WIP, debit, credit, memo: `Kiln run ${share.id}` };
-  }
-  if (share.target === "Container") {
-    return { account: ACCOUNTS.WIP, debit, credit, memo: `Container ${share.id}` };
   }
   return {
     account: ACCOUNTS.LaborPeriod,
@@ -221,26 +202,39 @@ async function moveKilnWage(
   ]);
 }
 
+/**
+ * The wage as a cost of its container. Returns the balance account it waits in. When the container
+ * has its invoice, the change goes on to the profit at once.
+ */
 async function moveContainerWage(
   q: Q,
-  args: { logId: number; shipmentId: number; from: Cents; to: Cents; docDate: string; createdBy: string },
-) {
-  const where = [args.logId, args.shipmentId];
-  if (args.to === 0n) {
-    await q(`delete from export_container_costs where labor_log_id = $1 and shipment_id = $2`, where);
-  } else if (args.from === 0n) {
-    await q(
-      `insert into export_container_costs
-        (shipment_id, kind, doc_date, amount, payment_method, notes, created_by, labor_log_id)
-       values ($2, 'Labor', $3, $4, 'Wages', '', $5, $1)`,
-      [...where, args.docDate, formatCents(args.to), args.createdBy],
-    );
-  } else {
-    await q(`update export_container_costs set amount = $3 where labor_log_id = $1 and shipment_id = $2`, [
-      ...where,
-      formatCents(args.to),
-    ]);
+  args: { logId: number; shipmentId: number; to: Cents; docDate: string; entryDate: string; createdBy: string },
+): Promise<string> {
+  const box = await loadContainer(q, args.shipmentId);
+  if (box.status === "Void") {
+    throw new PlantError("IMMUTABLE", "This container was cancelled. Choose other work for this wage.");
   }
+  const held = await q<{ id: number }>(
+    `select id from export_container_costs where labor_log_id = $1 and shipment_id = $2 and reversed_on is null`,
+    [args.logId, args.shipmentId],
+  );
+  const { id } = held[0] ?? (await one<{ id: number }>(
+    q,
+    `insert into export_container_costs
+      (shipment_id, kind, doc_date, amount, payment_method, notes, created_by, labor_log_id, asset_account)
+     values ($1,'Labor',$2,$3,'Wages','',$4,$5,$6) returning id`,
+    [
+      args.shipmentId, args.docDate, formatCents(args.to), args.createdBy, args.logId, ACCOUNTS.ContainersNotInvoiced,
+    ],
+  ));
+  const cost = await oneCost(q, id);
+  await expenseCost(q, cost, countedSince(box), { docDate: args.entryDate, createdBy: args.createdBy, amount: args.to });
+  if (args.to === 0n) {
+    await q(`update export_container_costs set reversed_on = $2 where id = $1`, [id, args.entryDate]);
+  } else {
+    await q(`update export_container_costs set amount = $2 where id = $1`, [id, formatCents(args.to)]);
+  }
+  return cost.account;
 }
 
 /** Write the shares of one day and post what changed. Returns the shares that hold money. */
@@ -266,10 +260,14 @@ async function applyShares(
     const to = args.next.get(share.target, share.id);
     if (from === to) continue;
     owed += to - from;
-    lines.push(shareLine(share, to - from));
     const move = { logId: args.logId, from, to, docDate: args.docDate, createdBy: args.createdBy };
+    if (share.target === "Container") {
+      const account = await moveContainerWage(q, { ...move, entryDate: args.entryDate, shipmentId: share.id! });
+      lines.push(signedLine(account, to - from, `Container ${share.id}`));
+      continue;
+    }
+    lines.push(shareLine(share, to - from));
     if (share.target === "Kiln") await moveKilnWage(q, { ...move, batchId: share.id! });
-    if (share.target === "Container") await moveContainerWage(q, { ...move, shipmentId: share.id! });
   }
   if (owed !== 0n) {
     lines.push({
@@ -325,25 +323,30 @@ const sortingPart = (shares: Shares) => shares.get("Sorting", null);
 /**
  * Wages typed on a line before its kilns were started went to factory expense. When the kilns
  * start, the days from then on are shared again, so the order of typing does not matter.
+ * Days of closed months are left alone, unless they are on the run that is taken away.
  */
 export async function shareLineWages(q: Q, args: { from: string; createdBy: string; without?: number }) {
   const days = await q<{ id: number; doc_date: string; targets: string; pay: string }>(
     `select l.id, l.doc_date::text as doc_date, l.targets, l.computed_pay::text as pay
        from daily_labor_logs l
       where l.doc_date >= $1::date and l.targets like '%Line:%'
-        and not exists (select 1 from fiscal_periods p
-                         where l.doc_date between p.start_date and p.end_date and p.status <> 'Open')
+        and (not exists (select 1 from fiscal_periods p
+                          where l.doc_date between p.start_date and p.end_date and p.status <> 'Open')
+             or exists (select 1 from labor_shares s where s.log_id = l.id and s.batch_id = $2::int))
       order by l.doc_date, l.id`,
-    [args.from],
+    [args.from, args.without ?? null],
   );
   for (const day of days) {
     const docDate = day.doc_date.slice(0, 10);
     const held = await heldShares(q, day.id);
     const wanted = await wantedShares(q, parseLaborTargets(day.targets), docDate, money(day.pay), args.without);
     const next = await keepClosedShares(q, wanted, held, true);
-    await applyShares(q, {
-      logId: day.id, docDate, entryDate: docDate, createdBy: args.createdBy, held, next, isNew: false,
-    });
+    const entry = await correctionDay(q, docDate);
+    await withSetting(q, "app.corrects_on", entry.correctsOn ?? "", () =>
+      applyShares(q, {
+        logId: day.id, docDate, entryDate: entry.date, createdBy: args.createdBy, held, next, isNew: false,
+      }),
+    );
   }
 }
 
@@ -462,7 +465,7 @@ export async function postLaborLog(
   };
 }
 
-/** A deleted container gives its wages back to Trading. The wages stay owed or paid as they were. */
+/** A cancelled container gives its wages back to Trading. They stay owed or paid as they were. */
 export async function releaseContainerWages(q: Q, shipmentId: number) {
   await q(
     `update daily_labor_logs
@@ -478,17 +481,21 @@ export async function releaseContainerWages(q: Q, shipmentId: number) {
 
 /** Wages still accrued for this worker. Credit opening plus labor, minus payouts. */
 export async function workerWagesAccrued(q: Q, workerId: number): Promise<Cents> {
-  const rows = await q<{ v: string }>(
-    `select (
-        coalesce((select sum(case when direction = 'Credit' then amount else -amount end)
-                  from opening_balances o
-                  where o.party_type = 'Worker' and o.party_id = $1), 0)
-      + coalesce((select sum(computed_pay) from daily_labor_logs l where l.worker_id = $1), 0)
-      - coalesce((select sum(amount) from payroll_payouts p where p.worker_id = $1 and p.reversed_on is null), 0)
-    )::text as v`,
-    [workerId],
+  return money((await workerBalances(q, workerId))[0]?.balance);
+}
+
+/** What is owed to each worker. Below zero he has an advance. */
+export async function workerBalances(q: Q, workerId?: number): Promise<{ id: number; name: string; balance: string }[]> {
+  return q(
+    `select w.id, w.name,
+            ((select coalesce(sum(case direction when 'Credit' then amount else -amount end), 0) from opening_balances
+               where party_type = 'Worker' and party_id = w.id)
+           + (select coalesce(sum(computed_pay), 0) from daily_labor_logs where worker_id = w.id)
+           - (select coalesce(sum(amount), 0) from payroll_payouts where worker_id = w.id and reversed_on is null)
+            )::numeric(18,2)::text as balance
+       from workers w where $1::int is null or w.id = $1 order by w.name`,
+    [workerId ?? null],
   );
-  return money(rows[0]?.v);
 }
 
 export async function postPayroll(
@@ -560,6 +567,7 @@ export async function postPayroll(
       sourceType: "Payroll",
       sourceId: row.id,
       description: "Payroll payout",
+      createdBy: args.createdBy,
     });
   }
   return { id: row.id };

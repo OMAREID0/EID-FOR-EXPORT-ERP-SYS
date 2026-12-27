@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import { describe, it } from "node:test";
 import { makeTestDb } from "./test-db.ts";
 import { PlantError } from "./errors.ts";
@@ -12,7 +11,6 @@ import {
   formatCalendarAge,
   normalizeCutAge,
 } from "./wood-age.ts";
-import type { Q } from "./posting-core.ts";
 
 describe("normalizeCutAge", () => {
   it("NOW", () => {

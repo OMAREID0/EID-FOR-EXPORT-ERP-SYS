@@ -79,7 +79,7 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
         </div>
       </header>
 
-      <CardGrid min="sm">
+      <CardGrid className="sm:grid-cols-3">
         <Card>
           <Stat label={tr("vault")} value={data ? <Money value={data.stats?.vault} /> : "…"} />
         </Card>
@@ -94,6 +94,15 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
             label={tr("charcoalOnHand")}
             value={data ? <WeightPair tons={data.stats?.charcoalTons} kgLabel={tr("kg")} tonLabel={tr("ton")} /> : "…"}
           />
+        </Card>
+        <Card>
+          <Stat label={tr("customersOwe")} value={data ? <Money value={data.stats?.customersOwe} /> : "…"} />
+        </Card>
+        <Card>
+          <Stat label={tr("suppliersOwed")} value={data ? <Money value={data.stats?.suppliersOwed} /> : "…"} />
+        </Card>
+        <Card>
+          <Stat label={tr("workersOwed")} value={data ? <Money value={data.stats?.workersOwed} /> : "…"} />
         </Card>
       </CardGrid>
 

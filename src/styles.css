@@ -161,6 +161,16 @@
     font-weight: 500;
     color: var(--color-ink-faint);
   }
+  /* Reports have many columns: less space, and headers on two lines. */
+  :is(main, .nk-card) table.report-table:not(.labor-sheet) :is(th, td) {
+    padding: 0.5rem 0.6rem;
+    font-size: 0.8125rem;
+  }
+  :is(main, .nk-card) table.report-table:not(.labor-sheet) thead th {
+    max-width: 7.5rem;
+    white-space: normal;
+    vertical-align: bottom;
+  }
   :is(main, .nk-card) table:not(.labor-sheet) .text-end {
     text-align: end;
   }

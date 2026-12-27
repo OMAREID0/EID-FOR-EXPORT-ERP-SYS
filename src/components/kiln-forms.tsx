@@ -1,4 +1,4 @@
-import { PackingPicker, type PackingRow, RowActions, SupplierField, errorText, packingUses, useSave } from "@/components/form-kit";
+import { PackingPicker, type PackingRow, PayField, RowActions, SupplierField, errorText, packingRows, packingUses, useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import {
   Button,
@@ -15,7 +15,7 @@ import {
   nonce,
   todayISO,
 } from "@/components/ui";
-import { methodOptions, type PayMethod } from "@/components/wallet-options";
+import type { PayMethod } from "@/components/wallet-options";
 import {
   getClosePreview,
   getWoodTakePreview,
@@ -319,17 +319,16 @@ function OpenRun({
                 {s.status === "Loading" || preview.batch.reopened ? (
                   <span>{s.docDate}</span>
                 ) : (
-                  <DateInput
-                    value={s.docDate}
-                    aria-label={stepName(tr, s.status)}
-                    onChange={(e) => {
-                      const docDate = e.target.value;
-                      if (!docDate) return;
+                  <StepDate
+                    key={s.docDate}
+                    name={stepName(tr, s.status)}
+                    saved={s.docDate}
+                    onSave={(docDate) =>
                       void save(async () => {
                         await saveStepDate({ data: { batchId, status: s.status as LaterStep, docDate } });
                         await onChanged();
-                      });
-                    }}
+                      })
+                    }
                   />
                 )}
               </div>
@@ -430,15 +429,25 @@ function CostForm({ batchId, onSaved }: { batchId: number; onSaved: () => Promis
         <Input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" required />
       </Field>
       <Field label={tr("docDate")}><DateInput value={docDate} onChange={(e) => setDocDate(e.target.value)} /></Field>
-      <Field label={tr("paymentMethod")}>
-        <Select value={pay} onChange={(e) => setPay(e.target.value as PayMethod)}>
-          {methodOptions(tr, suppliers.length ? ["CreditOnAccount"] : [])}
-        </Select>
-      </Field>
+      <PayField value={pay} onChange={setPay} credit={suppliers.length > 0} />
       {pay === "CreditOnAccount" ? <SupplierField value={supplierId} onChange={setSupplierId} /> : null}
       <Field label={tr("description")}><Input value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
       <div className="form-actions"><Button type="submit" disabled={busy}>{tr("addExpense")}</Button></div>
     </form>
+  );
+}
+
+/** While a date is typed it passes other days, so it is saved with a button. */
+function StepDate({ name, saved, onSave }: { name: string; saved: string; onSave: (docDate: string) => void }) {
+  const { tr } = usePlant();
+  const [date, setDate] = useState(saved);
+  return (
+    <>
+      <DateInput value={date} aria-label={name} onChange={(e) => setDate(e.target.value)} />
+      {date && date !== saved ? (
+        <Button type="button" variant="ghost" onClick={() => onSave(date)}>{tr("save")}</Button>
+      ) : null}
+    </>
   );
 }
 
@@ -466,7 +475,7 @@ function FinishForm({
   const [date, setDate] = useState((again && run.batch.endDate) || todayISO());
   const [overhead, setOverhead] = useState<string | null>(null);
   const [prices, setPrices] = useState<Record<number, string>>({});
-  const [packing, setPacking] = useState<PackingRow[]>([]);
+  const [packing, setPacking] = useState<PackingRow[]>(() => packingRows(run.batch.packing));
   const [preview, setPreview] = useState<Preview | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

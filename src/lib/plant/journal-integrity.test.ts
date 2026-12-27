@@ -3,7 +3,13 @@ import { describe, it } from "node:test";
 import { makeTestDb } from "./test-db.ts";
 import { PlantError } from "./errors.ts";
 import {
-  accountBalance, postJournal, postTreasury, reverseEntries, reverseJournal, walletBalance, type JournalLine, type Q,
+  accountBalance,
+  postJournal,
+  postTreasury,
+  reverseEntries,
+  reverseJournal,
+  walletBalance,
+  type JournalLine,
 } from "./posting.ts";
 import { ACCOUNTS } from "./types.ts";
 

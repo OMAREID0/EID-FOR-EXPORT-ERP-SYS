@@ -6,9 +6,12 @@ import { PlantError } from "./errors.ts";
 import type { LaborTarget } from "./labor-targets.ts";
 import {
   accountBalance,
+  addBatchDirectCost,
+  cancelDocument,
+  cancelLoad,
   closeBatch,
   createContainer,
-  deleteContainer,
+  voidContainer,
   postLaborLog,
   postOpening,
   postPayroll,
@@ -370,13 +373,30 @@ describe("wages reach the work that was done", () => {
         dischargePort: "", incoterm: "FOB", laborNotes: "", lines: [{ packSizeKg: "5", bags: 1 }],
       });
       await postLaborLog(books.q, { ...by, docDate, workerId: f.worker, attendance: "Full", targets: [{ kind: "Container", id: box.id }] });
-      await deleteContainer(books.q, { shipmentId: box.id, docDate, userId: "test", role: "Admin" });
+      await voidContainer(books.q, { shipmentId: box.id, docDate, createdBy: "test" });
     };
     await workOn(f, "2026-03-02");
     const { q: other } = await makeTestDb();
     await restoreBooks(other, JSON.parse(JSON.stringify(await backupBooks(f.q))) as Record<string, unknown>);
     await workOn({ ...f, q: other }, "2026-03-03");
     await assertBooksSurviveBackup(other);
+  });
+
+  it("lets a new run have its costs after a cancelled one was saved and restored", async () => {
+    const f = await factory();
+    const spend = async (books: Books, batchId: number) => addBatchDirectCost(books.q, {
+      batchId, categoryId: (await books.q<{ id: number }>(`select id from expense_categories where code = 'Fuel'`))[0]!.id,
+      amount: "50", paymentMethod: "CashVault", docDate: "2026-03-03", description: "", createdBy: "test",
+    });
+    const run = await load(f, 1, "5", "2026-03-02");
+    const cost = await spend(f, run.id);
+    await cancelDocument(f.q, { kind: "RunCost", id: cost.id, createdBy: "test", reason: "" });
+    await cancelLoad(f.q, { batchId: run.id, userId: "test" });
+    const { q } = await makeTestDb();
+    await restoreBooks(q, JSON.parse(JSON.stringify(await backupBooks(f.q))) as Record<string, unknown>);
+    const other = { ...f, q };
+    await spend(other, (await load(other, 1, "5", "2026-03-02")).id);
+    await assertBooksSurviveBackup(q);
   });
 
   it("leaves a closed run alone when a pay is corrected later", async () => {
@@ -394,7 +414,7 @@ describe("wages reach the work that was done", () => {
     await assertBooksSurviveBackup(f.q);
   });
 
-  it("charges a container, and gives the wage to Trading when the container is deleted", async () => {
+  it("charges a container, and gives the wage to Trading when the container is cancelled", async () => {
     const f = await factory();
     const customer = (await f.q<{ id: number }>(
       `insert into customers (name, customer_type) values ('Buyer', 'Export') returning id`,
@@ -413,8 +433,8 @@ describe("wages reach the work that was done", () => {
     assert.equal(await cost(one), "300.00");
     await f.day("2026-03-02", [{ kind: "Container", id: one }, { kind: "Container", id: two }]);
     assert.deepEqual([await cost(one), await cost(two)], ["150.00", "150.00"]);
-    await deleteContainer(f.q, { shipmentId: one, docDate: "2026-03-03", userId: "test", role: "Admin" });
-    assert.equal(await accountBalance(f.q, A.WIP), 150_00n);
+    await voidContainer(f.q, { shipmentId: one, docDate: "2026-03-03", createdBy: "test" });
+    assert.equal(await accountBalance(f.q, A.ContainersNotInvoiced), 150_00n);
     // The supplier debt is only the wood.
     assert.equal(await accountBalance(f.q, A.AP), -100_000_00n);
     const pnl = await companyPnl(f.q, { from: "2026-03-01", to: "2026-03-31" });
@@ -424,9 +444,7 @@ describe("wages reach the work that was done", () => {
     // The same day can still be opened and saved.
     const again = await f.day("2026-03-02", undefined, { bonus: "10" });
     assert.deepEqual(again.shares.map((s) => [s.target, s.amount]), [["Trading", "155.00"], ["Container", "155.00"]]);
-    await f.q(`update export_shipments set status = 'Shipped' where id = $1`, [two]);
-    await assert.rejects(() => f.day("2026-03-03", [{ kind: "Container", id: two }]), code("IMMUTABLE"));
-    await f.q(`update export_shipments set status = 'Preparing' where id = $1`, [two]);
+    await assertRefused(f.q, () => f.day("2026-03-03", [{ kind: "Container", id: one }]), "IMMUTABLE", "cancelled");
     await assertBooksSurviveBackup(f.q);
   });
 

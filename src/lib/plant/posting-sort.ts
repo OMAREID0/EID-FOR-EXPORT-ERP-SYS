@@ -8,6 +8,7 @@ import {
   applyCharcoalGives,
   applyCharcoalTakes,
   logCharcoalMoves,
+  movesOf,
 } from "./charcoal-stock.ts";
 import {
   type Cents,
@@ -26,7 +27,7 @@ import {
 } from "./decimal.ts";
 import { assertDocumentDate } from "./dates.ts";
 import { PlantError } from "./errors.ts";
-import { refreshLotRate, returnLateCosts, signedLine } from "./late-cost.ts";
+import { type OrderLot, orderLots, refreshLotRate, signedLine, splitOverGrades, spreadOverBags, stockLines } from "./late-cost.ts";
 import {
   type JournalLine,
   type Q,
@@ -37,6 +38,7 @@ import {
   requireNonce,
   tons,
 } from "./posting-core.ts";
+import { assertPeriodOpen } from "./periods.ts";
 import { charcoalIsUsed, usersOfCharcoal } from "./posting-buy.ts";
 import { rateOn } from "./rates.ts";
 import { ACCOUNTS, KILO_BAG, SORTED_GRADES, type SortedGrade, isSortedGrade } from "./types.ts";
@@ -65,13 +67,14 @@ type InputLot = {
   value: string;
   code: string;
   wood_type_id: number | null;
+  made_on: string;
 };
 
 async function loadInput(q: Q, lotId: number): Promise<InputLot> {
   return one<InputLot>(
     q,
     `select l.id, l.bags_remaining::text as remaining, l.bags_original::text as original, l.tons_original::text as tons,
-            l.value_piastres::text as value, g.code, l.wood_type_id
+            l.value_piastres::text as value, g.code, l.wood_type_id, l.closed_doc_date::text as made_on
        from charcoal_lots l join charcoal_grades g on g.id = l.grade_id where l.id = $1 for update of l`,
     [lotId],
   );
@@ -92,6 +95,7 @@ export async function postSortingOrder(q: Q, args: SortingArgs) {
     if (replay != null) return { id: replay, expectedKg: null, warn: false };
   }
   assertDocumentDate(args.docDate);
+  await assertPeriodOpen(q, args.docDate);
   if (!args.inputs.length) throw new PlantError("INVALID_QTY", "Choose the raw charcoal that was sorted.");
   if (new Set(args.inputs.map((i) => i.lotId)).size !== args.inputs.length) {
     throw new PlantError("VALIDATION", "The same lot is chosen twice.");
@@ -112,6 +116,9 @@ export async function postSortingOrder(q: Q, args: SortingArgs) {
     const bags = parseScaled(String(input.bags), 3);
     const left = parseScaled(lot.remaining, 3);
     if (bags <= 0n) throw new PlantError("INVALID_QTY", "Bags must be greater than zero.");
+    if (args.docDate < lot.made_on.slice(0, 10)) {
+      throw new PlantError("INVALID_DATE", `Lot ${lot.id} came into the store on ${lot.made_on.slice(0, 10)}. Sort it on that day or later.`);
+    }
     if (bags > left) {
       throw new PlantError("INSUFFICIENT_BAGS", `Only ${Number(formatScaled(left, 3))} bags are left in lot ${lot.id}.`);
     }
@@ -208,26 +215,8 @@ export async function postSortingOrder(q: Q, args: SortingArgs) {
   return { id: order.id, expectedKg: formatKg(expected), warn: gap * 100n > expected * SORT_WARN_PERCENT };
 }
 
-type OrderLot = { lot_id: number; kg: string; grade_value: string | null; value: string };
-
-async function orderLots(q: Q, orderId: number): Promise<OrderLot[]> {
-  return q<OrderLot>(
-    `select o.lot_id, o.kg::text as kg, o.grade_value::text as grade_value, o.value_piastres::text as value
-       from preparation_outputs o join charcoal_lots l on l.id = o.lot_id
-      where o.batch_id = $1 order by o.id for update of l`,
-    [orderId],
-  );
-}
-
-/** The labor of an order lies on its lots by kilograms × relative value, like its charcoal. */
-function laborParts(lots: OrderLot[], labor: Cents): Cents[] {
-  const weights = lots.map((l) => parseKg(l.kg) * parseRate6(l.grade_value ?? "1"));
-  const flat = weights.every((w) => w === 0n);
-  return allocateByWeight(flat ? lots.map((l) => parseKg(l.kg)) : weights, labor);
-}
-
 async function orderIsUsed(q: Q, lots: OrderLot[], labor: Cents): Promise<boolean> {
-  const parts = laborParts(lots, labor);
+  const parts = splitOverGrades(lots, labor);
   for (const [i, lot] of lots.entries()) {
     if (await charcoalIsUsed(q, lot.lot_id, BigInt(lot.value) + parts[i]!)) return true;
   }
@@ -236,66 +225,49 @@ async function orderIsUsed(q: Q, lots: OrderLot[], labor: Cents): Promise<boolea
 
 /**
  * The sorting wages of a day belong to the sorting orders of that day, shared by weight. Runs
- * again after an order or a wage of that day changes. An order whose charcoal was already used
- * keeps its share. What no order can take stays a Trading expense.
+ * again after an order or a wage of that day changes, and the change follows charcoal that was
+ * already sold. Without an order that day they stay a Trading expense.
  */
 export async function spreadSortingWages(
   q: Q,
   args: { docDate: string; createdBy: string; entryDate?: string },
 ) {
-  const wages = money(
-    (
-      await one<{ v: string }>(
-        q,
-        `select coalesce(sum(s.amount), 0)::text as v
-           from labor_shares s join daily_labor_logs l on l.id = s.log_id
-          where s.target = 'Sorting' and l.doc_date = $1`,
-        [args.docDate],
-      )
-    ).v,
+  const { v } = await one<{ v: string }>(
+    q,
+    `select coalesce(sum(s.amount), 0)::text as v
+       from labor_shares s join daily_labor_logs l on l.id = s.log_id
+      where s.target = 'Sorting' and l.doc_date = $1`,
+    [args.docDate],
   );
   const orders = await q<{ id: number; kg: string; labor: string }>(
     `select id, input_kg::text as kg, labor_cost::text as labor from preparation_batches
       where doc_date = $1 and status = 'Closed' order by id for update`,
     [args.docDate],
   );
-  const free: { id: number; kg: bigint; labor: Cents; lots: OrderLot[] }[] = [];
-  let kept = 0n;
-  for (const order of orders) {
-    const lots = await orderLots(q, order.id);
-    const labor = money(order.labor);
-    if (await orderIsUsed(q, lots, labor)) kept += labor;
-    else free.push({ id: order.id, kg: parseKg(order.kg), labor, lots });
-  }
-  const available = wages > kept ? wages - kept : 0n;
-  const shares = allocateByWeight(free.map((o) => o.kg), free.length ? available : 0n);
-  for (const [i, order] of free.entries()) {
-    const change = shares[i]! - order.labor;
+  const shares = allocateByWeight(orders.map((o) => parseKg(o.kg)), orders.length ? money(v) : 0n);
+  for (const [i, order] of orders.entries()) {
+    const now = money(order.labor);
+    const change = shares[i]! - now;
     if (change === 0n) continue;
-    const before = laborParts(order.lots, order.labor);
-    const after = laborParts(order.lots, shares[i]!);
-    for (const [n, lot] of order.lots.entries()) {
-      await q(`update charcoal_lots set value_piastres = value_piastres + $2::bigint where id = $1`, [
-        lot.lot_id,
-        (after[n]! - before[n]!).toString(),
-      ]);
-      await refreshLotRate(q, lot.lot_id);
+    const lots = await orderLots(q, order.id);
+    const before = splitOverGrades(lots, now);
+    const after = splitOverGrades(lots, shares[i]!);
+    const source = {
+      sourceType: "SortingWages", sourceId: order.id, docDate: args.entryDate ?? args.docDate, createdBy: args.createdBy,
+    };
+    let waits = 0n;
+    for (const [n, lot] of lots.entries()) {
+      waits += await spreadOverBags(q, source, { lotId: lot.lot_id, total: after[n]! - before[n]!, fromFactory: false });
     }
     await q(
       `update preparation_batches set labor_cost = $2, output_value = input_value + $2::numeric where id = $1`,
       [order.id, formatCents(shares[i]!)],
     );
     await postJournal(q, {
-      sourceType: "SortingWages",
+      ...source,
       repeatable: true,
-      sourceId: order.id,
-      docDate: args.entryDate ?? args.docDate,
-      createdBy: args.createdBy,
       memo: `Sorting wages of order ${order.id}`,
-      lines: [
-        signedLine(ACCOUNTS.CharcoalInventory, change),
-        { ...signedLine(ACCOUNTS.LaborPeriod, -change), center: "Trading" },
-      ],
+      lines: [...stockLines(change, waits), { ...signedLine(ACCOUNTS.LaborPeriod, -change), center: "Trading" }],
     });
   }
 }
@@ -327,12 +299,9 @@ export async function reverseSortingOrder(
       center: "Trading",
     });
   }
-  const moves = await q<{ lot_id: number; bags: string; cost: string; internal: string }>(
-    `select lot_id, bags::text as bags, cost_piastres::text as cost, internal_piastres::text as internal
-       from internal_moves where source_type = 'Sorting' and source_id = $1 and kind = 'Sort' order by id`,
-    [args.id],
-  );
-  const back = moves.filter((m) => Number(m.bags) < 0);
+  // What the order holds of each lot, with the cost that was corrected since.
+  const moves = await movesOf(q, "Sorting", args.id);
+  const back = moves.filter((m) => m.bags < 0);
   await q(
     `update charcoal_lots set bags_remaining = 0, tons_remaining = 0, value_piastres = 0, internal_piastres = 0,
             cancelled_on = $2 where id = any($1::int[])`,
@@ -340,26 +309,14 @@ export async function reverseSortingOrder(
   );
   await applyCharcoalGives(
     q,
-    back.map((m) => ({
-      lotId: m.lot_id,
-      bags: -Number(m.bags),
-      valueCents: -BigInt(m.cost),
-      internalCents: -BigInt(m.internal),
-    })),
+    back.map((m) => ({ lotId: m.lotId, bags: -m.bags, valueCents: -m.costCents, internalCents: -m.internalCents })),
   );
   await logCharcoalMoves(
     q,
     { ...source, kind: "Sort" },
-    moves.map((m) => ({
-      lotId: m.lot_id,
-      bags: -Number(m.bags),
-      costCents: -BigInt(m.cost),
-      internalCents: -BigInt(m.internal),
-    })),
+    moves.map((m) => ({ lotId: m.lotId, bags: -m.bags, costCents: -m.costCents, internalCents: -m.internalCents })),
   );
-  for (const m of back) await refreshLotRate(q, m.lot_id);
-  const late = await returnLateCosts(q, source, { preparationId: args.id });
-  if (late !== 0n) lines.push(signedLine(ACCOUNTS.CharcoalInventory, late), signedLine(ACCOUNTS.SalesCOGS, -late));
+  for (const m of back) await refreshLotRate(q, m.lotId);
   if (lines.length) {
     await postJournal(q, {
       ...source,

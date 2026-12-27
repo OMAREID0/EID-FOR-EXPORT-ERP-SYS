@@ -97,13 +97,21 @@ export async function centerPnl(
   };
 }
 
-/** Internal profit held right now: in the lots. It must equal everything the moves ever added. */
+/**
+ * Internal profit on charcoal not sold yet, right now: in the lots, and in containers that wait
+ * for their invoice. It must equal everything the moves ever added.
+ */
 export async function internalHeld(q: Q): Promise<Cents> {
   const rows = await q<{ v: string }>(
-    `select coalesce(sum(internal_piastres), 0)::text as v from charcoal_lots`,
+    `select ((select coalesce(sum(internal_piastres), 0) from charcoal_lots)
+           + (select coalesce(sum(c.internal_piastres), 0) from shipment_load_consumed c ${WAITING})
+           - (select coalesce(sum(c.internal_piastres), 0) from late_costs c ${WAITING} and not c.returned))::text as v`,
   );
   return BigInt(rows[0]?.v ?? "0");
 }
+
+const WAITING = `join export_shipments e on e.id = c.shipment_id
+  where e.cost_held and not exists (select 1 from export_invoices i where i.shipment_id = e.id and i.reversed_on is null)`;
 
 /** The part of it that came from corrections of closed months. No month's profit shows it. */
 export async function internalCorrected(q: Q): Promise<Cents> {

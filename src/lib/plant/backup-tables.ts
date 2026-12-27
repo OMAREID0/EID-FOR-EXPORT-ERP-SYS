@@ -78,6 +78,12 @@ export const MOVEMENT_TABLES = [
   "packing_purchases",
   "packing_moves",
   "late_costs",
+  "export_invoices",
+  "export_rebates",
+  "cash_transfers",
+  "bank_fees",
+  "fixed_assets",
+  "asset_depreciation",
 ] as const;
 
 /**
@@ -238,7 +244,12 @@ async function insertTable(q: Q, table: string, rows: unknown) {
   }
 }
 
-const BACKFILLS = ["plant_backfill_0018", "plant_backfill_0019", "plant_backfill_0020"] as const;
+const BACKFILLS = [
+  "plant_backfill_0018",
+  "plant_backfill_0019",
+  "plant_backfill_0020",
+  "plant_backfill_0021",
+] as const;
 
 /** Lists with a code. The program needs its own entries, such as a grade a later update added. */
 const CODED_LISTS = ["wood_types", "charcoal_grades", "expense_categories"] as const;
@@ -270,6 +281,7 @@ async function matchKilnsToRuns(q: Q, fileHasKilns: boolean) {
  */
 const NUMBERS_IN_LEDGER: Record<string, string[]> = {
   production_batches: ["BatchWoodConsume", "BatchLoadBack"],
+  batch_direct_costs: ["BatchDirectCost"],
   export_shipments: ["Shipment", "ShipmentInvoice", "ShipmentReverse"],
   export_container_costs: ["ContainerCost", "ContainerCostReverse"],
   export_payments: ["ExportPayment", "ExportPaymentReverse"],

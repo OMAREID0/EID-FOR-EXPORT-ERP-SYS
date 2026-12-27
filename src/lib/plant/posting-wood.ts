@@ -25,29 +25,11 @@ import {
   requireNonce,
   tons,
 } from "./posting-core.ts";
+import { lastDelivery } from "./posting-buy.ts";
 import { loadWoodLots } from "./posting-prod.ts";
 
 /** Above this part of the tons used since the last count, the screen warns. */
 export const WOOD_WARN_PERCENT = 5n;
-
-/** What one ton of this species cost last time, purchase and unloading together. */
-async function lastDelivery(q: Q, woodTypeId: number, docDate: string) {
-  const rows = await q<{
-    tons: string;
-    price: string;
-    cost: string;
-    cut_date: string;
-  }>(
-    `select d.weight_tons::text as tons, d.price_per_ton::text as price,
-            (d.total_amount + d.unloading_cost)::text as cost,
-            (select max(l.cut_date) from wood_lots l where l.delivery_id = d.id)::text as cut_date
-       from wood_deliveries d
-      where d.wood_type_id = $1 and d.doc_date <= $2::date and d.reversed_on is null
-      order by d.doc_date desc, d.id desc limit 1`,
-    [woodTypeId, docDate],
-  );
-  return rows[0];
-}
 
 async function assertNothingLater(q: Q, woodTypeId: number, docDate: string) {
   const later = await q<{ d: string }>(
@@ -197,8 +179,8 @@ export async function settleWoodPile(
       q,
       `insert into wood_lots
         (wood_type_id, unit_cost, tons_original, tons_remaining, doc_date, cut_date, stage, ready_on,
-         value_piastres, origin)
-       values ($1,$2,$3,$3,$4,$5,'Ready',$4,$6,'Count') returning id`,
+         value_piastres, origin, priced_from)
+       values ($1,$2,$3,$3,$4,$5,'Ready',$4,$6,'Count',$7) returning id`,
       [
         args.woodTypeId,
         formatCents(price),
@@ -206,6 +188,7 @@ export async function settleWoodPile(
         args.docDate,
         last?.cut_date?.slice(0, 10) ?? args.docDate,
         value.toString(),
+        last?.id ?? null,
       ],
     );
     lines.push({ lotId: lot.id, tons: rest, value });

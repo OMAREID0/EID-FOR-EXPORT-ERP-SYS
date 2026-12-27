@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { centerPnl } from "./center-pnl.ts";
 import { companyPnl } from "./company-pnl.ts";
+import { dashboardViews } from "./dashboard.ts";
 import { customerMoves, supplierBalanceCents, supplierMoves } from "./party-balance.ts";
 import { closePeriod } from "./periods.ts";
 import {
@@ -15,6 +16,7 @@ import {
   correctSale,
   correctWoodDelivery,
   countCharcoal,
+  createContainer,
   finishBatch,
   postCharcoalPurchase,
   postExpense,
@@ -27,10 +29,13 @@ import {
   postSupplierPayment,
   postWoodDelivery,
   reopenBatch,
+  reverseJournal,
   setBatchStatus,
   setStepDate,
   settleWoodPile,
+  shipContainer,
   startLine,
+  unshipContainer,
   walletBalance,
   workerWagesAccrued,
 } from "./posting.ts";
@@ -95,6 +100,55 @@ const snapshot = async (b: Books) => ({
   wood: await b.q(`select tons_remaining::text as t, value_piastres::text as v from wood_lots where cancelled_on is null order by id`),
   bags: await b.q(`select bags_remaining::text as t, value_piastres::text as v, internal_piastres::text as i from charcoal_lots where cancelled_on is null order by id`),
   cash: await b.q(`select wallet, sum(case direction when 'Inflow' then amount else -amount end)::text as v from treasury_ledger group by 1 order by 1`),
+});
+
+describe("a later cost of bought charcoal", () => {
+  it("is corrected and cancelled in the store, in sales and in a container that waits for its invoice", async () => {
+    const b = await books();
+    const natural = await b.id(`select id from charcoal_grades where code = 'natural'`);
+    const { id: purchaseId } = await postCharcoalPurchase(b.q, {
+      ...by, docDate: "2026-03-02", supplierId: b.s1, gradeId: natural, bagWeightKg: "1", bags: 1000, pricePerBag: "10",
+      paymentMethod: "CreditOnAccount",
+    });
+    const cost = (amount: string, paymentMethod: "CreditOnAccount" | "CashVault" = "CreditOnAccount") => ({
+      purchaseId, docDate: "2026-03-05", amount, paymentMethod, description: "Truck", createdBy: "test",
+    });
+    const values = async () => [
+      await accountBalance(b.q, A.CharcoalInventory),
+      await accountBalance(b.q, A.SalesCOGS),
+      await accountBalance(b.q, A.ContainersNotInvoiced),
+      await supplierBalanceCents(b.q, b.s1),
+      await walletBalance(b.q, "Vault"),
+    ];
+    await postSale(b.q, sale(b, { gradeId: natural, bagWeightKg: "1", quantityBags: 400, unitPrice: "20" }));
+    const before = [6_000_00n, 4_000_00n, 0n, 10_000_00n, 100_000_00n];
+    assert.deepEqual(await values(), before);
+    const first = await addPurchaseCost(b.q, cost("100"));
+    assert.deepEqual(await values(), [6_060_00n, 4_040_00n, 0n, 10_100_00n, 100_000_00n]);
+
+    // 200 kg leave with a container after the cost was typed.
+    const box = await createContainer(b.q, {
+      ...by, customerId: b.buyer, docDate: "2026-03-12", containerNo: "", containerType: "20'", sealNo: "", booking: "",
+      vesselBl: "", loadingPort: "", dischargePort: "", incoterm: "FOB", laborNotes: "",
+      lines: [{ packSizeKg: "5", bags: 40, unitPrice: "100" }],
+    });
+    await shipContainer(b.q, { shipmentId: box.id, shipDate: "2026-03-13", createdBy: "test" });
+    assert.deepEqual(await values(), [4_040_00n, 4_040_00n, 2_020_00n, 10_100_00n, 100_000_00n]);
+
+    const second = await correctPlain(b.q, "PurchaseCost", first.id, cost("300", "CashVault"), addPurchaseCost);
+    assert.deepEqual(await values(), [4_120_00n, 4_120_00n, 2_060_00n, 10_000_00n, 99_700_00n]);
+    await assertBooksSurviveBackup(b.q);
+    await assertRefused(
+      b.q, () => cancelDocument(b.q, { kind: "CharcoalPurchase", id: purchaseId, createdBy: "test", reason: "" }), "STOCK_USED",
+    );
+    await cancelDocument(b.q, { kind: "PurchaseCost", id: second.id, createdBy: "test", reason: "" });
+    assert.deepEqual(await values(), [4_000_00n, 4_000_00n, 2_000_00n, 10_000_00n, 100_000_00n]);
+    await unshipContainer(b.q, { shipmentId: box.id, createdBy: "test" });
+    assert.deepEqual(await values(), before);
+    await assertBooksSurviveBackup(b.q);
+    const lines = (await supplierMoves(b.q, b.s1)).map((m) => `${m.kind} ${m.amount}`);
+    assert.deepEqual(lines, ["Bag purchase 10000.00", "Bag purchase cost 100.00", "Bag purchase cost taken back -100.00"]);
+  });
 });
 
 describe("cancelling a document", () => {
@@ -202,6 +256,45 @@ describe("correcting a truck of wood after it was burned", () => {
     assert.equal(await accountBalance(b.q, A.CharcoalInventory), 5_500_00n);
     const [counts] = await b.q(`select sum(value_difference)::text as v from wood_settlements`);
     assert.deepEqual(counts, { v: "-2200.00" });
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("also moves the price of wood that a count found, and says the pile is still right", async () => {
+    const b = await books();
+    await postWoodDelivery(b.q, truck(b, { docDate: "2026-02-20", weightTons: "5", pricePerTon: "900" }));
+    const { id } = await postWoodDelivery(b.q, truck(b, { pricePerTon: "10000" }));
+    await settleWoodPile(b.q, { ...by, docDate: "2026-03-02", woodTypeId: b.lemon, tonsCounted: "17" });
+    assert.equal(await accountBalance(b.q, A.WoodVariance), -20_000_00n);
+    const fixed = await correctWoodDelivery(b.q, id, truck(b));
+    assert.equal(fixed.countAgain, false);
+    assert.equal(await accountBalance(b.q, A.WoodVariance), -2_000_00n);
+    assert.equal(await accountBalance(b.q, A.WoodInventory), 16_500_00n);
+    // 16 of the 17 tons burn: 5 at 900, 10 at 1,000 and 1 of the two that were found.
+    await run(b, "16");
+    await correctWoodDelivery(b.q, fixed.id, truck(b, { pricePerTon: "1200" }));
+    assert.equal(await accountBalance(b.q, A.WoodVariance), -2_400_00n);
+    assert.equal(await accountBalance(b.q, A.CharcoalInventory), 4_500_00n + 12_000_00n + 1_200_00n);
+    assert.equal(await accountBalance(b.q, A.WoodInventory), 1_200_00n);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("gives found wood the price of the delivery before it when its own is cancelled", async () => {
+    const b = await books();
+    await postWoodDelivery(b.q, truck(b, { docDate: "2026-02-20", weightTons: "5", pricePerTon: "900" }));
+    const { id } = await postWoodDelivery(b.q, truck(b));
+    await settleWoodPile(b.q, { ...by, docDate: "2026-03-02", woodTypeId: b.lemon, tonsCounted: "17" });
+    await cancelDocument(b.q, { kind: "WoodDelivery", id, createdBy: "test", reason: "" });
+    assert.equal(await accountBalance(b.q, A.WoodVariance), -1_800_00n);
+    assert.equal(await accountBalance(b.q, A.WoodInventory), 6_300_00n);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("cannot come after the kiln that burned it", async () => {
+    const b = await books();
+    const { id } = await postWoodDelivery(b.q, truck(b, { weightTons: "20" }));
+    const batch = await run(b);
+    await assertRefused(b.q, () => correctWoodDelivery(b.q, id, truck(b, { weightTons: "20", docDate: "2026-03-04" })), "INVALID_DATE", `kiln run ${batch} on 2026-03-03`);
+    await correctWoodDelivery(b.q, id, truck(b, { weightTons: "20", docDate: "2026-03-03" }));
     await assertBooksSurviveBackup(b.q);
   });
 
@@ -360,6 +453,43 @@ describe("a document of a closed month", () => {
     await assertBooksSurviveBackup(b.q);
   });
 
+  it("keeps the day the truck came, however often it is put right", async () => {
+    const b = await books();
+    const { id } = await postWoodDelivery(b.q, truck(b));
+    const bought = {
+      ...by, docDate: "2026-03-05", supplierId: b.s1, gradeId: b.grade, bagWeightKg: "20", bags: 50, pricePerBag: "100", paymentMethod: "CreditOnAccount" as const,
+    };
+    const { id: bags } = await postCharcoalPurchase(b.q, bought);
+    await b.closeMarch();
+    // The second time the form offers 1 April, the day the first correction was posted.
+    const once = await correctWoodDelivery(b.q, id, truck(b, { pricePerTon: "1300" }));
+    await correctWoodDelivery(b.q, once.id, truck(b, { docDate: "2026-04-01", pricePerTon: "1100" }));
+    const first = await correctCharcoalPurchase(b.q, bags, { ...bought, pricePerBag: "90" });
+    await correctCharcoalPurchase(b.q, first.id, { ...bought, docDate: "2026-04-01", pricePerBag: "80" });
+    const live = "cancelled_on is null";
+    assert.deepEqual(await b.q(`select doc_date::text as came, cut_date::text as cut from wood_lots where ${live}`), [
+      { came: "2026-03-02", cut: "2026-03-02" },
+    ]);
+    assert.deepEqual(await b.q(`select closed_doc_date::text as came from charcoal_lots where ${live}`), [{ came: "2026-03-05" }]);
+    assert.equal((await companyPnl(b.q, april)).operatingProfit, 0n);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("gives back the wage of a line when a load of that line is cancelled", async () => {
+    const b = await books();
+    await postWoodDelivery(b.q, truck(b));
+    const { ids } = await startLine(b.q, {
+      chamberIds: [1], species: [{ woodTypeId: b.lemon, tons: "10" }], startDocDate: "2026-03-28", createdBy: "test",
+    });
+    await postLaborLog(b.q, { ...by, docDate: "2026-03-29", workerId: b.worker, attendance: "Full", targets: [{ kind: "Line", id: 1 }] });
+    await b.closeMarch();
+    await cancelLoad(b.q, { batchId: ids[0]!, userId: "test" });
+    assert.equal(await accountBalance(b.q, A.WIP), 0n);
+    const now = await companyPnl(b.q, april);
+    assert.deepEqual([now.corrections, now.operatingProfit], [-100_00n, 0n]);
+    await assertBooksSurviveBackup(b.q);
+  });
+
   it("lets a day's work be typed again, but not a new one", async () => {
     const b = await books();
     const day = (attendance: "Full" | "Half", docDate = "2026-03-20") =>
@@ -370,6 +500,9 @@ describe("a document of a closed month", () => {
     assert.equal(await workerWagesAccrued(b.q, b.worker), 50_00n);
     const now = await companyPnl(b.q, april);
     assert.deepEqual([now.corrections, now.expenses], [50_00n, 0n]);
+    // Home splits the expenses of April the same way.
+    const { viewB } = await dashboardViews(b.q, { year: 2026, month: 4 });
+    assert.deepEqual([viewB.periodLabor, viewB.periodExpenses, viewB.corrections], ["0.00", "0.00", "50.00"]);
     await assertBooksSurviveBackup(b.q);
     await assertRefused(b.q, () => day("Full", "2026-03-21"), "PERIOD_HARD_CLOSED");
   });
@@ -384,6 +517,79 @@ describe("the cash boxes during a correction", () => {
     const { id: next } = await correctPlain(b.q, "OwnerMove", id, took("900", "Shop"), postOwnerMove);
     assert.equal(await walletBalance(b.q, "Shop"), 100_00n);
     await assertRefused(b.q, () => correctPlain(b.q, "OwnerMove", next, took("1001", "Shop"), postOwnerMove), "INSUFFICIENT_FUNDS", "The shop cash box would end 1.00 EGP below zero");
+  });
+});
+
+describe("books of older versions", () => {
+  it("give the cash back when only the ledger of a document was reversed", async () => {
+    const b = await books();
+    await postWoodDelivery(b.q, truck(b));
+    const { id } = await postSupplierPayment(b.q, { ...by, docDate: "2026-03-05", supplierId: b.s1, amount: "4000", paymentMethod: "CashVault" });
+    const entry = await b.id(`select id from journal_entries where source_type = 'SupplierPayment'`);
+    await reverseJournal(b.q, { entryId: entry, docDate: "2026-03-20", createdBy: "test", reason: "old Settings panel" });
+    assert.equal(await walletBalance(b.q, "Vault"), 96_000_00n);
+    await cancelDocument(b.q, { kind: "SupplierPayment", id, createdBy: "test", reason: "" });
+    assert.equal(await walletBalance(b.q, "Vault"), 100_000_00n);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("know which payment belongs to which purchase of charcoal", async () => {
+    const b = await books();
+    const buy = (more: object = {}) => postCharcoalPurchase(b.q, {
+      ...by, docDate: "2026-03-05", supplierId: b.s1, gradeId: b.grade, bagWeightKg: "20", bags: 10, pricePerBag: "100",
+      paymentMethod: "CashVault", ...more,
+    });
+    for (const more of [{}, { clientNonce: "one-click" }, {}, { bags: 20 }]) await buy(more);
+    const links = () => b.q(`select id, purchase_id from supplier_payments order by id`);
+    const right = await links();
+    await b.q(`update supplier_payments set purchase_id = null`);
+    await b.q(`select plant_backfill_0021()`);
+    assert.deepEqual(await links(), right);
+  });
+
+  it("let a run be opened again that was finished before there were hand-overs", async () => {
+    const b = await books();
+    await postWoodDelivery(b.q, truck(b));
+    const batchId = await run(b);
+    await b.q(`delete from internal_moves`);
+    await b.q(`update charcoal_lots set internal_piastres = 0`);
+    await b.q(`update batch_species set market_price = null`);
+    await reopenBatch(b.q, { batchId, reason: "recount", userId: "test" });
+    await finishBatch(b.q, { batchId, totalBags: 90, bagTypeId: b.bag, endDocDate: "2026-03-10", closedBy: "test" });
+    await assertBooksSurviveBackup(b.q);
+  });
+});
+
+describe("a sale of raw charcoal that lost a part as dust", () => {
+  it("cuts the same part when it is corrected, also after the dust percent went to zero", async () => {
+    const b = await books();
+    await b.q(`update company_settings set sift_percent = 15 where id = 1`);
+    await postCharcoalPurchase(b.q, {
+      ...by, docDate: "2026-03-05", supplierId: b.s1, gradeId: b.grade, bagWeightKg: "20", bags: 100, pricePerBag: "100", paymentMethod: "CreditOnAccount",
+    });
+    const typed = { quantityBags: 40, unitPrice: "200" };
+    let { id, revenue } = await postSale(b.q, sale(b, typed));
+    assert.equal(revenue, "6800.00");
+    await b.q(`update company_settings set sift_percent = 0 where id = 1`);
+    for (let i = 0; i < 3; i += 1) ({ id, revenue } = await correctSale(b.q, id, sale(b, typed)));
+    assert.equal(revenue, "6800.00");
+    ({ id, revenue } = await correctSale(b.q, id, sale(b, { ...typed, quantityBags: 20 })));
+    assert.equal(revenue, "3400.00");
+    // A sale typed today is not cut.
+    assert.equal((await postSale(b.q, sale(b, typed))).revenue, "8000.00");
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("keeps a price with three decimals", async () => {
+    const b = await books();
+    const natural = await b.id(`select id from charcoal_grades where code = 'natural'`);
+    await postCharcoalPurchase(b.q, {
+      ...by, docDate: "2026-03-05", supplierId: b.s1, gradeId: natural, bagWeightKg: "1", bags: 10_000, pricePerBag: "22.125", paymentMethod: "CreditOnAccount",
+    });
+    assert.equal(await supplierBalanceCents(b.q, b.s1), 221_250_00n);
+    const sold = await postSale(b.q, sale(b, { gradeId: natural, bagWeightKg: "1", quantityBags: 10_000, unitPrice: "33.333" }));
+    assert.equal(sold.revenue, "333330.00");
+    await assertBooksSurviveBackup(b.q);
   });
 });
 

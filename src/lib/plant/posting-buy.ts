@@ -2,20 +2,21 @@
 import {
   type Cents,
   allocateByWeight,
-  bagsTimesPrice,
   bagsToTons,
   costPerBag6,
   divAway,
   formatCents,
   formatKg,
+  formatPrice,
   formatRate6,
   formatScaled,
   formatTons,
   parseCents,
   parseKg,
+  parsePrice,
   parseScaled,
   parseTons,
-  shareOfValue,
+  timesPrice,
   tonsTimesPrice,
 } from "./decimal.ts";
 import { assertDocumentDate } from "./dates.ts";
@@ -23,11 +24,14 @@ import { PlantError } from "./errors.ts";
 import {
   type CostSource,
   addWoodCostToRun,
-  chargeTakenBags,
+  matchDay,
   refreshLotRate,
   signedLine,
+  spreadOverBags,
+  stockLines,
 } from "./late-cost.ts";
 import { assertPeriodOpen } from "./periods.ts";
+import { movedToPacking, repriceMovedLot } from "./posting-packing.ts";
 import {
   type JournalLine,
   type Q,
@@ -43,6 +47,7 @@ import {
   reverseEntries,
   supplierOpenPayable,
   tons,
+  withSetting,
 } from "./posting-core.ts";
 import { ACCOUNTS, type PaymentMethod, isCashMethod, paymentWallet } from "./types.ts";
 import { type AgeInputUnit, normalizeCutAge } from "./wood-age.ts";
@@ -174,6 +179,7 @@ async function writeDelivery(q: Q, args: DeliveryArgs, d: Delivery, nonce?: stri
       sourceType: "WoodDelivery",
       sourceId: row.id,
       description: "Truck unloading",
+      createdBy: args.createdBy,
     });
   }
   return row.id;
@@ -247,6 +253,7 @@ type WoodLot = {
   value_piastres: string;
   age_input_unit: string;
   age_input_value: number;
+  doc_date: string;
 };
 
 export async function deliveryIsUsed(q: Q, deliveryId: number): Promise<boolean> {
@@ -256,7 +263,7 @@ export async function deliveryIsUsed(q: Q, deliveryId: number): Promise<boolean>
 async function deliveryLots(q: Q, deliveryId: number): Promise<WoodLot[]> {
   return q<WoodLot>(
     `select id, tons_original::text as tons_original, tons_remaining::text as tons_remaining,
-            value_piastres::text as value_piastres, age_input_unit, age_input_value
+            value_piastres::text as value_piastres, age_input_unit, age_input_value, doc_date::text as doc_date
        from wood_lots where delivery_id = $1 and cancelled_on is null order by id for update`,
     [deliveryId],
   );
@@ -298,6 +305,90 @@ export async function reverseWoodDelivery(
   );
 }
 
+/** Goods cannot come after the first of them was used. Only asked when the day moves later. */
+async function assertCameBefore(q: Q, day: { was: string; now: string }, firstUse: string, ids: number[]) {
+  if (day.now <= day.was.slice(0, 10)) return;
+  const [first] = await q<{ day: string; who: string }>(`select day::text as day, who from (${firstUse}) x order by day limit 1`, [ids]);
+  if (first && first.day.slice(0, 10) < day.now) {
+    throw new PlantError(
+      "INVALID_DATE",
+      `Some of it was already used by ${first.who} on ${first.day.slice(0, 10)}, so it cannot have come later than that.`,
+    );
+  }
+}
+
+/**
+ * Give a lot of wood its new cost. What left it follows, each at its part: kiln runs, and counts
+ * that missed or found some. Returns what stays in the lot, and the entry lines of the rest.
+ */
+async function recostWood(
+  q: Q,
+  source: CostSource,
+  lot: { id: number; woodTypeId: number },
+  to: { left: bigint; cost: Cents; price: Cents; ofTons: (found: bigint) => Cents },
+): Promise<{ here: Cents; lines: JournalLine[]; moved: Cents }> {
+  const layers = await q<{ id: number; batch_id: number; tons: string; cost: string }>(
+    `select id, batch_id, take_tons::text as tons, layer_cost::text as cost
+       from batch_wood_layers where wood_lot_id = $1 order by id`,
+    [lot.id],
+  );
+  const counts = await q<{ id: number; settlement_id: number; tons: string; value: string; day: string }>(
+    `select l.id, l.settlement_id, l.tons::text as tons, l.value_piastres::text as value, s.doc_date::text as day
+       from wood_settlement_lines l join wood_settlements s on s.id = l.settlement_id
+      where l.wood_lot_id = $1 order by l.id`,
+    [lot.id],
+  );
+  const missed = counts.filter((c) => tons(c.tons) < 0n);
+  const found = counts.filter((c) => tons(c.tons) > 0n);
+  const foundTons = found.map((c) => tons(c.tons));
+  const foundCost = to.ofTons(foundTons.reduce((sum, t) => sum + t, 0n));
+  const [here, ...gone] = allocateByWeight(
+    [to.left, ...layers.map((l) => tons(l.tons)), ...missed.map((c) => -tons(c.tons))],
+    to.cost + foundCost,
+  );
+  const lines: JournalLine[] = [];
+  let moved = 0n;
+  for (const [n, layer] of layers.entries()) {
+    const change = gone[n]! - money(layer.cost);
+    await q(`update batch_wood_layers set layer_cost = $2, unit_cost = $3 where id = $1`, [
+      layer.id,
+      formatCents(gone[n]!),
+      formatCents(to.price),
+    ]);
+    lines.push(...(await addWoodCostToRun(q, source, {
+      batchId: layer.batch_id, woodTypeId: lot.woodTypeId, amount: change,
+    })));
+    moved += change;
+  }
+  const recounted = [
+    ...missed.map((count, n) => ({ count, now: -gone[layers.length + n]! })),
+    ...allocateByWeight(foundTons, foundCost).map((now, n) => ({ count: found[n]!, now })),
+  ];
+  for (const { count, now } of recounted) {
+    const change = now - BigInt(count.value);
+    if (change === 0n) continue;
+    await q(`update wood_settlement_lines set value_piastres = $2 where id = $1`, [count.id, now.toString()]);
+    await q(`update wood_settlements set value_difference = value_difference + $2::numeric where id = $1`, [
+      count.settlement_id,
+      formatCents(change),
+    ]);
+    // The month of the count carries the loss it found, at the price that is right now.
+    const on = await matchDay(q, source.docDate, { date: count.day.slice(0, 10), correctsOn: null });
+    await withSetting(q, "app.corrects_on", on.correctsOn ?? "", () =>
+      postJournal(q, {
+        sourceType: "WoodCountValue",
+        sourceId: count.id,
+        repeatable: true,
+        docDate: on.date,
+        createdBy: source.createdBy,
+        memo: "Counted wood at its new price",
+        lines: [signedLine(ACCOUNTS.WoodVariance, -change), signedLine(ACCOUNTS.WoodInventory, change)],
+      }),
+    );
+  }
+  return { here: here!, lines, moved };
+}
+
 /**
  * Put a delivery right after some of its wood was used: supplier, price, unloading, weight.
  * The new cost is spread over the same tons, and the difference follows them into the kilns.
@@ -311,14 +402,23 @@ export async function correctUsedDelivery(
   const old = await one<{ wood_type_id: number }>(q, `select wood_type_id from wood_deliveries where id = $1`, [id]);
   const lots = await deliveryLots(q, id);
   const d = readDelivery(args);
+  const received = args.receivedOn ?? args.docDate;
   const sameWood =
     old.wood_type_id === args.woodTypeId &&
     d.parts.length === lots.length &&
     d.parts.every((p, i) => p.age.unit === lots[i]!.age_input_unit && p.age.value === lots[i]!.age_input_value);
-  const users = await usersOfWood(q, lots.map((l) => l.id));
+  const ids = lots.map((l) => l.id);
+  const users = await usersOfWood(q, ids);
   if (!sameWood) {
     throw new PlantError("STOCK_USED", `The species and age cannot change, because this wood was already used by ${users}.`);
   }
+  await assertCameBefore(
+    q,
+    { was: lots[0]!.doc_date, now: received },
+    `select b.start_doc_date as day, 'kiln run ' || b.id as who
+       from batch_wood_layers l join production_batches b on b.id = l.batch_id where l.wood_lot_id = any($1::int[])`,
+    ids,
+  );
   for (const [i, lot] of lots.entries()) {
     const used = tons(lot.tons_original) - tons(lot.tons_remaining);
     if (d.parts[i]!.tons < used) {
@@ -328,32 +428,24 @@ export async function correctUsedDelivery(
 
   await reverseEntries(q, { ...entry, createdBy: args.createdBy, sourceType: "WoodDelivery", sourceId: id });
   const newId = await writeDelivery(q, args, d, args.clientNonce);
-  const source: CostSource = { sourceType: "DeliveryCorrection", sourceId: newId, docDate: entry.docDate };
+  const source: CostSource = {
+    sourceType: "DeliveryCorrection", sourceId: newId, docDate: entry.docDate, createdBy: args.createdBy,
+  };
   const costs = allocateByWeight(d.parts.map((p) => p.tons), d.wood + d.unloading);
   const lines: JournalLine[] = [];
   let moved = 0n;
   for (const [i, lot] of lots.entries()) {
     const part = d.parts[i]!;
     const left = part.tons - (tons(lot.tons_original) - tons(lot.tons_remaining));
-    const layers = await q<{ id: number; batch_id: number; tons: string; cost: string }>(
-      `select id, batch_id, take_tons::text as tons, layer_cost::text as cost
-         from batch_wood_layers where wood_lot_id = $1 order by id`,
-      [lot.id],
-    );
-    const counts = await q<{ id: number; settlement_id: number; tons: string; value: string }>(
-      `select id, settlement_id, tons::text as tons, value_piastres::text as value
-         from wood_settlement_lines where wood_lot_id = $1 order by id`,
-      [lot.id],
-    );
-    const missed = counts.filter((c) => tons(c.tons) < 0n);
-    // Wood that one count missed and a later one found again came back at the cost of a ton.
-    const found = counts.filter((c) => tons(c.tons) > 0n);
-    const foundTons = found.map((c) => tons(c.tons));
-    const foundCost = divAway(costs[i]! * foundTons.reduce((sum, t) => sum + t, 0n), part.tons);
-    const [here, ...gone] = allocateByWeight(
-      [left, ...layers.map((l) => tons(l.tons)), ...missed.map((c) => -tons(c.tons))],
-      costs[i]! + foundCost,
-    );
+    const done = await recostWood(q, source, { id: lot.id, woodTypeId: args.woodTypeId }, {
+      left,
+      cost: costs[i]!,
+      price: d.price,
+      // Wood that one count missed and a later one found again came back at the cost of a ton.
+      ofTons: (found) => divAway(costs[i]! * found, part.tons),
+    });
+    lines.push(...done.lines);
+    moved += done.moved;
     await q(
       `update wood_lots
           set delivery_id = $2, unit_cost = $3, tons_original = $4, tons_remaining = $5, value_piastres = $6,
@@ -365,64 +457,79 @@ export async function correctUsedDelivery(
         formatCents(d.price),
         formatTons(part.tons),
         formatTons(left),
-        here!.toString(),
-        args.receivedOn ?? args.docDate,
+        done.here.toString(),
+        received,
         part.age.cutDate,
       ],
     );
-    for (const [n, layer] of layers.entries()) {
-      const change = gone[n]! - money(layer.cost);
-      await q(`update batch_wood_layers set layer_cost = $2, unit_cost = $3 where id = $1`, [
-        layer.id,
-        formatCents(gone[n]!),
-        formatCents(d.price),
-      ]);
-      lines.push(...(await addWoodCostToRun(q, source, {
-        batchId: layer.batch_id,
-        woodTypeId: args.woodTypeId,
-        amount: change,
-      })));
-      moved += change;
-    }
-    const recounted = [
-      ...missed.map((count, n) => ({ count, now: -gone[layers.length + n]! })),
-      ...allocateByWeight(foundTons, foundCost).map((now, n) => ({ count: found[n]!, now })),
-    ];
-    for (const { count, now } of recounted) {
-      const change = now - BigInt(count.value);
-      if (change === 0n) continue;
-      await q(`update wood_settlement_lines set value_piastres = $2 where id = $1`, [count.id, now.toString()]);
-      await q(`update wood_settlements set value_difference = value_difference + $2::numeric where id = $1`, [
-        count.settlement_id,
-        formatCents(change),
-      ]);
-      lines.push(signedLine(ACCOUNTS.WoodVariance, -change, "Counted wood"));
-      moved -= change;
-    }
   }
-  await postCostChange(q, { source, lines, from: ACCOUNTS.WoodInventory, moved, createdBy: args.createdBy, memo: entry.reason });
+  await postCostChange(q, { source, lines, from: ACCOUNTS.WoodInventory, moved, memo: entry.reason });
   const count = await lastWoodCount(q, args.woodTypeId);
   const before = lots.reduce((sum, lot) => sum + tons(lot.tons_original), 0n);
   return {
     id: newId,
     totalAmount: formatCents(d.wood),
     unloading: formatCents(d.unloading),
-    countAgain: before !== d.weight && count != null && count.docDate >= (args.receivedOn ?? args.docDate),
+    countAgain: before !== d.weight && count != null && count.docDate >= received,
   };
+}
+
+/**
+ * A count found wood, and gave it the price of the delivery before it. That delivery was put
+ * right or cancelled, so this wood takes the price of the delivery that is the last one now.
+ */
+export async function repriceFoundWood(q: Q, deliveryId: number, entry: { docDate: string; createdBy: string; reason: string }) {
+  const lots = await q<{ id: number; wood_type_id: number; day: string; left: string }>(
+    `select id, wood_type_id, doc_date::text as day, tons_remaining::text as left
+       from wood_lots where priced_from = $1 and cancelled_on is null order by id for update`,
+    [deliveryId],
+  );
+  for (const lot of lots) {
+    const last = await lastDelivery(q, lot.wood_type_id, lot.day.slice(0, 10));
+    if (!last) continue;
+    const source: CostSource = { sourceType: "FoundWoodPrice", sourceId: lot.id, docDate: entry.docDate, createdBy: entry.createdBy };
+    const done = await recostWood(q, source, { id: lot.id, woodTypeId: lot.wood_type_id }, {
+      left: tons(lot.left),
+      cost: 0n,
+      price: money(last.price),
+      ofTons: (found) => divAway(money(last.cost) * found, tons(last.tons)),
+    });
+    await q(`update wood_lots set priced_from = $2, unit_cost = $3, value_piastres = $4, cut_date = $5 where id = $1`, [
+      lot.id,
+      last.id,
+      last.price,
+      done.here.toString(),
+      last.cut_date?.slice(0, 10) ?? lot.day.slice(0, 10),
+    ]);
+    await postCostChange(q, { source, lines: done.lines, from: ACCOUNTS.WoodInventory, moved: done.moved, memo: entry.reason });
+  }
+}
+
+/** The last delivery of this species up to a day, and what it cost with its unloading. */
+export async function lastDelivery(q: Q, woodTypeId: number, day: string) {
+  const rows = await q<{ id: number; tons: string; price: string; cost: string; cut_date: string | null }>(
+    `select d.id, d.weight_tons::text as tons, d.price_per_ton::text as price,
+            (d.total_amount + d.unloading_cost)::text as cost, came.cut_date::text as cut_date
+       from wood_deliveries d
+       cross join lateral (select min(l.id) as lot, coalesce(min(l.doc_date), d.doc_date) as day, max(l.cut_date) as cut_date
+                             from wood_lots l where l.delivery_id = d.id) came
+      where d.wood_type_id = $1 and came.day <= $2::date and d.reversed_on is null
+      order by came.day desc, came.lot desc nulls last limit 1`,
+    [woodTypeId, day],
+  );
+  return rows[0];
 }
 
 /** The stock account gives up what its used part costs more, or takes back what it costs less. */
 async function postCostChange(
   q: Q,
-  args: { source: CostSource; lines: JournalLine[]; from: string; moved: Cents; createdBy: string; memo: string },
+  args: { source: CostSource; lines: JournalLine[]; from: string; moved: Cents; memo: string },
 ) {
-  if (!args.lines.length) return;
-  await postJournal(q, {
-    ...args.source,
-    createdBy: args.createdBy,
-    memo: args.memo || "Cost corrected",
-    lines: args.moved === 0n ? args.lines : [...args.lines, signedLine(args.from, -args.moved)],
-  });
+  const stays = args.lines.filter((l) => l.account === args.from).reduce((sum, l) => sum + l.debit - l.credit, 0n);
+  const lines = args.lines.filter((l) => l.account !== args.from);
+  if (stays !== args.moved) lines.push(signedLine(args.from, stays - args.moved));
+  if (!lines.length) return;
+  await postJournal(q, { ...args.source, repeatable: true, memo: args.memo || "Cost corrected", lines });
 }
 
 /* ─────────────── supplier payments ─────────────── */
@@ -493,6 +600,7 @@ export async function postSupplierPayment(
     sourceType: "SupplierPayment",
     sourceId: row.id,
     description: "Supplier payment",
+    createdBy: args.createdBy,
   });
   return { id: row.id };
 }
@@ -520,9 +628,9 @@ function readPurchase(args: PurchaseArgs) {
   if (bags <= 0n) throw new PlantError("INVALID_QTY", "Bags must be greater than zero.");
   const bagKg = parseKg(args.bagWeightKg);
   if (bagKg <= 0n) throw new PlantError("INVALID_QTY", "Bag weight must be greater than zero.");
-  const price = parseCents(args.pricePerBag);
+  const price = parsePrice(args.pricePerBag);
   if (price < 0n) throw new PlantError("INVALID_AMOUNT", "Price cannot be negative.");
-  const total = bagsTimesPrice(args.bags, price);
+  const total = timesPrice(args.bags, price);
   if (total <= 0n) throw new PlantError("INVALID_AMOUNT", "Purchase total must be greater than zero.");
   if (args.paymentMethod === "Mixed") {
     throw new PlantError("INVALID_METHOD", "Pay from one cash box or bank, or buy on credit.");
@@ -554,7 +662,7 @@ async function writePurchase(
       args.gradeId,
       formatKg(p.bagKg),
       formatScaled(p.bags, 3),
-      formatCents(p.price),
+      formatPrice(p.price),
       formatCents(p.total),
       args.paymentMethod,
       args.notes,
@@ -622,6 +730,7 @@ export async function postCharcoalPurchase(q: Q, args: PurchaseArgs) {
 
 type PurchaseLot = {
   id: number;
+  came_on: string;
   original: string;
   remaining: string;
   value: string;
@@ -634,7 +743,7 @@ async function purchaseLot(q: Q, purchaseId: number): Promise<PurchaseLot> {
   return one<PurchaseLot>(
     q,
     `select id, bags_original::text as original, bags_remaining::text as remaining, value_piastres::text as value,
-            tons_original::text as tons, grade_id, bag_weight_kg::text as kg
+            tons_original::text as tons, grade_id, bag_weight_kg::text as kg, closed_doc_date::text as came_on
        from charcoal_lots where purchase_id = $1 and cancelled_on is null order by id limit 1 for update`,
     [purchaseId],
   );
@@ -657,7 +766,8 @@ async function purchaseCost(q: Q, purchaseId: number) {
   const row = await one<{ bags: string; extra: string }>(
     q,
     `select p.total_amount::text as bags,
-            (select coalesce(sum(c.amount), 0) from purchase_costs c where c.purchase_id = p.id)::text as extra
+            (select coalesce(sum(c.amount), 0) from purchase_costs c
+              where c.purchase_id = p.id and c.reversed_on is null)::text as extra
        from charcoal_purchases p where p.id = $1`,
     [purchaseId],
   );
@@ -706,6 +816,12 @@ export async function reverseCharcoalPurchase(
   args: { id: number; docDate: string; createdBy: string; reason: string },
 ) {
   const lot = await purchaseLot(q, args.id);
+  if (await movedToPacking(q, lot.id)) {
+    throw new PlantError(
+      "STOCK_USED",
+      "These bags were moved to the empty bags, so this purchase cannot be cancelled. You can still correct its price and supplier.",
+    );
+  }
   if (await purchaseIsUsed(q, args.id)) {
     throw new PlantError(
       "STOCK_USED",
@@ -713,7 +829,7 @@ export async function reverseCharcoalPurchase(
     );
   }
   if ((await purchaseCost(q, args.id)).extra !== 0n) {
-    throw new PlantError("HAS_COSTS", "Other costs were added to these bags, so the purchase can only be corrected.");
+    throw new PlantError("HAS_COSTS", "Other costs were added to these bags. Cancel those first, or correct the purchase.");
   }
   await reversePurchaseEntries(q, args.id, args);
   await q(
@@ -740,41 +856,164 @@ export async function correctUsedPurchase(
   if (p.bags < used) {
     throw new PlantError("STOCK_USED", `${Number(formatScaled(used, 3))} bags were already used by ${users}.`);
   }
+  const received = args.receivedOn ?? args.docDate;
+  await assertCameBefore(
+    q,
+    { was: lot.came_on, now: received },
+    `select s.doc_date as day, 'sale ' || s.id as who
+       from sale_lines_consumed c join sales_transactions s on s.id = c.sale_id
+      where c.charcoal_lot_id = any($1::int[]) and s.reversed_on is null
+     union all
+     select p.doc_date, 'sorting order ' || p.id from preparation_inputs i join preparation_batches p on p.id = i.batch_id
+      where i.lot_id = any($1::int[]) and p.status = 'Closed'
+     union all
+     select e.ship_date, 'container ' || coalesce(nullif(e.container_number, ''), '#' || e.id)
+       from shipment_load_consumed c join export_shipments e on e.id = c.shipment_id
+      where c.charcoal_lot_id = any($1::int[]) and e.ship_date is not null`,
+    [lot.id],
+  );
   const { bags: oldTotal, extra } = await purchaseCost(q, id);
+  const change = p.total - oldTotal;
 
   await reversePurchaseEntries(q, id, { ...entry, createdBy: args.createdBy });
   const newId = await writePurchase(q, args, p, args.clientNonce);
   await q(`update purchase_costs set purchase_id = $2 where purchase_id = $1`, [id, newId]);
-  // The used bags pay the change of the cost of one bag. The lot takes the rest.
-  const taken = used < 0n ? 0n : used;
-  let change = shareOfValue(p.total + extra, taken, p.bags) - shareOfValue(oldTotal + extra, taken, made);
-  let value = BigInt(lot.value) + p.total - oldTotal - change;
-  const left = p.bags - used;
-  if (left === 0n) {
-    change += value;
-    value = 0n;
-  }
   await q(
     `update charcoal_lots
         set purchase_id = $2, bags_original = $3, bags_remaining = $4, tons_original = $5, tons_remaining = $6,
-            closed_doc_date = $7, value_piastres = $8
+            closed_doc_date = $7
       where id = $1`,
     [
       lot.id,
       newId,
       formatScaled(p.bags, 3),
-      formatScaled(left, 3),
+      formatScaled(p.bags - used, 3),
       formatTons(divAway(tons(lot.tons) * p.bags, made)),
-      formatTons(divAway(tons(lot.tons) * left, made)),
-      args.receivedOn ?? args.docDate,
-      value.toString(),
+      formatTons(divAway(tons(lot.tons) * (p.bags - used), made)),
+      received,
     ],
   );
-  await refreshLotRate(q, lot.id);
-  const source: CostSource = { sourceType: "PurchaseCorrection", sourceId: newId, docDate: entry.docDate };
-  const lines = await chargeTakenBags(q, source, { lotId: lot.id, amount: change, fromFactory: false });
-  await postCostChange(q, {
-    source, lines, from: ACCOUNTS.CharcoalInventory, moved: change, createdBy: args.createdBy, memo: entry.reason,
+  const source: CostSource = {
+    sourceType: "PurchaseCorrection", sourceId: newId, docDate: entry.docDate, createdBy: args.createdBy,
+  };
+  const result = { id: newId, totalAmount: formatCents(p.total) };
+  // Bags that were empty ones all along went to the stock of empty bags.
+  if (await movedToPacking(q, lot.id)) {
+    if (p.bags !== made) {
+      throw new PlantError("STOCK_USED", "These bags are in the empty bags now. Put their number right with a count there.");
+    }
+    if (change !== 0n) await repriceMovedLot(q, lot.id, change, { ...entry, createdBy: args.createdBy });
+    return result;
+  }
+  // Every bag now costs its part of the new total, instead of its part of the old one.
+  const of = (bags: bigint) => divAway((p.total + extra) * bags, p.bags) - divAway((oldTotal + extra) * bags, made);
+  const waits = await spreadOverBags(q, source, { lotId: lot.id, total: change, of, fromFactory: false });
+  if (waits !== 0n) {
+    await postJournal(q, {
+      ...source,
+      memo: entry.reason || "Cost corrected",
+      lines: [signedLine(ACCOUNTS.ContainersNotInvoiced, waits), signedLine(ACCOUNTS.CharcoalInventory, -waits)],
+    });
+  }
+  return result;
+}
+
+export type PurchaseCostArgs = {
+  purchaseId: number;
+  docDate: string;
+  amount: string;
+  paymentMethod: PaymentMethod;
+  description: string;
+  createdBy: string;
+  clientNonce?: string;
+};
+
+/** Spread a cost over the bags of a purchase, wherever they are now. Returns what waits with containers. */
+async function spreadOnPurchase(q: Q, lotId: number, total: Cents, source: CostSource & { reason: string }): Promise<Cents> {
+  if (await movedToPacking(q, lotId)) {
+    await repriceMovedLot(q, lotId, total, source);
+    return 0n;
+  }
+  return spreadOverBags(q, source, { lotId, total, fromFactory: false });
+}
+
+/**
+ * A cost paid for bought charcoal after it came in, such as its transport. Bags still in the lot
+ * take their part. The part of bags already sold or sorted goes to cost of sales.
+ */
+export async function addPurchaseCost(q: Q, args: PurchaseCostArgs) {
+  const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
+  if (nonce) {
+    const replay = await findNonceId(q, "purchase_costs", nonce);
+    if (replay != null) return { id: replay };
+  }
+  assertDocumentDate(args.docDate);
+  const amt = parseCents(args.amount);
+  if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
+  const lot = await purchaseLot(q, args.purchaseId);
+  const wallet = paymentWallet(args.paymentMethod);
+  if (!wallet && args.paymentMethod !== "CreditOnAccount") {
+    throw new PlantError("INVALID_METHOD", "Pay from a cash box or bank, or on account.");
+  }
+  if (wallet) await assertWalletCovers(q, wallet, amt);
+  const row = await one<{ id: number }>(
+    q,
+    `insert into purchase_costs
+      (purchase_id, lot_id, doc_date, amount, payment_method, description, client_nonce, created_by)
+     values ($1,$2,$3,$4,$5,$6,$7,$8) returning id`,
+    [
+      args.purchaseId, lot.id, args.docDate, formatCents(amt), args.paymentMethod, args.description, nonce ?? null,
+      args.createdBy,
+    ],
+  );
+  const source = { docDate: args.docDate, sourceType: "PurchaseCost", sourceId: row.id, createdBy: args.createdBy };
+  const waits = await spreadOnPurchase(q, lot.id, amt, { ...source, reason: args.description });
+  await postJournal(q, {
+    ...source,
+    memo: "Cost on purchased charcoal",
+    lines: [
+      ...stockLines(amt, waits),
+      ...(wallet
+        ? cashBankLines(args.paymentMethod, amt, "pay").lines
+        : [{ account: ACCOUNTS.AP, debit: 0n, credit: amt }]),
+    ],
   });
-  return { id: newId, totalAmount: formatCents(p.total) };
+  if (wallet) {
+    const description = args.description || "Cost on purchased charcoal";
+    await postTreasury(q, { ...source, direction: "Outflow", wallet, amount: amt, description });
+  }
+  return { id: row.id };
+}
+
+/** Take such a cost back from the lot, and from everything that took bags of it. */
+export async function takeBackPurchaseCost(
+  q: Q,
+  args: { id: number; docDate: string; createdBy: string; reason: string },
+) {
+  const cost = await one<{ lot_id: number; amount: string }>(
+    q,
+    `select lot_id, amount::text as amount from purchase_costs where id = $1`,
+    [args.id],
+  );
+  const change = -money(cost.amount);
+  const source = { docDate: args.docDate, sourceType: "PurchaseCostBack", sourceId: args.id, createdBy: args.createdBy };
+  const waits = await spreadOnPurchase(q, cost.lot_id, change, { ...source, reason: args.reason });
+
+  // The entry gives the cost back to the accounts it went to. Since then some bags may have
+  // moved between the store and a container that waits for its invoice.
+  const before = await one<{ v: string }>(
+    q,
+    `select coalesce(sum(l.debit - l.credit), 0)::text as v
+       from journal_lines l join journal_entries e on e.id = l.entry_id
+      where e.source_type = 'PurchaseCost' and e.source_id = $1 and l.account_code = $2 and e.reversal_of_id is null`,
+    [args.id, ACCOUNTS.ContainersNotInvoiced],
+  );
+  await reverseEntries(q, { ...args, sourceType: "PurchaseCost", sourceId: args.id });
+  const moved = waits + money(before.v);
+  if (moved === 0n) return;
+  await postJournal(q, {
+    ...source,
+    memo: args.reason,
+    lines: [signedLine(ACCOUNTS.ContainersNotInvoiced, moved), signedLine(ACCOUNTS.CharcoalInventory, -moved)],
+  });
 }

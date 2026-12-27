@@ -10,6 +10,7 @@ import { type Q, accountBalance, walletBalance, workerWagesAccrued } from "./pos
 import { centerPnl, internalCorrected, internalHeld } from "./center-pnl.ts";
 import { companyPnl } from "./company-pnl.ts";
 import { customerMoves, supplierMoves } from "./party-balance.ts";
+import { balanceSides } from "./report-queries.ts";
 import { WALLETS, walletAccount, ACCOUNTS } from "./types.ts";
 
 export type CheckResult = { id: string; ok: boolean; detail: string };
@@ -415,8 +416,8 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
     const coalBook = await accountBalance(q, ACCOUNTS.CharcoalInventory);
     const open = await q<{ v: string }>(
       `select ((select coalesce(sum(fifo_wood_cost + total_direct_cost), 0) from production_batches where status <> 'Closed')
-             + (select coalesce(sum(c.amount), 0) from export_container_costs c
-                  join export_shipments e on e.id = c.shipment_id where e.status = 'Preparing'))::text as v`,
+             + (select coalesce(sum(c.amount - c.expensed_piastres / 100.0), 0) from export_container_costs c
+                 where c.asset_account = '1350' and c.reversed_on is null))::numeric(18,2)::text as v`,
     );
     const work = parseCents(String(open[0]?.v ?? "0"));
     const workBook = await accountBalance(q, ACCOUNTS.WIP);
@@ -441,7 +442,7 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
          (select count(*) from export_shipments e
            where coalesce((select sum(s.amount) from labor_shares s where s.shipment_id = e.id), 0)
               <> coalesce((select sum(c.amount) from export_container_costs c
-                            where c.shipment_id = e.id and c.payment_method = 'Wages'), 0))::int as container`,
+                            where c.shipment_id = e.id and c.payment_method = 'Wages' and c.reversed_on is null), 0))::int as container`,
     );
     const { pay = 1, kiln = 1, container = 1 } = rows[0] ?? {};
     push(
@@ -463,7 +464,8 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
       `select l.id from charcoal_lots l
         where l.internal_piastres <> (select coalesce(sum(m.internal_piastres), 0) from internal_moves m where m.lot_id = l.id)`,
     );
-    // The hand-over of a closed run is its bags at the market price it was closed with.
+    // The hand-over of a closed run is its bags at the market price it was closed with. A run that
+    // was finished before there were hand-overs, and opened again since, starts with a Reopen.
     const runs = await q<{ id: number }>(
       `select b.id from production_batches b
         cross join lateral (select sum(m.cost_piastres) as cost, sum(m.cost_piastres + m.internal_piastres) as price
@@ -472,6 +474,7 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
         cross join lateral (select sum(round(s.bags * s.market_price * 100)) as price, bool_and(s.market_price is not null) as priced
                               from batch_species s where s.batch_id = b.id) s
         where b.status = 'Closed' and s.priced
+          and (select f.kind from internal_moves f where f.batch_id = b.id order by f.id limit 1) = 'HandOver'
           and (m.cost <> round(b.total_batch_cost * 100) or m.price <> s.price)`,
     );
     const split = c.factory.profit + c.trading.profit - c.admin - (held - corrected);
@@ -482,6 +485,31 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
     );
   } catch (e) {
     push("T23", false, String(e));
+  }
+
+  try {
+    const [held] = await q<{ costs: string; goods: string }>(
+      `with waiting as (
+         select e.id from export_shipments e
+          where e.cost_held and not exists
+            (select 1 from export_invoices i where i.shipment_id = e.id and i.reversed_on is null))
+       select (select coalesce(sum(round(c.amount * 100) - c.expensed_piastres), 0) from export_container_costs c
+                where c.asset_account = '1420' and c.reversed_on is null)::bigint::text as costs,
+              ((select coalesce(sum(round(c.cogs_amount * 100)), 0) from shipment_load_consumed c
+                 where c.shipment_id in (select id from waiting))
+             + (select coalesce(sum(l.amount_piastres), 0) from late_costs l
+                 where l.asset_account = '1420' and not l.returned and not l.expensed))::bigint::text as goods`,
+    );
+    const costs = BigInt(held?.costs ?? "0");
+    const goods = BigInt(held?.goods ?? "0");
+    const book = await accountBalance(q, ACCOUNTS.ContainersNotInvoiced);
+    push(
+      "T24",
+      costs + goods === book,
+      `Containers without an invoice: costs ${formatCents(costs)}, charcoal ${formatCents(goods)}, ledger ${formatCents(book)}`,
+    );
+  } catch (e) {
+    push("T24", false, String(e));
   }
 
   try {
@@ -498,6 +526,20 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
     push("T25", stock?.wrong === 0 && value === book, `Empty bags in stock ${formatCents(value)} ledger ${formatCents(book)}`);
   } catch (e) {
     push("T25", false, String(e));
+  }
+
+  try {
+    const s = await balanceSides(q, "9999-12-31");
+    const kinds = await q<{ code: string }>(
+      `select code from accounts where report_class = 'balance' and kind not in ('asset', 'liability', 'equity')`,
+    );
+    push(
+      "T26",
+      s.hasTotal === s.owesTotal && !kinds.length,
+      `Balance sheet: he has ${formatCents(s.hasTotal)}, debts and his own money ${formatCents(s.owesTotal)}`,
+    );
+  } catch (e) {
+    push("T26", false, String(e));
   }
 
   try {
@@ -521,6 +563,27 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
     push("T27", false, String(e));
   }
 
+  try {
+    const [assets] = await q<{ value: string; taken: string }>(
+      `select coalesce(sum(a.value), 0)::text as value,
+              coalesce(sum((select sum(d.amount) from asset_depreciation d where d.asset_id = a.id)), 0)::text as taken
+         from fixed_assets a where a.reversed_on is null and a.disposed_on is null`,
+    );
+    const value = parseCents(assets?.value ?? "0");
+    const taken = parseCents(assets?.taken ?? "0");
+    const books = {
+      value: await accountBalance(q, ACCOUNTS.FixedAssets),
+      taken: -(await accountBalance(q, ACCOUNTS.AccumulatedDepreciation)),
+    };
+    push(
+      "T28",
+      value === books.value && taken === books.taken,
+      `Asset list ${formatCents(value)} less ${formatCents(taken)}, ledger ${formatCents(books.value)} less ${formatCents(books.taken)}`,
+    );
+  } catch (e) {
+    push("T28", false, String(e));
+  }
+
   return out;
 }
 
@@ -528,7 +591,7 @@ export async function runInvariantChecks(q: Q): Promise<CheckResult[]> {
 export const RESTORE_CHECKS = ["T1", "T2", "T3", "T8", "T9", "T12", "T13", "T14", "T15", "T18"] as const;
 
 /** From T19 on they compare the screens with the ledger. They warn, and never block a restore. */
-export const STRUCTURAL_CHECKS = [...RESTORE_CHECKS, "T19", "T20", "T21", "T22", "T23", "T25", "T27"] as const;
+export const STRUCTURAL_CHECKS = [...RESTORE_CHECKS, "T19", "T20", "T21", "T22", "T23", "T24", "T25", "T26", "T27", "T28"] as const;
 
 async function runChecks(q: Q, ids: readonly string[]): Promise<CheckResult[]> {
   const all = await runInvariantChecks(q);

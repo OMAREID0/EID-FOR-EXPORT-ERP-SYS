@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { companyPnl } from "./company-pnl.ts";
 import { costTrace } from "./cost-trace.ts";
 import { PlantError } from "./errors.ts";
 import {
   accountBalance,
   addBatchDirectCost,
+  buyPacking,
+  countCharcoal,
   finishBatch,
   postLaborLog,
   postOpening,
@@ -13,6 +16,7 @@ import {
   previewCloseBatch,
   type Q,
   reopenBatch,
+  savePackingItem,
   setBatchStatus,
   settleWoodPile,
   type SpeciesLoad,
@@ -181,6 +185,42 @@ describe("overhead, prices and the average bag", () => {
     const again = await b.finish(run.id, 90, { endDocDate: "2026-04-03" });
     assert.equal(again.totalBatchCost, "10705.00");
     assert.equal(await accountBalance(b.q, A.OverheadVariance), -605_00n);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("gives back its counts and empty bags when it is opened again, each in its own month", async () => {
+    const b = await books();
+    const { id: itemId } = await savePackingItem(b.q, { name: "sack", bagTypeId: null });
+    await buyPacking(b.q, {
+      ...by, docDate: "2026-03-01", itemId, quantity: 500, totalAmount: "6000", paymentMethod: "CreditOnAccount", supplierId: b.supplier,
+    });
+    const run = await b.start(1, [{ woodTypeId: b.lemon, tons: "10" }]);
+    const packing = [{ itemId, quantity: 100 }];
+    await b.finish(run.id, 100, { endDocDate: "2026-03-28", packing });
+    const grade = (await b.q<{ id: number }>(`select grade_id as id from charcoal_lots`))[0]!.id;
+    const count = (docDate: string, counted: string) =>
+      countCharcoal(b.q, { docDate, gradeId: grade, bagWeightKg: "20", counted, userId: "test", role: "Admin" });
+    await count("2026-03-30", "95");
+    await count("2026-04-05", "90");
+    const lost = async (month: string) => (await companyPnl(b.q, { from: `${month}-01`, to: `${month}-30` })).expenses;
+    assert.deepEqual([await lost("2026-03"), await lost("2026-04")], [560_00n, 560_00n]);
+
+    await reopenBatch(b.q, { batchId: run.id, reason: "recount", userId: "test" });
+    assert.deepEqual([await lost("2026-03"), await lost("2026-04")], [0n, 0n]);
+    // The finish form starts from the empty bags it was packed in.
+    assert.deepEqual((await previewCloseBatch(b.q, run.id)).batch.packing, packing);
+    await assertBooksSurviveBackup(b.q);
+    await b.finish(run.id, 90, { endDocDate: "2026-03-28", packing });
+    assert.deepEqual([await lost("2026-03"), await lost("2026-04")], [0n, 0n]);
+    assert.equal(await accountBalance(b.q, A.CharcoalInventory), 11_200_00n);
+    assert.equal(await accountBalance(b.q, A.PackingMaterials), 4_800_00n);
+    await assertBooksSurviveBackup(b.q);
+    // Opened a second time: only what the second finish took.
+    await reopenBatch(b.q, { batchId: run.id, reason: "recount", userId: "test" });
+    assert.deepEqual((await previewCloseBatch(b.q, run.id)).batch.packing, packing);
+    await b.finish(run.id, 90, { endDocDate: "2026-03-28" });
+    await reopenBatch(b.q, { batchId: run.id, reason: "recount", userId: "test" });
+    assert.deepEqual((await previewCloseBatch(b.q, run.id)).batch.packing, []);
     await assertBooksSurviveBackup(b.q);
   });
 

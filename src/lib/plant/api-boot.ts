@@ -2,7 +2,9 @@ import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { z } from "zod";
 import { dashboardViews } from "./dashboard";
+import { localTodayISO } from "./dates";
 import { audit, ensureStaff, type Json, requireRole } from "./posting";
+import { rateOn } from "./rates";
 import { getQ, withTx } from "./tx";
 import { formatCents, parseCents } from "./decimal";
 import { PlantError } from "./errors";
@@ -81,6 +83,8 @@ export const bootstrapPlant = createServerFn({ method: "GET" })
           customers,
           workers,
           packSizes,
+          /** Percent the bank takes today for a payment by transfer. */
+          bankFee: (await rateOn(q, "BankFee", "", localTodayISO())) ?? "0",
           demo: isPlantDemo(),
         };
       });

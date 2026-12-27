@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { centerPnl, internalHeld } from "./center-pnl.ts";
+import { centerPnl, internalCorrected, internalHeld } from "./center-pnl.ts";
 import { closePeriod } from "./periods.ts";
 import {
   countCharcoal,
@@ -13,7 +13,8 @@ import {
   postSortingOrder,
   postWoodDelivery,
   reopenBatch,
-  reverseContainer,
+  unshipContainer,
+  postExportInvoice,
   shipContainer,
   startBatch,
 } from "./posting.ts";
@@ -112,16 +113,23 @@ describe("Factory and Trading profit", () => {
     await assertBooksSurviveBackup(b.q);
   });
 
-  it("puts only the difference in the next month when the month of the run is closed", async () => {
+  it("keeps a run of a closed month out of the profit of the month it is put right in", async () => {
     const b = await books("120");
     const id = await b.run(1, "2026-03-31");
     const period = (await b.q<{ id: number }>(`select id from fiscal_periods where code = '2026-03'`))[0]!.id;
     await closePeriod(b.q, { periodId: period, mode: "HardClosed", closedBy: "test" });
-    await reopenBatch(b.q, { batchId: id, reason: "recount", userId: "test" });
-    await finishBatch(b.q, { batchId: id, totalBags: 110, bagTypeId: b.bag, endDocDate: "2026-04-03", closedBy: "test" });
-    assert.equal((await b.figures(march)).factory, 2_000_00n);
-    assert.equal((await b.figures(april)).factory, 1_200_00n);
-    assert.equal((await b.figures()).factory, 3_200_00n);
+    const again = async (totalBags: number, endDocDate: string) => {
+      await reopenBatch(b.q, { batchId: id, reason: "recount", userId: "test" });
+      await finishBatch(b.q, { batchId: id, totalBags, bagTypeId: b.bag, endDocDate, closedBy: "test" });
+      assert.equal((await b.figures(march)).factory, 2_000_00n);
+      assert.equal(await internalHeld(b.q), BigInt(totalBags) * 120_00n - 10_000_00n);
+      return { april: (await b.figures(april)).factory, corrected: await internalCorrected(b.q) };
+    };
+    // It keeps its date, also a second time: all of it belongs to March.
+    assert.deepEqual(await again(110, "2026-03-31"), { april: 0n, corrected: 1_200_00n });
+    assert.deepEqual(await again(105, "2026-03-31"), { april: 0n, corrected: 600_00n });
+    // It was really finished in April: March gives its 2,000 back, and April earns the run.
+    assert.deepEqual(await again(110, "2026-04-03"), { april: 3_200_00n, corrected: -2_000_00n });
     await assertBooksSurviveBackup(b.q);
   });
 
@@ -134,7 +142,7 @@ describe("Factory and Trading profit", () => {
     assert.deepEqual((await runStructuralChecks(b.q)).filter((c) => !c.ok).map((c) => c.id), ["T23"]);
   });
 
-  it("gives the internal profit back to the lots when a container is unshipped", async () => {
+  it("earns the internal profit of a container with its invoice, and gives it back when it is unshipped", async () => {
     const b = await books("120");
     await b.run(1);
     await b.run(2);
@@ -150,11 +158,20 @@ describe("Factory and Trading profit", () => {
       lines: [{ packSizeKg: "20", bags: 133, unitPrice: "200" }],
     });
     await shipContainer(b.q, { shipmentId: box.id, shipDate: "2026-03-10", createdBy: "test" });
-    assert.equal(await internalHeld(b.q), 1_340_00n);
-    await assertBooksSurviveBackup(b.q);
-    await reverseContainer(b.q, { shipmentId: box.id, docDate: "2026-03-11", userId: "test", role: "Admin" });
+    // Shipped, not invoiced: nothing is sold yet.
+    const nothingSold = { factory: 4_000_00n, trading: 0n, admin: 0n, change: 4_000_00n, company: 0n };
     assert.equal(await internalHeld(b.q), 4_000_00n);
-    assert.deepEqual(await b.figures(), { factory: 4_000_00n, trading: 0n, admin: 0n, change: 4_000_00n, company: 0n });
+    assert.deepEqual(await b.figures(), nothingSold);
+    await postExportInvoice(b.q, { shipmentId: box.id, docDate: "2026-03-11", createdBy: "test" });
+    // 2,660 of 4,000 kg: sold for 26,600, cost 13,300, handed over at 15,960.
+    assert.equal(await internalHeld(b.q), 1_340_00n);
+    assert.deepEqual(await b.figures(), {
+      factory: 4_000_00n, trading: 10_640_00n, admin: 0n, change: 1_340_00n, company: 13_300_00n,
+    });
+    await assertBooksSurviveBackup(b.q);
+    await unshipContainer(b.q, { shipmentId: box.id, createdBy: "test" });
+    assert.equal(await internalHeld(b.q), 4_000_00n);
+    assert.deepEqual(await b.figures(), nothingSold);
     const lots = await b.q<{ t: string }>(`select tons_remaining::text as t from charcoal_lots order by id`);
     assert.deepEqual(lots.map((l) => l.t), ["0.0000", "0.0000", "4.0000"]);
     await assertBooksSurviveBackup(b.q);

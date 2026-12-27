@@ -7,7 +7,8 @@ import {
   parseTons,
 } from "./decimal.ts";
 import { assertDocumentDate } from "./dates.ts";
-import { assertPeriodOpen } from "./periods.ts";
+import { assertPeriodOpen, correctionDay } from "./periods.ts";
+import { percentOf, rateOn } from "./rates.ts";
 import { writeAudit } from "./audit.ts";
 import { PlantError } from "./errors.ts";
 import { supplierBalanceCents } from "./party-balance.ts";
@@ -79,6 +80,7 @@ const NONCE_TABLE = {
   customer_payments: "customer_payments",
   expenses_ledger: "expenses_ledger",
   charcoal_purchases: "charcoal_purchases",
+  purchase_costs: "purchase_costs",
   payroll_payouts: "payroll_payouts",
   sale_payments: "sale_payments",
   sift_documents: "sift_documents",
@@ -89,6 +91,10 @@ const NONCE_TABLE = {
   packing_purchases: "packing_purchases",
   preparation_batches: "preparation_batches",
   wood_settlements: "wood_settlements",
+  export_invoices: "export_invoices",
+  export_rebates: "export_rebates",
+  cash_transfers: "cash_transfers",
+  fixed_assets: "fixed_assets",
 } as const;
 
 export async function findNonceId(
@@ -223,7 +229,10 @@ export async function postJournal(
   return entry.id;
 }
 
-/** Linked reversal. The original stays. A second reversal of the same entry is rejected. */
+/**
+ * Linked reversal. The original stays. A second reversal of the same entry is rejected.
+ * The reversal of a correction is a correction too, or it would count in this month's profit.
+ */
 export async function reverseJournal(
   q: Q,
   args: { entryId: number; docDate: string; createdBy: string; reason: string },
@@ -236,9 +245,10 @@ export async function reverseJournal(
     id: number;
     reversal_of_id: number | null;
     reversed_by_id: number | null;
+    corrects_on: string | null;
   }>(
     q,
-    `select id, reversal_of_id, reversed_by_id from journal_entries where id = $1`,
+    `select id, reversal_of_id, reversed_by_id, corrects_on::text as corrects_on from journal_entries where id = $1`,
     [args.entryId],
   );
   if (entry.reversal_of_id != null) {
@@ -262,20 +272,33 @@ export async function reverseJournal(
     [args.entryId],
   );
   if (!lines.length) throw new PlantError("NOT_FOUND", "Journal has no lines.", 404);
-  const revId = await postJournal(q, {
-    sourceType: "reversal",
-    sourceId: args.entryId,
-    docDate: args.docDate,
-    createdBy: args.createdBy,
-    memo: `Reversal of #${args.entryId}: ${reason}`,
-    reversalOfId: args.entryId,
-    lines: lines.map((line) => ({
-      account: line.account_code,
-      debit: money(line.credit),
-      credit: money(line.debit),
-      memo: line.memo,
-      center: line.cost_center,
-    })),
+  const heldFor = entry.corrects_on ?? (await correctsOn(q)) ?? "";
+  const revId = await withSetting(q, "app.corrects_on", heldFor, async () => {
+    const id = await postJournal(q, {
+      sourceType: "reversal",
+      sourceId: args.entryId,
+      docDate: args.docDate,
+      createdBy: args.createdBy,
+      memo: `Reversal of #${args.entryId}: ${reason}`,
+      reversalOfId: args.entryId,
+      lines: lines.map((line) => ({
+        account: line.account_code,
+        debit: money(line.credit),
+        credit: money(line.debit),
+        memo: line.memo,
+        center: line.cost_center,
+      })),
+    });
+    // The internal profit that counted as earned with this entry.
+    await q(
+      `insert into internal_moves
+        (doc_date, kind, lot_id, batch_id, source_type, source_id, bags, cost_piastres, internal_piastres)
+       select $2, case kind when 'Sold' then 'Reversal' else kind end, lot_id, batch_id, source_type, source_id,
+              -bags, -cost_piastres, -internal_piastres
+         from internal_moves where source_type = 'Journal' and source_id = $1 and kind in ('Sold', 'Count')`,
+      [args.entryId, args.docDate],
+    );
+    return id;
   });
   await q(
     `update journal_entries set reversed_by_id = $2 where id = $1 and reversed_by_id is null`,
@@ -295,13 +318,23 @@ export async function withSetting<T>(
   value: string,
   work: () => Promise<T>,
 ): Promise<T> {
+  const before = await readSetting(q, name);
   await q(`select set_config($1, $2, false)`, [name, value]);
   try {
     return await work();
   } finally {
     // After a database error the transaction is dead, and its rollback clears the setting too.
-    await q(`select set_config($1, '', false)`, [name]).catch(() => undefined);
+    await q(`select set_config($1, $2, false)`, [name, before]).catch(() => undefined);
   }
+}
+
+async function readSetting(q: Q, name: string): Promise<string> {
+  return (await q<{ v: string | null }>(`select current_setting($1, true) as v`, [name]))[0]?.v ?? "";
+}
+
+/** The date being put right by the work in progress, or null in normal work. */
+export async function correctsOn(q: Q): Promise<string | null> {
+  return (await readSetting(q, "app.corrects_on")) || null;
 }
 
 /** Take back every live entry of a document. Its cash rows are taken back the same way. */
@@ -314,23 +347,53 @@ export async function reverseEntries(
       where source_type = $1 and source_id = $2 and reversed_by_id is null and reversal_of_id is null order by id`,
     [args.sourceType, args.sourceId],
   );
-  if (!entries.length) return;
   for (const entry of entries) await reverseJournal(q, { ...args, entryId: entry.id });
-  const cash = await q<{ direction: "Inflow" | "Outflow"; wallet: Wallet; amount: string }>(
-    `select direction, wallet, amount::text as amount from treasury_ledger
-      where source_type = $1 and source_id = $2 order by id`,
+  // What is still there: a document posted twice had its first rows taken back already, and old
+  // versions could reverse the ledger without the cash.
+  const cash = await q<{ wallet: Wallet; net: string }>(
+    `select wallet, sum(case direction when 'Inflow' then amount else -amount end)::text as net
+       from treasury_ledger where source_type in ($1, $1 || 'Reversal') and source_id = $2
+      group by wallet having sum(case direction when 'Inflow' then amount else -amount end) <> 0 order by wallet`,
     [args.sourceType, args.sourceId],
   );
   for (const row of cash) {
+    const net = money(row.net);
     await postTreasury(q, {
       docDate: args.docDate,
-      direction: row.direction === "Inflow" ? "Outflow" : "Inflow",
+      direction: net > 0n ? "Outflow" : "Inflow",
       wallet: row.wallet,
-      amount: money(row.amount),
+      amount: net > 0n ? net : -net,
       sourceType: `${args.sourceType}Reversal`,
       sourceId: args.sourceId,
       description: args.reason,
+      createdBy: args.createdBy,
     });
+  }
+  const fees = await q<{ id: number }>(
+    `update bank_fees set reversed_on = $3 where source_type = $1 and source_id = $2 and reversed_on is null returning id`,
+    [args.sourceType, args.sourceId, args.docDate],
+  );
+  for (const fee of fees) await reverseEntries(q, { ...args, sourceType: "BankFee", sourceId: fee.id });
+}
+
+/**
+ * Take back every live entry of a document on the entry's own day, so each month gets back what
+ * it was given. In a closed month: the first day of the oldest open one, as a correction.
+ */
+export async function reverseOnOwnDay(
+  q: Q,
+  args: { sourceType: string; sourceId: number; createdBy: string; reason: string },
+) {
+  const entries = await q<{ id: number; doc_date: string }>(
+    `select id, doc_date::text as doc_date from journal_entries
+      where source_type = $1 and source_id = $2 and reversed_by_id is null and reversal_of_id is null order by id`,
+    [args.sourceType, args.sourceId],
+  );
+  for (const entry of entries) {
+    const day = await correctionDay(q, entry.doc_date.slice(0, 10));
+    await withSetting(q, "app.corrects_on", day.correctsOn ?? "", () =>
+      reverseJournal(q, { ...args, entryId: entry.id, docDate: day.date }),
+    );
   }
 }
 
@@ -349,8 +412,7 @@ export async function walletBalance(q: Q, wallet: Wallet): Promise<Cents> {
 /** Refuse a vault or bank outflow the wallet cannot cover. No override document. */
 export async function assertWalletCovers(q: Q, wallet: Wallet, amount: Cents): Promise<void> {
   if (amount <= 0n) return;
-  const later = await q<{ v: string | null }>(`select current_setting('app.defer_wallets', true) as v`);
-  if (later[0]?.v === "on") return;
+  if ((await readSetting(q, "app.defer_wallets")) === "on") return;
   const bal = await walletBalance(q, wallet);
   if (amount > bal) {
     throw new PlantError("INSUFFICIENT_FUNDS", "This outflow is above the wallet balance.");
@@ -385,6 +447,9 @@ export async function postTreasury(
     sourceType: string;
     sourceId: number;
     description: string;
+    createdBy: string;
+    /** Money taken out of the bank by hand, or a charge of the bank itself. */
+    noFee?: boolean;
   },
 ) {
   if (args.amount <= 0n) return;
@@ -403,6 +468,59 @@ export async function postTreasury(
       args.description,
     ],
   );
+  const byTransfer = args.direction === "Outflow" && (args.wallet === "Bank" || args.wallet === "Bank2");
+  if (byTransfer && !args.noFee && PAYMENT_SOURCES.includes(args.sourceType)) {
+    const percent = await rateOn(q, "BankFee", "", args.docDate);
+    const fee = percent ? percentOf(args.amount, percent) : 0n;
+    if (fee > 0n) {
+      const deferred = (await readSetting(q, "app.defer_wallets")) === "on";
+      if (!deferred && fee > (await walletBalance(q, args.wallet))) {
+        throw new PlantError(
+          "INSUFFICIENT_FUNDS",
+          `The bank also takes ${Number(percent)}% for a transfer, ${formatCents(fee)} EGP, and there is not enough left for it.`,
+        );
+      }
+      await postBankFee(q, { ...args, amount: fee });
+    }
+  }
+}
+
+/** Money paid to somebody. From a bank it goes by transfer, and the bank takes a percent. */
+const PAYMENT_SOURCES = [
+  "WoodDelivery",
+  "SupplierPayment",
+  "PurchaseCost",
+  "BatchDirectCost",
+  "Expense",
+  "Payroll",
+  "SaleCost",
+  "ContainerCost",
+  "Asset",
+  "Transfer",
+];
+
+/** What the bank took for one payment. It is an Admin cost, with a row of its own to put right. */
+export async function postBankFee(
+  q: Q,
+  args: { docDate: string; wallet: Wallet; amount: Cents; sourceType: string; sourceId: number; createdBy: string },
+): Promise<{ id: number }> {
+  const row = await one<{ id: number }>(
+    q,
+    `insert into bank_fees (doc_date, wallet, amount, source_type, source_id, created_by)
+     values ($1,$2,$3,$4,$5,$6) returning id`,
+    [args.docDate, args.wallet, formatCents(args.amount), args.sourceType, args.sourceId, args.createdBy],
+  );
+  const fee = { docDate: args.docDate, sourceType: "BankFee", sourceId: row.id, createdBy: args.createdBy };
+  await postJournal(q, {
+    ...fee,
+    memo: "Bank fee",
+    lines: [
+      { account: ACCOUNTS.BankFees, debit: args.amount, credit: 0n },
+      { account: walletAccount(args.wallet), debit: 0n, credit: args.amount },
+    ],
+  });
+  await postTreasury(q, { ...fee, direction: "Outflow", wallet: args.wallet, amount: args.amount, description: "Bank fee" });
+  return row;
 }
 
 export function cashBankLines(
@@ -572,6 +690,7 @@ export async function postOpening(
         sourceType: "Opening",
         sourceId: row.id,
         description: "Opening balance",
+        createdBy: args.createdBy,
       });
     }
   }

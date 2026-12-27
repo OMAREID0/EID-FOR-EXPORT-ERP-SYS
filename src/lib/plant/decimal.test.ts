@@ -2,18 +2,18 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   DEMO,
-  bagPriceFromPerKg,
   bagsFromKg,
   bagsTimesCostPerBag,
   bagsTimesPrice,
   bagsToTons,
   allocateByWeight,
   parseBags3,
-  perKgFromBagPrice,
   charcoalCogsLines,
   costPerBag6,
   displayMoney,
+  displayPrice,
   displayPriceOrDash,
+  dustLike,
   formatCents,
   formatKg,
   formatPct4,
@@ -23,6 +23,7 @@ import {
   groupThousands,
   parseCents,
   parseKg,
+  parsePrice,
   parseRate6,
   parseTons,
   roundAway,
@@ -32,6 +33,7 @@ import {
   splitCutDust,
   splitYardAndDust,
   yardPullFromGoodKg,
+  timesPrice,
   tonsTimesPrice,
   yieldPercent,
 } from "./decimal.ts";
@@ -45,6 +47,7 @@ import {
   kgPriceToPerTon,
   kgToTons,
   tonsToKg,
+  typedNumber,
 } from "./units.ts";
 
 describe("rounding", () => {
@@ -143,10 +146,38 @@ describe("demo formulas T13-T16", () => {
     assert.ok(shares.every((n) => n >= 0n));
   });
 
-  it("dust price per kg and bag count stay on integer piastres", () => {
+  it("reads Arabic digits, and a comma only as a thousands sign", () => {
+    assert.equal(parseCents("1,250"), 1_250_00n);
+    assert.equal(parseCents("-1,234,567.89"), -1_234_567_89n);
+    assert.equal(parseCents("\u0661\u0662\u066b\u0665"), 12_50n);
+    assert.equal(parseCents("\u0661\u066c\u0662\u0665\u0660"), 1_250_00n);
+    assert.equal(typedNumber("\u0663\u0660\u0660"), 300);
+    // Read as 1250 and 198 before.
+    for (const text of ["12,50", "19,8", "1234,567", "1,25", ",5", "1.2.3", "12a", ""]) {
+      assert.throws(() => parseCents(text), PlantError, text);
+    }
+    assert.ok(Number.isNaN(typedNumber("12,50")));
+    assert.equal(typedNumber(""), 0);
+  });
+
+  it("keeps five decimals of a price, and shows them when it has them", () => {
+    assert.equal(formatCents(timesPrice(10_000, parsePrice("22.125"))), "221250.00");
+    assert.equal(formatCents(timesPrice(10_000, parsePrice("33.333"))), "333330.00");
+    assert.equal(formatCents(timesPrice(1.176, parsePrice("250"))), "294.00");
+    assert.equal(displayPrice("22.12500"), "22.125 EGP");
+    assert.equal(displayPrice("1200"), "1,200.00 EGP");
+    assert.equal(displayPrice(null), "—");
+  });
+
+  it("cuts the dust of a corrected sale the way the sale did", () => {
+    assert.equal(dustLike(40, { yard: 40, dust: 6 }), 6);
+    assert.equal(dustLike(41, { yard: 41, dust: 6 }), 6);
+    assert.equal(dustLike(100, { yard: 40, dust: 6 }), 15);
+    assert.equal(dustLike(100, { yard: 40, dust: 0 }), 0);
+  });
+
+  it("dust and bag count stay on integer piastres", () => {
     const ten = parseKg("10.000");
-    assert.equal(formatCents(bagPriceFromPerKg(parseCents("8.33"), ten)), "83.30");
-    assert.equal(formatCents(perKgFromBagPrice(parseCents("80.00"), ten)), "8.00");
     assert.equal(formatScaled(bagsFromKg(parseKg("100.000"), ten), 3), "10.000");
     assert.equal(formatScaled(bagsFromKg(parseKg("15.000"), parseKg("20.000")), 3), "0.750");
     assert.equal(formatCents(bagsTimesPrice(1.176, parseCents("250.00"))), "294.00");

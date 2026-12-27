@@ -120,6 +120,8 @@ export async function postExpense(
         sourceType: "Expense",
         sourceId: row.id,
         description: args.description || cat.code,
+        createdBy: args.createdBy,
+        noFee: cat.account_code === ACCOUNTS.BankFees,
       });
     }
   } else {
@@ -241,17 +243,23 @@ async function foundIn(q: Q, lotId: number, bags: bigint): Promise<LotChange> {
   };
 }
 
-/** What the last count of this charcoal still holds in each lot. See undoLastCount for wood. */
+/** What the last count of this charcoal still holds in each lot, at its cost of today. See undoLastCount for wood. */
 async function lastCountLines(q: Q, args: { gradeId: number; bagKg: string; docDate: string }) {
   const rows = await q<{ lot_id: number; bags: string; cost: string; internal: string }>(
     `with counts as (
        select m.lot_id, m.doc_date, m.bags, m.cost_piastres, m.internal_piastres
          from internal_moves m join charcoal_lots l on l.id = m.lot_id
         where m.kind = 'Count' and l.grade_id = $1 and l.bag_weight_kg = $2::numeric
-          and l.cancelled_on is null and m.doc_date <= $3::date)
+          and l.cancelled_on is null and m.doc_date <= $3::date),
+     last as (select max(doc_date) as day from counts),
+     held as (
+       select lot_id, bags, cost_piastres, internal_piastres from counts join last on day = doc_date
+       union all
+       select c.lot_id, 0, -c.amount_piastres, c.internal_piastres
+         from late_costs c join inventory_adjustments a on a.id = c.adjustment_id join last on day = a.doc_date
+        where not c.returned and c.lot_id in (select lot_id from counts))
      select lot_id, sum(bags)::text as bags, sum(cost_piastres)::text as cost, sum(internal_piastres)::text as internal
-       from counts where doc_date = (select max(doc_date) from counts)
-      group by lot_id having sum(bags) <> 0 order by lot_id desc`,
+       from held group by lot_id having sum(bags) <> 0 order by lot_id desc`,
     [args.gradeId, args.bagKg, args.docDate],
   );
   return rows.map((r) => ({
@@ -430,6 +438,7 @@ export async function postOwnerMove(
     sourceType: "OwnerMove",
     sourceId: row.id,
     description: args.notes || memo,
+    createdBy: args.createdBy,
   });
   return { id: row.id };
 }

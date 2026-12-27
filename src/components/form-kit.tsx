@@ -1,10 +1,12 @@
 /** Small parts shared by the entry forms. */
 import { usePlant } from "@/components/plant-state";
 import { Button, Field, Input, Select, confirmAction, nonce } from "@/components/ui";
+import { methodOptions, type PayMethod, walletOptions } from "@/components/wallet-options";
 import { listPacking, saveCancelDocument } from "@/lib/plant/api";
+import type { PaymentMethod, Wallet } from "@/lib/plant/types";
 import { typedNumber } from "@/lib/plant/units";
 import { History, Pencil, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 export const errorText = (err: unknown) => (err instanceof Error ? err.message : "Error");
@@ -98,6 +100,94 @@ export function SupplierField({ value, onChange }: { value: string; onChange: (i
         {(boot?.suppliers ?? []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
       </Select>
     </Field>
+  );
+}
+
+/** How something is paid. For a bank it also says what the bank takes for the transfer. */
+export function PayField<Method extends string = PayMethod>({
+  label,
+  name,
+  initial,
+  value,
+  onChange,
+  credit,
+  children,
+}: {
+  label?: string;
+  name?: string;
+  /** For a form that reads the field by its name. */
+  initial?: string | null;
+  value?: Method;
+  onChange?: (method: Method) => void;
+  /** Can also be left on the supplier's account. */
+  credit?: boolean;
+  /** More choices, as option elements. */
+  children?: ReactNode;
+}) {
+  const { tr, boot } = usePlant();
+  const [own, setOwn] = useState<string>(initial ?? "CashVault");
+  const method = value ?? own;
+  const percent = Number(boot?.bankFee ?? 0);
+  return (
+    <Field label={label ?? tr("paymentMethod")}>
+      <Select
+        name={name}
+        value={method}
+        onChange={(e) => {
+          setOwn(e.target.value);
+          onChange?.(e.target.value as Method);
+        }}
+      >
+        {methodOptions(tr, credit ? ["CreditOnAccount"] : [])}
+        {children}
+      </Select>
+      {percent > 0 && (method === "Bank" || method === "Bank2") ? (
+        <span className="text-xs text-ink-faint">{tr("bankTakes").replace("{percent}", String(percent))}</span>
+      ) : null}
+    </Field>
+  );
+}
+
+/** What an invoice was paid with at once, for a form that corrects it. */
+type PaidRow = { paid_with_sale: string; paid_wallet: Wallet | null; payment_method: string };
+
+/** How an invoice is paid at once: nothing, all of it, or a part. */
+export function usePaid(row?: PaidRow) {
+  const had = Number(row?.paid_with_sale ?? 0) > 0;
+  const [how, setHow] = useState<"none" | "full" | "part">(!had ? "none" : row?.payment_method === "Mixed" ? "part" : "full");
+  const [part, setPart] = useState(had ? row!.paid_with_sale : "");
+  const [wallet, setWallet] = useState<Wallet>(row?.paid_wallet ?? "Vault");
+  /** The same three answers, the way they are saved. */
+  const saved = (total: string): { amountPaid: string; paymentMethod: PaymentMethod; paidWallet?: Wallet } => {
+    if (how === "none") return { amountPaid: "0", paymentMethod: "CreditOnAccount" };
+    if (how === "part") return { amountPaid: part, paymentMethod: "Mixed", paidWallet: wallet };
+    return { amountPaid: total, paymentMethod: wallet === "Vault" ? "CashVault" : wallet };
+  };
+  return { how, setHow, part, setPart, wallet, setWallet, saved };
+}
+
+export function PaidFields({ paid }: { paid: ReturnType<typeof usePaid> }) {
+  const { tr } = usePlant();
+  return (
+    <>
+      <Field label={tr("howPaid")}>
+        <Select value={paid.how} onChange={(e) => paid.setHow(e.target.value as typeof paid.how)}>
+          <option value="none">{tr("payNone")}</option>
+          <option value="full">{tr("payFull")}</option>
+          <option value="part">{tr("payPart")}</option>
+        </Select>
+      </Field>
+      {paid.how === "part" ? (
+        <Field label={tr("amountPaid")}>
+          <Input value={paid.part} onChange={(e) => paid.setPart(e.target.value)} inputMode="decimal" required />
+        </Field>
+      ) : null}
+      {paid.how !== "none" ? (
+        <Field label={tr("paidInto")}>
+          <Select value={paid.wallet} onChange={(e) => paid.setWallet(e.target.value as Wallet)}>{walletOptions(tr)}</Select>
+        </Field>
+      ) : null}
+    </>
   );
 }
 

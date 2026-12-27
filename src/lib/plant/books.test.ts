@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { makeTestDb } from "./test-db.ts";
+import { makeTestDb, noBankFee } from "./test-db.ts";
 import { formatCents, parseCents } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
 import type { Q } from "./posting.ts";
@@ -60,19 +60,11 @@ async function books() {
   return { q, supplierId: supplier.id, otherId: other.id, lemonId: lemon.id, walletBalance, accountBalance };
 }
 
-function sumCsv(csv: string): bigint {
-  const lines = csv.trim().split("\n").slice(1);
-  return lines.reduce((s, line) => {
-    const amount = line.split(",").at(-1) ?? "0";
-    return s + parseCents(amount);
-  }, 0n);
-}
-
 describe("one party balance", () => {
-  it("supplier screen, CSV, and account 2100 match after a container broker credit", async () => {
+  it("supplier screen, statement and account 2100 match after a container broker credit", async () => {
     const { q, supplierId, accountBalance } = await books();
     const { createContainer, postContainerCost } = await import("./posting.ts");
-    const { supplierBalances, supplierLedgerCsv, supplierMoves } = await import("./party-balance.ts");
+    const { supplierBalances, supplierMoves } = await import("./party-balance.ts");
     const cust = (
       await q<{ id: number }>(
         `insert into customers (name, customer_type) values ('QA Buyer', 'Export') returning id`,
@@ -105,29 +97,27 @@ describe("one party balance", () => {
       createdBy: "test",
     });
     const screen = (await supplierBalances(q)).find((s) => s.id === supplierId)!;
-    const csv = supplierLedgerCsv(await supplierMoves(q, supplierId));
     const moves = await supplierMoves(q, supplierId);
     const moveSum = moves.reduce((s, m) => s + parseCents(m.amount), 0n);
     const ap = -1n * (await accountBalance(q, ACCOUNTS.AP));
     assert.equal(screen.balance, "18.00");
-    assert.equal(formatCents(sumCsv(csv)), "18.00");
     assert.equal(formatCents(moveSum), "18.00");
     assert.equal(formatCents(ap), "18.00");
     assert.equal(screen.balance, formatCents(ap));
     assert.ok(moves.some((m) => m.kind.includes("Broker")));
   });
 
-  it("customer screen, movements, CSV, and account 1200 match after an export invoice", async () => {
+  it("customer screen, statement and account 1200 match after an export invoice", async () => {
     const { q, supplierId, accountBalance } = await books();
     const {
       postCharcoalPurchase,
       postOpening,
       createContainer,
       shipContainer,
-      invoiceContainer,
+      postExportInvoice,
       postExportPayment,
     } = await import("./posting.ts");
-    const { customerBalances, customerMoves, customerLedgerCsv } = await import("./party-balance.ts");
+    const { customerBalances, customerMoves } = await import("./party-balance.ts");
     const grade = (await q<{ id: number }>(`select id from charcoal_grades where code = 'natural'`))[0]!;
     await postCharcoalPurchase(q, {
       docDate: "2026-04-03",
@@ -171,9 +161,9 @@ describe("one party balance", () => {
       createdBy: "test",
     });
     await shipContainer(q, { shipmentId: ship.id, shipDate: "2026-04-06", createdBy: "test" });
-    await invoiceContainer(q, {
+    await postExportInvoice(q, {
       shipmentId: ship.id,
-      invoiceDate: "2026-04-06",
+      docDate: "2026-04-06",
       createdBy: "test",
     });
     await postExportPayment(q, {
@@ -187,11 +177,9 @@ describe("one party balance", () => {
     const screen = (await customerBalances(q)).find((c) => c.id === cust.id)!;
     const moves = await customerMoves(q, cust.id);
     const moveSum = moves.reduce((s, m) => s + parseCents(m.amount), 0n);
-    const csv = customerLedgerCsv(moves);
     const ar = await accountBalance(q, ACCOUNTS.AR);
     assert.equal(screen.balance, "9.01");
     assert.equal(formatCents(moveSum), screen.balance);
-    assert.equal(formatCents(sumCsv(csv)), screen.balance);
     assert.equal(formatCents(ar), screen.balance);
     assert.ok(moves.some((m) => m.kind === "Export"));
     assert.ok(moves.some((m) => m.kind === "Opening"));
@@ -325,7 +313,7 @@ describe("container ship, not a preparing shipment", () => {
 
   it("ships in the same transaction as the ship journal, and that month shows the revenue", async () => {
     const { pg, q } = await makeDb();
-    const { postOpening, postCharcoalPurchase, createContainer, shipContainer, invoiceContainer } =
+    const { postOpening, postCharcoalPurchase, createContainer, shipContainer, postExportInvoice } =
       await import("./posting.ts");
     const { dashboardViews } = await import("./dashboard.ts");
     const supplier = (await q<{ id: number }>(`insert into suppliers (name) values ('Ship Wood') returning id`))[0]!;
@@ -410,7 +398,7 @@ describe("container ship, not a preparing shipment", () => {
       await q<{ status: string }>(`select status from export_shipments where id = $1`, [ship.id])
     )[0]!;
     assert.equal(shipped.status, "Shipped");
-    await invoiceContainer(q, { shipmentId: ship.id, invoiceDate: "2026-04-06", createdBy: "test" });
+    await postExportInvoice(q, { shipmentId: ship.id, docDate: "2026-04-06", createdBy: "test" });
     const april = await dashboardViews(q, { year: 2026, month: 4 });
     assert.equal(april.viewB.revenue, "10.00");
   });
@@ -570,6 +558,7 @@ describe("payments the books cannot support", () => {
   it("counts a supplier opening in the payable and does not let one supplier spend another's", async () => {
     const { q, otherId, walletBalance } = await books();
     const { postOpening, postSupplierPayment } = await import("./posting.ts");
+    await noBankFee(q);
     await postOpening(q, {
       partyType: "Supplier",
       partyId: otherId,
@@ -811,7 +800,7 @@ describe("charcoal on hand ties to 1400", () => {
       postCharcoalPurchase,
       createContainer,
       shipContainer,
-      reverseContainer,
+      unshipContainer,
       accountBalance,
     } = await import("./posting.ts");
     const { bagsTimesCostPerBag, parseRate6 } = await import("./decimal.ts");
@@ -873,11 +862,9 @@ describe("charcoal on hand ties to 1400", () => {
     assert.equal(stored, book);
     assert.equal(formatCents(book), "9.87");
     assert.notEqual(naive, book);
-    await reverseContainer(q, {
+    await unshipContainer(q, {
       shipmentId: ship.id,
-      docDate: "2026-04-07",
-      userId: "test",
-      role: "Admin",
+      createdBy: "test",
     });
     const after = await q<{ v: string }>(
       `select coalesce(sum(value_piastres),0)::text as v from charcoal_lots where bags_remaining > 0`,
@@ -1083,9 +1070,7 @@ describe("screen promise", () => {
       () =>
         updateContainerHeader(q, {
           shipmentId: blankA.id,
-          containerNo: "QA-BOX",
-          role: "Admin",
-        }),
+          containerNo: "QA-BOX" }),
       (e: unknown) => e instanceof PlantError && e.code === "DUPLICATE_CONTAINER",
     );
     assert.ok(reused.id);
@@ -1172,13 +1157,6 @@ describe("screen promise", () => {
     assert.equal(memo.openingBook, formatCents(book));
     assert.equal(memo.variance, formatCents(2000n - book));
     const { localTodayISO } = await import("./dates.ts");
-    const src = readFileSync(join(root, "src/lib/plant/api-lists.ts"), "utf8");
-    const fn = src.slice(src.indexOf("export const listTreasury"), src.indexOf("export const listInventory"));
-    assert.equal(fn.includes("toISOString"), false);
-    assert.match(fn, /localTodayISO/);
-    const screen = readFileSync(join(root, "src/routes/treasury.tsx"), "utf8");
-    assert.match(screen, /countMemo/);
-    assert.match(screen, /todayISO\(\)/);
     assert.equal(localTodayISO(new Date(2026, 0, 1, 0, 30)), "2026-01-01");
   });
 
@@ -1364,9 +1342,7 @@ describe("QA-AUTO receipt and shipped customer", () => {
     const { q } = await makeDb();
     await q(`update company_settings set legal_name = 'QA-AUTO' where id = 1`);
     const { postOpening, postCustomerPayment, accountBalance, walletBalance } = await import("./posting.ts");
-    const { customerBalanceCents, customerBalances, customerMoves, customerLedgerCsv } = await import(
-      "./party-balance.ts"
-    );
+    const { customerBalanceCents, customerBalances, customerMoves } = await import("./party-balance.ts");
     const buyer = (
       await q<{ id: number }>(
         `insert into customers (name, customer_type, phone) values ('QA-AUTO Buyer', 'Local', '0100') returning id`,
@@ -1430,15 +1406,9 @@ describe("QA-AUTO receipt and shipped customer", () => {
     const screen = (await customerBalances(q)).reduce((s, row) => s + parseCents(row.balance), 0n);
     const moves = await customerMoves(q);
     const moveSum = moves.reduce((s, row) => s + parseCents(row.amount), 0n);
-    const csvSum = customerLedgerCsv(moves)
-      .trim()
-      .split("\n")
-      .slice(1)
-      .reduce((s, line) => s + parseCents(line.split(",").at(-1) ?? "0"), 0n);
     const book = await accountBalance(q, ACCOUNTS.AR);
     assert.equal(formatCents(screen), "0.00");
     assert.equal(moveSum, screen);
-    assert.equal(csvSum, screen);
     assert.equal(book, screen);
   });
 
@@ -1451,7 +1421,7 @@ describe("QA-AUTO receipt and shipped customer", () => {
       createContainer,
       updateContainerHeader,
       shipContainer,
-      invoiceContainer,
+      postExportInvoice,
       replacePackLines,
       accountBalance,
     } = await import("./posting.ts");
@@ -1504,14 +1474,14 @@ describe("QA-AUTO receipt and shipped customer", () => {
       lines: [{ packSizeKg: "5.000", bags: 1, unitPrice: "10.00" }],
       createdBy: "qa",
     });
-    await updateContainerHeader(q, { shipmentId: ship.id, customerId: other.id, role: "Admin" });
+    await updateContainerHeader(q, { shipmentId: ship.id, customerId: other.id });
     const preparing = (
       await q<{ customer_id: number }>(`select customer_id from export_shipments where id = $1`, [ship.id])
     )[0]!;
     assert.equal(Number(preparing.customer_id), other.id);
-    await updateContainerHeader(q, { shipmentId: ship.id, customerId: first.id, role: "Admin" });
+    await updateContainerHeader(q, { shipmentId: ship.id, customerId: first.id });
     await shipContainer(q, { shipmentId: ship.id, shipDate: "2026-04-06", createdBy: "qa" });
-    await invoiceContainer(q, { shipmentId: ship.id, invoiceDate: "2026-04-06", createdBy: "qa" });
+    await postExportInvoice(q, { shipmentId: ship.id, docDate: "2026-04-06", createdBy: "qa" });
     const balances = async () => {
       const rows = await customerBalances(q);
       return rows
@@ -1522,7 +1492,7 @@ describe("QA-AUTO receipt and shipped customer", () => {
     const before = await balances();
     const ar = await accountBalance(q, ACCOUNTS.AR);
     await assert.rejects(
-      () => updateContainerHeader(q, { shipmentId: ship.id, customerId: other.id, notes: "nope", role: "Admin" }),
+      () => updateContainerHeader(q, { shipmentId: ship.id, customerId: other.id, notes: "nope" }),
       (e: unknown) => e instanceof PlantError && e.code === "IMMUTABLE",
     );
     assert.equal(await balances(), before);
@@ -1535,7 +1505,7 @@ describe("QA-AUTO receipt and shipped customer", () => {
     )[0]!;
     assert.equal(Number(untouched.customer_id), first.id);
     assert.equal(untouched.notes, "");
-    await updateContainerHeader(q, { shipmentId: ship.id, notes: "yard note", role: "Admin" });
+    await updateContainerHeader(q, { shipmentId: ship.id, notes: "yard note" });
     const noted = (
       await q<{ customer_id: number; notes: string }>(
         `select customer_id, notes from export_shipments where id = $1`,

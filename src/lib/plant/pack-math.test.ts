@@ -7,8 +7,8 @@ import { cutDustFromYard, dustBagsCut, formatKg, parseKg } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
 import { planContainer } from "./pack-math.ts";
 import {
-  type PackLineArg, type Q, createContainer, deleteContainer, postCharcoalPurchase, previewContainerTake,
-  reverseContainer, shipContainer,
+  type PackLineArg, type Q, createContainer, voidContainer, postCharcoalPurchase, previewContainerTake,
+  unshipContainer, shipContainer,
 } from "./posting.ts";
 import { containerFilesRoot } from "./container-files.ts";
 
@@ -129,7 +129,7 @@ describe("a container takes sorted charcoal by the kilo", () => {
     const shipped = await ship(q, await newContainer(q, cust.id, "A", lines));
     assert.equal(shipped.netKg, "170.000");
     // 100 kg at 10, 50 kg at 12, and 20 kg of chips at 3.
-    assert.equal(shipped.cogs, "1660.00");
+    assert.equal(shipped.cost, "1660.00");
     assert.equal(await yardKg(q), 60);
     assert.equal(await dustKg(q), 0);
   });
@@ -251,15 +251,17 @@ describe("a container takes sorted charcoal by the kilo", () => {
   });
 });
 
-describe("container delete, unship, files", () => {
-  it("leaves the store alone when a container is deleted before it ships", async () => {
+describe("container cancel, unship, files", () => {
+  it("leaves the store alone when a container is cancelled before it ships", async () => {
     const { q } = await makeDb();
     const { sup, cust } = await setupParties(q);
     await buySorted(q, sup.id, "natural", 100);
     const id = await newContainer(q, cust.id, "PREP-1", [{ packSizeKg: "5.000", bags: 4 }]);
-    await deleteContainer(q, { shipmentId: id, docDate: "2026-03-22", userId: "admin", role: "Admin" });
+    await voidContainer(q, { shipmentId: id, docDate: "2026-03-22", createdBy: "admin" });
     assert.equal(await yardKg(q), 100);
-    assert.equal((await q(`select 1 from export_shipments where id = $1`, [id])).length, 0);
+    assert.deepEqual(await q(`select status from export_shipments where id = $1`, [id]), [{ status: "Void" }]);
+    // Its number can be used again.
+    await newContainer(q, cust.id, "PREP-1", [{ packSizeKg: "5.000", bags: 4 }]);
   });
 
   it("gives the kilos back at their own cost, and can ship again", async () => {
@@ -272,20 +274,20 @@ describe("container delete, unship, files", () => {
       q(`select bags_remaining::float8 as kg, value_piastres::text as value from charcoal_lots order by id`);
     const before = await lots();
     const first = await ship(q, id);
-    await reverseContainer(q, { shipmentId: id, docDate: "2026-03-26", userId: "admin", role: "Admin" });
+    await unshipContainer(q, { shipmentId: id, createdBy: "admin" });
     assert.deepEqual(await lots(), before);
-    assert.equal((await ship(q, id)).cogs, first.cogs);
-    const voided = await deleteContainer(q, {
-      shipmentId: id, docDate: "2026-03-27", userId: "admin", role: "Admin", reverseCosts: true,
+    assert.equal((await ship(q, id)).cost, first.cost);
+    const voided = await voidContainer(q, {
+      shipmentId: id, docDate: "2026-03-27", createdBy: "admin", keepCosts: false,
     });
     assert.equal(voided.voided, true);
     assert.deepEqual(await lots(), before);
-    const again = await deleteContainer(q, { shipmentId: id, docDate: "2026-03-27", userId: "admin", role: "Admin" });
+    const again = await voidContainer(q, { shipmentId: id, docDate: "2026-03-27", createdBy: "admin" });
     assert.equal(again.already, true);
     await assertBooksSurviveBackup(q);
   });
 
-  it("upload + list + delete file; void container removes files", async () => {
+  it("upload, list and delete a paper; a cancelled container keeps its papers", async () => {
     const { q } = await makeDb();
     const { addContainerFile, deleteContainerFile } = await import("./posting.ts");
     const { cust } = await setupParties(q);
@@ -335,17 +337,16 @@ describe("container delete, unship, files", () => {
     });
     const path2 = join(containerFilesRoot(), String(created.id), String(added2.id));
     assert.equal(existsSync(path2), true);
-    await deleteContainer(q, {
+    await voidContainer(q, {
       shipmentId: created.id,
       docDate: "2026-03-22",
-      userId: "admin",
-      role: "Admin",
+      createdBy: "admin",
     });
     const filesLeft = await q<{ n: number }>(
       `select count(*)::int as n from export_container_files where shipment_id = $1`,
       [created.id],
     );
-    assert.equal(filesLeft[0]!.n, 0);
-    assert.equal(existsSync(path2), false);
+    assert.equal(filesLeft[0]!.n, 1);
+    assert.equal(existsSync(path2), true);
   });
 });

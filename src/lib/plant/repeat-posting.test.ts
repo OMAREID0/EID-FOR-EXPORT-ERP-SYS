@@ -4,8 +4,8 @@ import { giveRates, makeTestDb } from "./test-db.ts";
 import { companyPnl } from "./company-pnl.ts";
 import { runStructuralChecks } from "./invariants.ts";
 import {
-  accountBalance, closeBatch, createContainer, invoiceContainer, postJournal, postSortingOrder, postWoodDelivery,
-  reopenBatch, reverseContainer, setBatchOutput, setBatchStatus, shipContainer, startBatch, type Q,
+  accountBalance, closeBatch, createContainer, postExportInvoice, postJournal, postSortingOrder, postWoodDelivery,
+  reopenBatch, unshipContainer, setBatchOutput, setBatchStatus, shipContainer, startBatch, type Q,
 } from "./posting.ts";
 import { ACCOUNTS as A } from "./types.ts";
 
@@ -73,11 +73,11 @@ describe("steps that can happen again", () => {
     });
     const once = async () => {
       await shipContainer(q, { shipmentId: box.id, shipDate: "2026-04-17", createdBy: "test" });
-      await invoiceContainer(q, { shipmentId: box.id, invoiceDate: "2026-04-18", createdBy: "test" });
+      await postExportInvoice(q, { shipmentId: box.id, docDate: "2026-04-18", createdBy: "test" });
       return companyPnl(q, { from: null, to: null });
     };
     const first = await once();
-    await reverseContainer(q, { shipmentId: box.id, docDate: "2026-04-19", userId: "test", role: "Admin" });
+    await unshipContainer(q, { shipmentId: box.id, createdBy: "test" });
     assert.equal((await companyPnl(q, { from: null, to: null })).netProfit, 0n);
     const second = await once();
     assert.ok(first.revenue > 0n && first.cogs > 0n);

@@ -4,10 +4,10 @@ import { assertDocumentDate } from "./dates.ts";
 import { PlantError } from "./errors.ts";
 import { type Q, audit, one } from "./posting-core.ts";
 
-export const RATE_KINDS = ["MarketPrice", "Overhead", "AdminShare", "Tax", "GradeValue"] as const;
+export const RATE_KINDS = ["MarketPrice", "Overhead", "AdminShare", "Tax", "GradeValue", "BankFee"] as const;
 export type RateKind = (typeof RATE_KINDS)[number];
 
-const PERCENTS: readonly RateKind[] = ["AdminShare", "Tax"];
+const PERCENTS: readonly RateKind[] = ["AdminShare", "Tax", "BankFee"];
 
 /** The market price of one bag depends on the species and the listed bag size. */
 export function marketKey(speciesCode: string, bagKg: string): string {

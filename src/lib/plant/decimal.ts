@@ -3,6 +3,8 @@
  * Money is integer piastres (1 EGP = 100). Rounding: MidpointAwayFromZero.
  */
 
+import { PlantError } from "./errors.ts";
+
 export type Cents = bigint;
 export type Tons4 = bigint;
 export type Kg3 = bigint;
@@ -28,13 +30,36 @@ export function roundAway(n: bigint, fromScale: number, toScale: number): bigint
   return sign * (q + extra);
 }
 
+/** Arabic digits and signs as Latin ones. Every sign stays in its place. */
+export function latinDigits(text: string): string {
+  return text
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x660))
+    .replace(/[\u06f0-\u06f9]/g, (d) => String(d.charCodeAt(0) - 0x6f0))
+    .replace(/\u066b/g, ".")
+    .replace(/[\u066c\u060c]/g, ",");
+}
+
+/**
+ * A number the way it was typed, without its thousands signs. 1,250 is read. 12,50 is refused,
+ * because it could only mean 12.50, and reading it as 1250 is a mistake nobody sees.
+ */
+export function plainNumber(text: string): string {
+  const latin = latinDigits(text).trim();
+  if (!latin.includes(",")) return latin;
+  if (!/^[+-]?\d{1,3}(,\d{3})+(\.\d*)?$/.test(latin)) {
+    throw new PlantError("INVALID_AMOUNT", `${latin} is not clear. Write parts with a point, like 12.50. A comma is only for thousands.`);
+  }
+  return latin.replace(/,/g, "");
+}
+
 export function parseScaled(input: string | number, scale: number): bigint {
-  const raw = typeof input === "number" ? numberToDecString(input, scale + 4) : String(input).trim();
-  if (!raw || raw === "+" || raw === "-") throw new Error("invalid decimal");
+  const raw = typeof input === "number" ? numberToDecString(input, scale + 4) : plainNumber(String(input));
+  if (!raw || raw === "+" || raw === "-") throw new PlantError("INVALID_AMOUNT", "A number is missing.");
   const sign = raw.startsWith("-") ? -1n : 1n;
-  const body = raw.replace(/^[+-]/, "").replace(/,/g, "");
-  const [w, f = ""] = body.split(".");
-  if (!/^\d*$/.test(w) || !/^\d*$/.test(f)) throw new Error(`invalid decimal: ${input}`);
+  const body = raw.replace(/^[+-]/, "");
+  const [w, f = "", more] = body.split(".");
+  if (more !== undefined) throw new PlantError("INVALID_AMOUNT", `${raw} is not a number.`);
+  if (!/^\d*$/.test(w) || !/^\d*$/.test(f)) throw new PlantError("INVALID_AMOUNT", `${raw} is not a number.`);
   const whole = w === "" ? 0n : BigInt(w);
   const fracPadded = (f + "0".repeat(scale)).slice(0, scale);
   const frac = fracPadded === "" ? 0n : BigInt(fracPadded);
@@ -113,10 +138,10 @@ export function groupThousands(raw: string): string {
   return `${neg ? "-" : ""}${g}${f != null ? `.${f}` : ""}`;
 }
 
-export function displayMoney(value: string | number | null | undefined): string {
+export function displayMoney(value: string | number | null | undefined, currency = "EGP"): string {
   if (value == null || value === "" || value === "—") return "—";
   try {
-    return `${groupThousands(formatCents(parseCents(String(value))))} EGP`;
+    return `${groupThousands(formatCents(parseCents(String(value))))} ${currency}`;
   } catch {
     return String(value);
   }
@@ -166,16 +191,29 @@ export function bagsTimesPrice(bags: number, priceCents: Cents): Cents {
   return roundAway(parseBags3(bags) * priceCents, 5, 2);
 }
 
-/** Bag selling price from an entered price per kg. */
-export function bagPriceFromPerKg(perKg: Cents, bagKg: Kg3): Cents {
-  if (bagKg < 0n) throw new Error("bag kg must be non-negative");
-  return roundAway(perKg * bagKg, 5, 2);
+/** The price of one bag or one kilogram. Five decimals, so 22.125 a kilo stays exact. */
+export type Price5 = bigint;
+
+export function parsePrice(input: string | number): Price5 {
+  return parseScaled(input, 5);
+}
+export function formatPrice(price: Price5): string {
+  return formatScaled(price, 5);
+}
+export function timesPrice(quantity: number, price: Price5): Cents {
+  return roundAway(parseBags3(quantity) * price, 8, 2);
 }
 
-/** Default price-per-kg field from a stored bag price. */
-export function perKgFromBagPrice(bagPrice: Cents, bagKg: Kg3): Cents {
-  if (bagKg <= 0n) throw new Error("bag kg is zero");
-  return divAway(bagPrice * 1000n, bagKg);
+/** A price on screen: two decimals, and more only when it has them. */
+export function displayPrice(value: string | number | null | undefined, currency = "EGP"): string {
+  if (value == null || value === "") return "—";
+  const [whole, part = ""] = formatPrice(parsePrice(value)).split(".");
+  return `${groupThousands(whole!)}.${part.replace(/0{1,3}$/, "")} ${currency}`;
+}
+
+/** An amount in foreign currency at a rate in EGP for one unit. */
+export function toEgp(foreign: Cents, rate: Rate6): Cents {
+  return divAway(foreign * rate, 1_000_000n);
 }
 
 /** Bags (3 d.p.) implied by a kilogram quantity and a bag weight. */
@@ -339,6 +377,15 @@ export function dustBagsCut(bagsIn: number, percent: string | number): number {
 /** @deprecated name — same as dustBagsCut (percent, not per-10). */
 export function dustBagsFor(bagsIn: number, percent: string | number): number {
   return dustBagsCut(bagsIn, percent);
+}
+
+/** The dust that was cut from a sale. */
+export type DustSeen = { yard: number; dust: number };
+
+/** A correction cuts the same part as the sale did, whatever the percent is today. */
+export function dustLike(bags: number, was: DustSeen): number {
+  if (bags === was.yard || was.dust === 0) return was.dust;
+  return dustBagsCut(bags, ((100 * was.dust) / was.yard).toFixed(4));
 }
 
 export type DustCut = {

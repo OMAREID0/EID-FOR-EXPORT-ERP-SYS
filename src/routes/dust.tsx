@@ -1,17 +1,20 @@
+import { CorrectNote, PaidFields, RowActions, usePaid, useSave } from "@/components/form-kit";
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Badge, Button, Card, CardGrid, DateInput, EmptyState, Field, Input, Modal, Money, PageHead, PageStack, Price, Select, WeightPair, nonce, todayISO } from "@/components/ui";
-import { methodOptions, type PayMethod, walletName, walletOptions } from "@/components/wallet-options";
+import { Badge, Button, Card, CardGrid, DateInput, EmptyState, Field, Input, Modal, Money, PageHead, PageStack, Price, Select, UnitPrice, WeightPair, nonce, todayISO } from "@/components/ui";
+import { walletName, walletOptions } from "@/components/wallet-options";
 import {
-  bagPriceFromPerKg,
   bagsFromKg,
-  bagsTimesPrice,
   displayMoney,
+  divAway,
   formatCents,
+  formatPrice,
   formatScaled,
   parseCents,
   parseKg,
-  perKgFromBagPrice,
+  parsePrice,
+  roundAway,
+  timesPrice,
 } from "@/lib/plant/decimal";
 import { getBagStock, getSaleInvoice, listDust, saveBagType, saveSale, saveSalePayment } from "@/lib/plant/api";
 import type { Wallet } from "@/lib/plant/types";
@@ -30,10 +33,13 @@ function Page() {
   );
 }
 
+type DustData = Awaited<ReturnType<typeof listDust>>;
+type DustSale = DustData["sales"][number];
+
 function DustInner() {
   const { tr, allow, lang, boot } = usePlant();
-  const [data, setData] = useState<Awaited<ReturnType<typeof listDust>> | null>(null);
-  const [sell, setSell] = useState(false);
+  const [data, setData] = useState<DustData | null>(null);
+  const [sell, setSell] = useState<DustSale | "new" | null>(null);
   const [priceOpen, setPriceOpen] = useState(false);
   const [sheet, setSheet] = useState<Awaited<ReturnType<typeof getSaleInvoice>> | null>(null);
   const [invoice, setInvoice] = useState<Awaited<ReturnType<typeof getSaleInvoice>> | null>(null);
@@ -55,7 +61,7 @@ function DustInner() {
         {allow("sales") && bag ? (
           <Button variant="ghost" onClick={() => setPriceOpen(true)}>{tr("bagPrice")}</Button>
         ) : null}
-        {allow("sales") ? <Button onClick={() => setSell(true)}>{tr("sellDust")}</Button> : null}
+        {allow("sales") ? <Button onClick={() => setSell("new")}>{tr("sellDust")}</Button> : null}
       </PageHead>
 
       <CardGrid min="sm">
@@ -113,6 +119,7 @@ function DustInner() {
                 <th>{tr("bags")}</th>
                 <th>{tr("amountPaid")}</th>
                 <th>{tr("remaining")}</th>
+                <th></th>
               </tr>
             </thead>
             <tbody>
@@ -142,6 +149,11 @@ function DustInner() {
                         {status === "paid" ? <Badge tone="ok">{tr("paid")}</Badge> : null}
                       </span>
                     </td>
+                    <td>
+                      {allow("sales") ? (
+                        <RowActions kind="Sale" id={s.id} replaces={s.replaces_id} onCorrect={() => setSell(s)} onDone={load} />
+                      ) : null}
+                    </td>
                   </tr>
                 );
               })}
@@ -150,17 +162,24 @@ function DustInner() {
         </Card>
       )}
 
-      <Modal open={sell} onOpenChange={(o) => !o && setSell(false)} title={tr("sellDust")}>
-        <DustSaleForm
-          kgOnHand={data?.kg ?? 0}
-          bagsOnHand={bags}
-          defaultPrice={bag?.unit_price ?? "0.00"}
-          bagWeightKg={data?.lots?.[0]?.bag_weight_kg ?? bag?.weight_kg ?? "10.000"}
-          onDone={async () => {
-            setSell(false);
-            await load();
-          }}
-        />
+      <Modal
+        open={sell != null}
+        onOpenChange={(o) => !o && setSell(null)}
+        title={sell && sell !== "new" ? `${tr("correct")} #${sell.id}` : tr("sellDust")}
+      >
+        {sell ? (
+          <DustSaleForm
+            kgOnHand={data?.kg ?? 0}
+            bagsOnHand={bags}
+            priceOfBag={sell === "new" ? bag?.unit_price : sell.unit_price}
+            bagKg={sell === "new" ? (data?.lots?.[0]?.bag_weight_kg ?? bag?.weight_kg ?? "10.000") : sell.bag_weight_kg}
+            correct={sell === "new" ? undefined : sell}
+            onDone={async () => {
+              setSell(null);
+              await load();
+            }}
+          />
+        ) : null}
       </Modal>
 
       <Modal open={priceOpen} onOpenChange={(o) => !o && setPriceOpen(false)} title={tr("bagPrice")}>
@@ -232,133 +251,105 @@ function DustPriceForm({
   );
 }
 
-function defaultPricePerKg(defaultPrice: string, bagWeightKg: string): string {
+/** Dust is typed by the kilogram and held in bags: the bags, and the price of one. */
+function inBags(qtyKg: string, perKg: string, bagKg: string): { bags: number; price: string } {
   try {
-    const kg = parseKg(bagWeightKg);
-    const bag = parseCents(defaultPrice || "0");
-    if (kg <= 0n || bag <= 0n) return "8.00";
-    return formatCents(perKgFromBagPrice(bag, kg));
+    const kg = parseKg(bagKg);
+    return {
+      bags: Number(formatScaled(bagsFromKg(parseKg(qtyKg || "0"), kg), 3)),
+      price: formatPrice(roundAway(parsePrice(perKg || "0") * kg, 8, 5)),
+    };
   } catch {
-    return "8.00";
+    return { bags: 0, price: "0" };
   }
 }
 
-function quoteDustSale(qtyKg: string, perKg: string, bagWeightKg: string): { quantityBags: number; bagPrice: string } {
-  try {
-    const bagKg = parseKg(bagWeightKg);
-    if (bagKg <= 0n) return { quantityBags: 0, bagPrice: "0.00" };
-    return {
-      quantityBags: Number(formatScaled(bagsFromKg(parseKg(qtyKg || "0"), bagKg), 3)),
-      bagPrice: formatCents(bagPriceFromPerKg(parseCents(perKg || "0"), bagKg)),
-    };
-  } catch {
-    return { quantityBags: 0, bagPrice: "0.00" };
-  }
+function perKilo(priceOfBag: string | null | undefined, bagKg: string): string {
+  const price = parsePrice(priceOfBag || "0");
+  return price > 0n ? String(Number(formatPrice(divAway(price * 1000n, parseKg(bagKg))))) : "";
 }
 
 function DustSaleForm({
   kgOnHand,
   bagsOnHand,
-  defaultPrice,
-  bagWeightKg,
+  priceOfBag,
+  bagKg,
+  correct,
   onDone,
 }: {
   kgOnHand: string | number;
   bagsOnHand: string | number;
-  defaultPrice: string;
-  bagWeightKg: string;
+  priceOfBag: string | null | undefined;
+  bagKg: string;
+  correct?: DustSale;
   onDone: () => void;
 }) {
   const { tr, boot } = usePlant();
+  const { busy, save } = useSave();
+  const [clientNonce] = useState(nonce);
   const fines = (boot?.grades ?? []).find((g) => g.code === "fines");
-  const defaultPerKg = defaultPricePerKg(defaultPrice, bagWeightKg);
-  const [qtyKg, setQtyKg] = useState("100");
-  const [unitPriceKg, setUnitPriceKg] = useState(defaultPerKg);
-  const [amountPaid, setAmountPaid] = useState("0.00");
-  const [method, setMethod] = useState<PayMethod>("CreditOnAccount");
+  const [docDate, setDocDate] = useState(correct?.doc_date.slice(0, 10) ?? todayISO());
+  const [customerId, setCustomerId] = useState(String(correct?.customer_id ?? boot?.customers[0]?.id ?? ""));
+  const [qtyKg, setQtyKg] = useState(correct ? String(correct.quantity_bags * Number(bagKg)) : "");
+  const [perKg, setPerKg] = useState(perKilo(priceOfBag, bagKg));
+  const paid = usePaid(correct);
   const [stock, setStock] = useState<number | null>(Number(bagsOnHand));
-  const [busy, setBusy] = useState(false);
-  const quoted = quoteDustSale(qtyKg, unitPriceKg, bagWeightKg);
-  const quantityBags = quoted.quantityBags;
-  const bagPrice = quoted.bagPrice;
+  const { bags, price } = inBags(qtyKg, perKg, bagKg);
+  const total = timesPrice(bags, parsePrice(price));
 
   useEffect(() => {
     if (!fines) return;
-    void getBagStock({ data: { gradeId: fines.id, bagWeightKg } })
+    void getBagStock({ data: { gradeId: fines.id, bagWeightKg: bagKg } })
       .then((r) => setStock(r.bags))
       .catch(() => setStock(null));
-  }, [fines, bagWeightKg]);
-
-  useEffect(() => {
-    // Keep the chosen cash box. Only paying nothing means on account.
-    setMethod((m) => (Number(amountPaid) > 0 ? (m === "CreditOnAccount" ? "CashVault" : m) : "CreditOnAccount"));
-  }, [amountPaid]);
+  }, [fines, bagKg]);
 
   return (
     <form
       className="form-grid"
-      onSubmit={async (e) => {
+      onSubmit={(e) => {
         e.preventDefault();
-        const fd = new FormData(e.currentTarget);
-        if (!fines) {
-          toast.error("Fines grade missing");
-          return;
-        }
-        if (!(quantityBags > 0) || !Number.isFinite(quantityBags)) {
-          toast.error(tr("qtyKg"));
-          return;
-        }
-        if (stock != null && quantityBags > stock + 1e-9) {
-          toast.error(tr("insufficientWood").replace("wood", "bags"));
-          return;
-        }
-        setBusy(true);
-        try {
+        if (!fines) return;
+        void save(async () => {
           const r = await saveSale({
             data: {
-              docDate: String(fd.get("docDate")),
-              customerId: Number(fd.get("customerId")),
+              docDate,
+              customerId: Number(customerId),
               gradeId: fines.id,
-              bagWeightKg,
-              quantityBags,
-              unitPrice: bagPrice,
-              amountPaid,
-              paymentMethod: method,
+              bagWeightKg: bagKg,
+              quantityBags: bags,
+              unitPrice: price,
+              ...paid.saved(formatCents(total)),
               notes: "",
-              clientNonce: nonce(),
+              clientNonce,
+              corrects: correct?.id,
             },
           });
           toast.success(`${tr("success")} ${displayMoney(r.revenue)}`);
           onDone();
-        } catch (err) {
-          toast.error(err instanceof Error ? err.message : "Error");
-        } finally {
-          setBusy(false);
-        }
+        });
       }}
     >
-      <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={todayISO()} /></Field>
+      <CorrectNote show={correct != null} />
+      <Field label={tr("docDate")}><DateInput value={docDate} onChange={(e) => setDocDate(e.target.value)} /></Field>
       <Field label={tr("customer")}>
-        <Select name="customerId">{(boot?.customers ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</Select>
-      </Field>
-      <Field label={tr("qtyKg")}>
-        <Input value={qtyKg} onChange={(e) => setQtyKg(e.target.value)} inputMode="decimal" />
-      </Field>
-      <p className="text-sm text-ink-soft">
-        <WeightPair kg={kgOnHand} kgLabel={tr("kg")} tonLabel={tr("ton")} /> · {tr("bags")}: {stock == null ? "…" : stock}
-      </p>
-      <Field label={tr("pricePerKg")}>
-        <Input value={unitPriceKg} onChange={(e) => setUnitPriceKg(e.target.value)} inputMode="decimal" />
-      </Field>
-      <Field label={tr("amountPaid")}>
-        <Input value={amountPaid} onChange={(e) => setAmountPaid(e.target.value)} inputMode="decimal" />
-      </Field>
-      <Field label={tr("paymentMethod")}>
-        <Select value={method} onChange={(e) => setMethod(e.target.value as typeof method)}>
-          {methodOptions(tr, ["CreditOnAccount"])}
+        <Select value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+          {(boot?.customers ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </Select>
       </Field>
-      <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
+      <Field label={tr("qtyKg")}>
+        <Input value={qtyKg} onChange={(e) => setQtyKg(e.target.value)} inputMode="decimal" required />
+      </Field>
+      <Field label={tr("pricePerKg")}>
+        <Input value={perKg} onChange={(e) => setPerKg(e.target.value)} inputMode="decimal" required />
+      </Field>
+      <p className="span-all text-sm text-ink-soft">
+        {tr("onHand")}: <WeightPair kg={kgOnHand} kgLabel={tr("kg")} tonLabel={tr("ton")} /> · {tr("bags")}: {stock ?? "…"}
+        {!correct && stock != null && bags > stock ? <span className="ms-2 text-danger">{tr("yardShort")}</span> : null}
+      </p>
+      <p className="span-all font-display text-2xl">{tr("invoiceTotal")}: {displayMoney(formatCents(total))}</p>
+      <PaidFields paid={paid} />
+      <div className="form-actions"><Button type="submit" disabled={busy || !(bags > 0)}>{tr("confirm")}</Button></div>
     </form>
   );
 }
@@ -376,8 +367,7 @@ function DustSheet({
 }) {
   const { tr } = usePlant();
   const sale = doc.sale;
-  const bags = sale ? Number(sale.quantity_bags) : 0;
-  const total = sale ? bagsTimesPrice(bags, parseCents(sale.unit_price)) : 0n;
+  const total = sale ? parseCents(sale.revenue) : 0n;
   const paid = sale ? parseCents(sale.amount_paid) : 0n;
   const remaining = total - paid;
   const [amount, setAmount] = useState(() => (remaining > 0n ? formatCents(remaining) : ""));
@@ -490,8 +480,7 @@ function DustInvoice({
   const company = doc.company;
   if (!sale || !company) return null;
   const slogan = company.slogan_en;
-  const bags = Number(sale.quantity_bags);
-  const lineTotal = bagsTimesPrice(bags, parseCents(sale.unit_price));
+  const lineTotal = parseCents(sale.revenue);
   const paid = parseCents(sale.amount_paid);
   const due = lineTotal - paid;
   return (
@@ -521,7 +510,7 @@ function DustInvoice({
           <tr className="border-t border-line">
             <td>{lang === "ar" ? sale.grade_ar : sale.grade}</td>
             <td className="tabular">{sale.quantity_bags}</td>
-            <td><Money value={sale.unit_price} /></td>
+            <td><UnitPrice value={sale.unit_price} /></td>
             <td><Money value={formatCents(lineTotal)} /></td>
           </tr>
         </tbody>

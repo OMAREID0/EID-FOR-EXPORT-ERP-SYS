@@ -18,6 +18,7 @@ import {
   parseKg,
   parseScaled,
   parseTons,
+  plainNumber,
   roundAway,
   type Kg3,
   type Tons4,
@@ -116,10 +117,14 @@ export function kgInputToKg(value: string): string {
 }
 
 /** Price per kg → price per ton for wood posting. */
-/** What was typed as a plain number. Commas are for reading only. Not a number is NaN. */
+/** What was typed as a plain number. Not a number, or not a clear one, is NaN. */
 export function typedNumber(text: string): number {
-  const plain = text.trim().replace(/,/g, "");
-  return plain === "" ? 0 : Number(plain);
+  try {
+    const plain = plainNumber(text);
+    return plain === "" ? 0 : Number(plain);
+  } catch {
+    return NaN;
+  }
 }
 
 /** A price per kilo with five decimals is exactly a price per ton in piastres. */

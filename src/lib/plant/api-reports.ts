@@ -1,10 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { z } from "zod";
-import { centerPnl } from "./center-pnl";
-import { monthlyMarkup } from "./company-pnl";
-import { dashboardViews, monthRange } from "./dashboard";
-import { formatCents } from "./decimal";
 import { runStructuralChecks } from "./invariants";
 import { can } from "./rbac";
 import { getQ, withTx } from "./tx";
@@ -26,42 +22,6 @@ export const getInvariants = createServerFn({ method: "GET" })
       const q = await getQ();
       await actor(q, context.userId, "settings");
       return runStructuralChecks(q);
-    } catch (e) {
-      fail(e);
-    }
-  });
-
-/** Factory, Trading and company profit for one month, or for all time. */
-export const getCenterProfit = createServerFn({ method: "GET" })
-  .middleware([authMiddleware])
-  .validator(z.object({ year: z.number(), month: z.number().nullable() }))
-  .handler(async ({ context, data }) => {
-    try {
-      const q = await getQ();
-      await actor(q, context.userId, "seeProfit");
-      const c = await centerPnl(q, data.month == null ? { from: null, to: null } : monthRange({ year: data.year, month: data.month }));
-      return {
-        factory: {
-          handOver: formatCents(c.factory.handOver),
-          realCost: formatCents(c.factory.realCost),
-          expenses: formatCents(c.factory.expenses),
-          overheadCharged: formatCents(c.factory.overheadCharged),
-          profit: formatCents(c.factory.profit),
-          afterAdmin: formatCents(c.factory.afterAdmin),
-        },
-        trading: {
-          sales: formatCents(c.trading.sales),
-          goods: formatCents(c.trading.goods),
-          counts: formatCents(c.trading.counts),
-          expenses: formatCents(c.trading.expenses),
-          profit: formatCents(c.trading.profit),
-          afterAdmin: formatCents(c.trading.afterAdmin),
-        },
-        admin: formatCents(c.admin),
-        internalChange: formatCents(c.internalChange),
-        company: formatCents(c.company),
-        markup: monthlyMarkup(c.pnl),
-      };
     } catch (e) {
       fail(e);
     }
@@ -307,7 +267,7 @@ export const getSaleInvoice = createServerFn({ method: "GET" })
           `select st.id, st.doc_date, c.name as customer, c.phone as customer_phone,
                   g.name_en as grade, g.name_ar as grade_ar, st.bag_weight_kg,
                   st.quantity_bags::float8 as quantity_bags, st.bag_count, st.average_bag_kg::text as average_bag_kg,
-                  st.unit_price, st.revenue, st.amount_paid
+                  trim_scale(st.unit_price)::text as unit_price, st.revenue, st.amount_paid
            from sales_transactions st
            join customers c on c.id = st.customer_id
            join charcoal_grades g on g.id = st.grade_id
@@ -340,90 +300,6 @@ export const getSaleInvoice = createServerFn({ method: "GET" })
         }>(`select legal_name, slogan_en, slogan_ar, address, tax_id, phones from company_settings where id=1`)
       )[0] ?? null;
       return { sale, company, payments: payments.map((p) => ({ ...p, doc_date: String(p.doc_date).slice(0, 10) })) };
-    } catch (e) {
-      fail(e);
-    }
-  });
-
-export const monthReportCsv = createServerFn({ method: "GET" })
-  .middleware([authMiddleware])
-  .validator(z.object({ year: z.number(), month: z.number() }))
-  .handler(async ({ context, data }) => {
-    try {
-      const q = await getQ();
-      const s = await actor(q, context.userId, "reports");
-      const v = await dashboardViews(q, data);
-      const lines = [
-        "View,Metric,AmountEGP",
-        `A,CashIn,${v.viewA.cashIn}`,
-        `A,CashOut,${v.viewA.cashOut}`,
-        `A,CashNet,${v.viewA.cashNet}`,
-        `B,Revenue,${v.viewB.revenue}`,
-      ];
-      if (can(s.role, "seeProfit")) {
-        lines.push(
-          `B,COGS,${v.viewB.cogs}`,
-          `B,PeriodLabor,${v.viewB.periodLabor}`,
-          `B,PeriodExpenses,${v.viewB.periodExpenses}`,
-          `B,Gross,${v.viewB.gross}`,
-          `B,Net,${v.viewB.net}`,
-        );
-      }
-      return { csv: lines.join("\n"), fileName: `month-${data.year}-${data.month}.csv` };
-    } catch (e) {
-      fail(e);
-    }
-  });
-
-export const partyLedgerCsv = createServerFn({ method: "GET" })
-  .middleware([authMiddleware])
-  .validator(z.object({ kind: z.enum(["supplier", "customer"]) }))
-  .handler(async ({ context, data }) => {
-    try {
-      const q = await getQ();
-      await actor(q, context.userId, "reports");
-      if (data.kind === "supplier") {
-        const { supplierLedgerCsv, supplierMoves } = await import("./party-balance.ts");
-        return { csv: supplierLedgerCsv(await supplierMoves(q)), fileName: "supplier-ledger.csv" };
-      }
-      const { customerLedgerCsv, customerMoves } = await import("./party-balance.ts");
-      return { csv: customerLedgerCsv(await customerMoves(q)), fileName: "customer-ledger.csv" };
-    } catch (e) {
-      fail(e);
-    }
-  });
-
-export const getShipmentDoc = createServerFn({ method: "GET" })
-  .middleware([authMiddleware])
-  .validator(z.object({ id: z.number() }))
-  .handler(async ({ context, data }) => {
-    try {
-      const q = await getQ();
-      await actor(q, context.userId, "export");
-      const ship = (await q<{
-        id: number;
-        customer: string;
-        customer_phone: string;
-        container_number: string;
-        container_type: string;
-        incoterm: string;
-        revenue_egp: string;
-      }>(`select e.id, c.name as customer, c.phone as customer_phone, e.container_number, e.container_type,
-                 e.incoterm, e.revenue_egp
-         from export_shipments e join customers c on c.id=e.customer_id where e.id=$1`, [data.id]))[0] ?? null;
-      const loads = await q<{ grade: string; grade_ar: string; bag_weight_kg: string; bags: number }>(
-        `select g.name_en as grade, g.name_ar as grade_ar, l.bag_weight_kg, l.bags from shipment_loads l
-         join charcoal_grades g on g.id=l.grade_id where l.shipment_id=$1`,
-        [data.id],
-      );
-      const company = (await q<{
-        legal_name: string;
-        slogan_en: string;
-        slogan_ar: string;
-        address: string;
-        default_bag_tare_kg: string;
-      }>(`select legal_name, slogan_en, slogan_ar, address, default_bag_tare_kg from company_settings where id=1`))[0] ?? null;
-      return { ship, loads, company };
     } catch (e) {
       fail(e);
     }
@@ -611,186 +487,6 @@ export const getAttendanceMonth = createServerFn({ method: "GET" })
         })),
         runs,
         containers,
-      };
-    } catch (e) {
-      fail(e);
-    }
-  });
-
-export const getContainer = createServerFn({ method: "GET" })
-  .middleware([authMiddleware])
-  .validator(z.object({ id: z.number() }))
-  .handler(async ({ context, data }) => {
-    try {
-      const q = await getQ();
-      const s = await actorAny(q, context.userId, ["export", "chambers"]);
-      const ship = (
-        await q<{
-          id: number;
-          customer: string;
-          customer_id: number;
-          customer_phone: string;
-          container_number: string;
-          container_type: string;
-          seal_no: string;
-          vessel_bl: string;
-          booking_ref: string;
-          incoterm: string;
-          loading_port: string;
-          discharge_port: string;
-          status: string;
-          doc_date: string;
-          ship_date: string | null;
-          invoice_date: string | null;
-          revenue_egp: string;
-          amount_paid: string;
-          product_cogs: string;
-          logistics_cogs: string;
-          labor_notes: string;
-          notes: string;
-        }>(
-          `select e.id, c.name as customer, e.customer_id, c.phone as customer_phone,
-                  e.container_number, e.container_type, coalesce(e.seal_no,'') as seal_no,
-                  coalesce(e.vessel_bl,'') as vessel_bl, e.booking_ref, e.incoterm,
-                  e.loading_port, e.discharge_port, coalesce(e.status,'Preparing') as status,
-                  e.doc_date, e.ship_date, e.invoice_date, e.revenue_egp, e.amount_paid,
-                  coalesce(e.product_cogs,0) as product_cogs, coalesce(e.logistics_cogs,0) as logistics_cogs,
-                  coalesce(e.labor_notes,'') as labor_notes, e.notes
-             from export_shipments e join customers c on c.id = e.customer_id
-            where e.id = $1`,
-          [data.id],
-        )
-      )[0] ?? null;
-      const packs = await q<{
-        id: number;
-        pack_size_kg: string;
-        bags: number;
-        line_net_kg: string;
-        unit_price: string;
-        grade_id: number;
-        grade: string;
-        grade_ar: string;
-      }>(
-        `select l.id, l.pack_size_kg, l.bags, l.line_net_kg, l.unit_price, g.id as grade_id, g.name_en as grade,
-                g.name_ar as grade_ar
-           from export_pack_lines l
-           join charcoal_grades g on g.id = coalesce(l.grade_id, (select id from charcoal_grades where code = 'natural'))
-          where l.shipment_id = $1 order by l.id`,
-        [data.id],
-      );
-      const costs = await q<{
-        id: number;
-        kind: string;
-        doc_date: string;
-        amount: string;
-        payment_method: string;
-        notes: string;
-      }>(
-        `select id, kind, doc_date, amount, payment_method, notes from export_container_costs where shipment_id = $1 order by id`,
-        [data.id],
-      );
-      const payments = await q<{
-        id: number;
-        doc_date: string;
-        amount: string;
-        wallet: string;
-        notes: string;
-      }>(
-        `select id, doc_date, amount, wallet, notes from export_payments where shipment_id = $1 order by id`,
-        [data.id],
-      );
-      let files: {
-        id: number;
-        file_type: string;
-        original_name: string;
-        mime: string;
-        size_bytes: number;
-        uploaded_at: string;
-        uploaded_by: string;
-      }[] = [];
-      try {
-        files = await q<{
-          id: number;
-          file_type: string;
-          original_name: string;
-          mime: string;
-          size_bytes: number;
-          uploaded_at: string;
-          uploaded_by: string;
-        }>(
-          `select id, file_type, original_name, mime, size_bytes, uploaded_at, uploaded_by
-             from export_container_files where shipment_id = $1 order by uploaded_at desc, id desc`,
-          [data.id],
-        );
-      } catch {
-        files = [];
-      }
-      const company = (
-        await q<{
-          legal_name: string;
-          slogan_en: string;
-          slogan_ar: string;
-          address: string;
-          default_bag_tare_kg: string;
-        }>(
-          `select legal_name, slogan_en, slogan_ar, address, default_bag_tare_kg from company_settings where id=1`,
-        )
-      )[0] ?? null;
-      const hideMoney = !can(s.role, "seeMoney");
-      const hideCost = !can(s.role, "seeCost");
-      return {
-        ship: ship
-          ? {
-              ...ship,
-              doc_date: String(ship.doc_date).slice(0, 10),
-              ship_date: ship.ship_date ? String(ship.ship_date).slice(0, 10) : null,
-              invoice_date: ship.invoice_date ? String(ship.invoice_date).slice(0, 10) : null,
-              revenue_egp: hideMoney ? null : ship.revenue_egp,
-              amount_paid: hideMoney ? null : ship.amount_paid,
-              product_cogs: hideCost ? null : ship.product_cogs,
-              logistics_cogs: hideCost ? null : ship.logistics_cogs,
-            }
-          : null,
-        packs: packs.map((p) => ({ ...p, unit_price: hideMoney ? null : p.unit_price })),
-        costs: hideMoney ? [] : costs.map((c) => ({ ...c, doc_date: String(c.doc_date).slice(0, 10) })),
-        payments: hideMoney ? [] : payments.map((p) => ({ ...p, doc_date: String(p.doc_date).slice(0, 10) })),
-        files: files.map((f) => ({
-          ...f,
-          uploaded_at: String(f.uploaded_at),
-        })),
-        company,
-      };
-    } catch (e) {
-      fail(e);
-    }
-  });
-
-export const getContainerFile = createServerFn({ method: "GET" })
-  .middleware([authMiddleware])
-  .validator(z.object({ fileId: z.number() }))
-  .handler(async ({ context, data }) => {
-    try {
-      const q = await getQ();
-      await actorAny(q, context.userId, ["export", "chambers"]);
-      const row = (
-        await q<{
-          id: number;
-          shipment_id: number;
-          original_name: string;
-          stored_name: string;
-          mime: string;
-        }>(
-          `select id, shipment_id, original_name, stored_name, mime from export_container_files where id = $1`,
-          [data.fileId],
-        )
-      )[0];
-      if (!row) throw new PlantError("NOT_FOUND", "File not found.", 404);
-      const { readContainerFile } = await import("./container-files");
-      const buf = readContainerFile(row.shipment_id, row.stored_name);
-      return {
-        name: row.original_name,
-        mime: row.mime,
-        base64: buf.toString("base64"),
       };
     } catch (e) {
       fail(e);

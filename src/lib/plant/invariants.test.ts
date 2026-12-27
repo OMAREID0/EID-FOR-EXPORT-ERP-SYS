@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import { describe, it } from "node:test";
 import { giveRates, makeTestDb } from "./test-db.ts";
 import { runInvariantChecks } from "./invariants.ts";
@@ -60,7 +59,7 @@ describe("demo seed invariants T1-T17", () => {
     const checks = await runStructuralChecks(q);
     assert.deepEqual(
       checks.map((c) => c.id),
-      ["T1", "T2", "T3", "T8", "T9", "T12", "T13", "T14", "T15", "T18", "T19", "T20", "T21", "T22", "T23", "T25", "T27"],
+      ["T1", "T2", "T3", "T8", "T9", "T12", "T13", "T14", "T15", "T18", "T19", "T20", "T21", "T22", "T23", "T24", "T25", "T26", "T27", "T28"],
     );
     const failed = checks.filter((c) => !c.ok);
     assert.equal(failed.length, 0, failed.map((f) => `${f.id}: ${f.detail}`).join("\n"));
@@ -553,14 +552,14 @@ describe("demo seed invariants T1-T17", () => {
     assert.equal(cogs, formatCents(DEMO.saleCogs));
   });
 
-  it("ship posts product + logistics in the ship month; remaining works on export invoice", async () => {
+  it("holds what a container cost until its invoice, and takes payments up to the invoice", async () => {
     const { q } = await makeDb();
     await seedDemo(q);
     const {
       createContainer,
       postContainerCost,
       shipContainer,
-      invoiceContainer,
+      postExportInvoice,
       postExportPayment,
       postCharcoalPurchase,
       accountBalance,
@@ -604,23 +603,20 @@ describe("demo seed invariants T1-T17", () => {
       createdBy: "test",
       clientNonce: "thc-1",
     });
-    const wipBeforeShip = await accountBalance(q, ACCOUNTS.WIP);
-    assert.equal(formatCents(wipBeforeShip), "500.00");
-    const shipped = await shipContainer(q, {
+    const waiting = async () => formatCents(await accountBalance(q, ACCOUNTS.ContainersNotInvoiced));
+    assert.equal(await waiting(), "500.00");
+    await shipContainer(q, { shipmentId: created.id, shipDate: "2026-03-25", createdBy: "test" });
+    assert.equal(await waiting(), "2000.00");
+    assert.equal(await accountBalance(q, ACCOUNTS.ShippingExport), 0n);
+    const inv = await postExportInvoice(q, {
       shipmentId: created.id,
-      shipDate: "2026-03-25",
-      createdBy: "test",
-    });
-    assert.equal(shipped.logistics, "500.00");
-    const wipAfter = await accountBalance(q, ACCOUNTS.WIP);
-    assert.equal(wipAfter, 0n);
-    const inv = await invoiceContainer(q, {
-      shipmentId: created.id,
-      invoiceDate: "2026-03-25",
+      docDate: "2026-03-25",
       createdBy: "test",
     });
     assert.equal(inv.revenue, "3000.00");
-    const pay = await postExportPayment(q, {
+    assert.equal(await waiting(), "0.00");
+    assert.equal(await accountBalance(q, ACCOUNTS.ShippingExport), 500_00n);
+    await postExportPayment(q, {
       shipmentId: created.id,
       docDate: "2026-03-26",
       amount: "1000.00",
@@ -629,7 +625,6 @@ describe("demo seed invariants T1-T17", () => {
       createdBy: "test",
       clientNonce: "exp-pay-1",
     });
-    assert.equal(pay.remaining, "2000.00");
     await assert.rejects(
       () =>
         postExportPayment(q, {

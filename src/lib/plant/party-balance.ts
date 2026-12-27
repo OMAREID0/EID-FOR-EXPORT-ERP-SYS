@@ -10,6 +10,8 @@ export type PartyMove = {
   kind: string;
   bags: number;
   amount: string;
+  /** The invoice this line belongs to. Empty for money paid on account. */
+  invoice: string | null;
 };
 
 type Row = {
@@ -20,6 +22,7 @@ type Row = {
   kind: string;
   bags: string | number;
   amount: string;
+  invoice: string | null;
 };
 
 function mapRow(r: Row): PartyMove {
@@ -31,6 +34,7 @@ function mapRow(r: Row): PartyMove {
     kind: r.kind,
     bags: Number(r.bags),
     amount: formatCents(parseCents(String(r.amount))),
+    invoice: r.invoice,
   };
 }
 
@@ -46,7 +50,7 @@ const twice = (doc: string) =>
   `cross join lateral (values (${doc}.doc_date, 1, ''), (${doc}.reversed_on, -1, ' taken back')) t(day, sign, note)`;
 
 const SUPPLIER_LINES = `
-  select party_id, name, id, doc_date::text as doc_date, kind, bags, amount::text as amount from (
+  select party_id, name, id, doc_date::text as doc_date, kind, bags, amount::text as amount, null as invoice from (
     select o.party_id, s.name, o.id, o.doc_date, 'Opening' as kind,
            0::numeric as bags,
            case when o.direction = 'Credit' then o.amount else -o.amount end as amount
@@ -64,10 +68,10 @@ const SUPPLIER_LINES = `
     select cp.supplier_id, s.name, cp.id, t.day, 'Bag purchase' || t.note, t.sign * cp.bags, t.sign * cp.total_amount
       from charcoal_purchases cp join suppliers s on s.id = cp.supplier_id ${twice("cp")}
     union all
-    select cp.supplier_id, s.name, c.id, c.doc_date, 'Bag purchase cost', 0, c.amount
+    select cp.supplier_id, s.name, c.id, t.day, 'Bag purchase cost' || t.note, 0, t.sign * c.amount
       from purchase_costs c
       join charcoal_purchases cp on cp.id = c.purchase_id
-      join suppliers s on s.id = cp.supplier_id
+      join suppliers s on s.id = cp.supplier_id ${twice("c")}
      where c.payment_method = 'CreditOnAccount'
     union all
     select p.supplier_id, s.name, p.id, t.day, 'Empty bags' || t.note, t.sign * p.quantity, t.sign * p.total_amount
@@ -92,6 +96,10 @@ const SUPPLIER_LINES = `
       from export_container_costs c join suppliers s on s.id = c.supplier_id ${twice("c")}
      where c.payment_method = 'CreditOnAccount'
     union all
+    select a.supplier_id, s.name, a.id, t.day, 'Asset' || t.note, 0, t.sign * a.value
+      from fixed_assets a join suppliers s on s.id = a.supplier_id ${twice("a")}
+     where a.payment_method = 'CreditOnAccount'
+    union all
     select p.supplier_id, s.name, p.id, t.day, 'Payment' || t.note, 0, -t.sign * p.amount
       from supplier_payments p join suppliers s on s.id = p.supplier_id ${twice("p")}
   ) x
@@ -100,31 +108,42 @@ const SUPPLIER_LINES = `
 `;
 
 const CUSTOMER_LINES = `
-  select party_id, name, id, doc_date::text as doc_date, kind, bags, amount::text as amount from (
+  select party_id, name, id, doc_date::text as doc_date, kind, bags, amount::text as amount, invoice from (
     select o.party_id, c.name, o.id, o.doc_date, 'Opening' as kind,
            0::numeric as bags,
-           case when o.direction = 'Debit' then o.amount else -o.amount end as amount
+           case when o.direction = 'Debit' then o.amount else -o.amount end as amount, null::text as invoice
       from opening_balances o
       join customers c on c.id = o.party_id
      where o.party_type = 'Customer'
     union all
-    select s.customer_id, c.name, s.id, t.day, 'Sale' || t.note, t.sign * s.quantity_bags, t.sign * s.revenue
+    select s.customer_id, c.name, s.id, t.day, 'Sale' || t.note, t.sign * s.quantity_bags, t.sign * s.revenue, 'Sale ' || s.id
       from sales_transactions s join customers c on c.id = s.customer_id ${twice("s")}
     union all
-    select s.customer_id, c.name, p.id, t.day, 'Sale receipt' || t.note, 0, -t.sign * p.amount
+    select s.customer_id, c.name, p.id, t.day, 'Sale receipt' || t.note, 0, -t.sign * p.amount, 'Sale ' || s.id
       from sale_payments p
       join sales_transactions s on s.id = p.sale_id
       join customers c on c.id = s.customer_id ${twice("p")}
     union all
-    select e.customer_id, c.name, e.id, coalesce(e.invoice_date, e.doc_date), 'Export', 0, e.revenue_egp
-      from export_shipments e join customers c on c.id = e.customer_id
+    select e.customer_id, c.name, i.id, t.day, 'Export' || t.note, 0, t.sign * i.revenue_egp, 'Container ' || e.id
+      from export_invoices i
+      join export_shipments e on e.id = i.shipment_id
+      join customers c on c.id = e.customer_id ${twice("i")}
     union all
-    select e.customer_id, c.name, p.id, p.doc_date, 'Export receipt', 0, -p.amount
+    select e.customer_id, c.name, p.id, t.day, 'Export receipt' || t.note, 0, -t.sign * p.cash_egp, 'Container ' || e.id
       from export_payments p
       join export_shipments e on e.id = p.shipment_id
-      join customers c on c.id = e.customer_id
+      join customers c on c.id = e.customer_id ${twice("p")}
     union all
-    select p.customer_id, c.name, p.id, t.day, 'Receipt' || t.note, 0, -t.sign * p.amount
+    -- The invoice is held at the rate of its own day. The bank paid at another one.
+    select e.customer_id, c.name, p.id, greatest(p.doc_date, i.doc_date), 'Exchange difference', 0, p.cash_egp - p.amount,
+           'Container ' || e.id
+      from export_payments p
+      join export_shipments e on e.id = p.shipment_id
+      join export_invoices i on i.shipment_id = e.id and i.reversed_on is null
+      join customers c on c.id = e.customer_id
+     where p.reversed_on is null
+    union all
+    select p.customer_id, c.name, p.id, t.day, 'Receipt' || t.note, 0, -t.sign * p.amount, null
       from customer_payments p join customers c on c.id = p.customer_id ${twice("p")}
   ) x
   where ($1::int is null or party_id = $1) and doc_date is not null and amount <> 0
@@ -179,24 +198,4 @@ export async function customerBalances(
     phone: p.phone ?? "",
     balance: formatCents(by.get(Number(p.id)) ?? 0n),
   }));
-}
-
-function csvCell(v: string): string {
-  if (/[",\n]/.test(v)) return `"${v.replaceAll('"', '""')}"`;
-  return v;
-}
-
-export function ledgerCsv(lines: PartyMove[]): string {
-  const body = lines.map(
-    (l) => `${csvCell(l.name)},${l.docDate},${csvCell(l.kind)},${l.amount}`,
-  );
-  return ["Name,Date,Memo,Amount", ...body].join("\n");
-}
-
-export function supplierLedgerCsv(lines: PartyMove[]): string {
-  return ledgerCsv(lines);
-}
-
-export function customerLedgerCsv(lines: PartyMove[]): string {
-  return ledgerCsv(lines);
 }

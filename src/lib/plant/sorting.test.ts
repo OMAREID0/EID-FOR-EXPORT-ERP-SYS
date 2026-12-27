@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { centerPnl, internalHeld } from "./center-pnl.ts";
 import { companyPnl } from "./company-pnl.ts";
 import { PlantError } from "./errors.ts";
+import { closePeriod } from "./periods.ts";
 import {
   accountBalance,
   buyPacking,
@@ -11,7 +12,7 @@ import {
   countCharcoal,
   countPacking,
   createContainer,
-  deleteContainer,
+  voidContainer,
   finishBatch,
   moveLotToPacking,
   packContainerBags,
@@ -27,7 +28,7 @@ import {
   startLine,
 } from "./posting.ts";
 import { deleteRate, saveRate } from "./rates.ts";
-import { assertBooksSurviveBackup, giveRates, makeTestDb } from "./test-db.ts";
+import { assertBooksSurviveBackup, assertRefused, giveRates, makeTestDb } from "./test-db.ts";
 import { ACCOUNTS as A } from "./types.ts";
 
 const by = { createdBy: "test", notes: "" };
@@ -160,6 +161,19 @@ describe("sorting raw charcoal into four grades", () => {
     const lump = (await b.lots("origin = 'Preparation'"))[0]!;
     await assert.rejects(() => b.sort([{ lotId: lump.id, bags: 5 }], ["5", "0", "0", "0"]), code("VALIDATION"));
   });
+
+  it("refuses a day before the bags came, and a day of a closed month", async () => {
+    const b = await books();
+    await b.buyRaw(10, "100");
+    const raw = (await b.lots())[0]!;
+    const sort = (docDate: string) => b.sort([{ lotId: raw.id, bags: 5 }], ["100", "0", "0", "0"], docDate);
+    await assertRefused(b.q, () => sort("2026-03-01"), "INVALID_DATE", "2026-03-02");
+    const [month] = await b.q<{ id: number }>(`select id from fiscal_periods where code = '2026-03'`);
+    await closePeriod(b.q, { periodId: month!.id, mode: "HardClosed", closedBy: "test" });
+    await assertRefused(b.q, () => sort("2026-03-20"), "PERIOD_HARD_CLOSED");
+    await sort("2026-04-01");
+    await assertBooksSurviveBackup(b.q);
+  });
 });
 
 describe("sorting wages", () => {
@@ -185,21 +199,26 @@ describe("sorting wages", () => {
     await assertBooksSurviveBackup(b.q);
   });
 
-  it("leave an order whose charcoal was used as it is", async () => {
+  it("follow the charcoal of an order that was already sold", async () => {
     const b = await books();
     await b.buyRaw(30, "100");
     const raw = (await b.lots())[0]!;
     await attend(b, [{ kind: "Sorting" }]);
     await b.sort([{ lotId: raw.id, bags: 10 }], ["200", "0", "0", "0"]);
     await b.sell(10, "20");
+    // 10 of 200 kg are sold. They carry 1/20 of the 1,000 of charcoal and of the wages.
+    const sold = async () => (await companyPnl(b.q, all)).cogs;
+    assert.equal(await sold(), 65_00n);
     await b.sort([{ lotId: raw.id, bags: 10 }], ["200", "0", "0", "0"]);
-    assert.deepEqual(await labor(b), ["300.00", "0.00"]);
+    assert.deepEqual(await labor(b), ["150.00", "150.00"]);
+    assert.equal(await sold(), 57_50n);
     await attend(b, [{ kind: "Sorting" }], "400");
-    assert.deepEqual(await labor(b), ["300.00", "100.00"]);
+    assert.deepEqual(await labor(b), ["200.00", "200.00"]);
+    assert.equal(await sold(), 60_00n);
     await attend(b, [{ kind: "Sorting" }], "250");
-    assert.deepEqual(await labor(b), ["300.00", "0.00"]);
-    // 50 more is in the used order than was paid. It shows as less Trading expense.
-    assert.equal((await companyPnl(b.q, all)).expenses, -50_00n);
+    assert.deepEqual(await labor(b), ["125.00", "125.00"]);
+    assert.equal(await sold(), 56_25n);
+    assert.equal((await companyPnl(b.q, all)).expenses, 0n);
     await assertBooksSurviveBackup(b.q);
   });
 
@@ -339,7 +358,7 @@ describe("empty bags", () => {
     await assertBooksSurviveBackup(b.q);
   });
 
-  it("packed in a container ship with it, and come back when it is deleted", async () => {
+  it("packed in a container ship with it, and come back when it is cancelled", async () => {
     const b = await stock();
     await b.buy(100, "50");
     await b.buyRaw(10, "100");
@@ -349,10 +368,11 @@ describe("empty bags", () => {
       loadingPort: "", dischargePort: "", incoterm: "FOB", laborNotes: "", lines: [{ packSizeKg: "5", bags: 40 }],
     })).id;
     await packContainerBags(b.q, { ...by, shipmentId: box, docDate: "2026-03-11", uses: [{ itemId: b.item, quantity: 40 }] });
-    const shipped = await shipContainer(b.q, { shipmentId: box, shipDate: "2026-03-12", createdBy: "test" });
-    assert.equal(shipped.logistics, "20.00");
+    await shipContainer(b.q, { shipmentId: box, shipDate: "2026-03-12", createdBy: "test" });
+    // 200 kg of charcoal for 1,000 and 40 bags at 0.50 wait for the invoice.
+    assert.equal(await accountBalance(b.q, A.ContainersNotInvoiced), 1_020_00n);
     await assertBooksSurviveBackup(b.q);
-    await deleteContainer(b.q, { shipmentId: box, docDate: "2026-03-13", userId: "test", role: "Admin", reverseCosts: true });
+    await voidContainer(b.q, { shipmentId: box, docDate: "2026-03-13", createdBy: "test", keepCosts: false });
     assert.deepEqual(await b.held(), { quantity: 100, value: "5000" });
     assert.equal((await companyPnl(b.q, all)).netProfit, 0n);
     await assertBooksSurviveBackup(b.q);

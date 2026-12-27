@@ -1,7 +1,7 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { RatesPanel } from "@/components/rates-panel";
-import { Button, Card, Field, Input, PageHead, PageStack, backupFileName, confirmAction, downloadText } from "@/components/ui";
+import { Button, Card, Field, Input, PageHead, PageStack, backupFileName, confirmAction, downloadFile } from "@/components/ui";
 import { backupJson, backupToFolder, closeFiscalPeriod, getDesktopInfo, getInvariants, listFiscalPeriods, reopenFiscalPeriod, resetDemoBooks, restoreJson, saveSettings, zeroAllBooks } from "@/lib/plant/api";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
@@ -106,7 +106,7 @@ function Inner() {
             variant="ghost"
             onClick={async () => {
               const dump = await backupJson();
-              downloadText(backupFileName(), JSON.stringify(dump, null, 2), "application/json");
+              downloadFile(backupFileName(), JSON.stringify(dump, null, 2), "application/json");
             }}
           >
             {tr("backup")}

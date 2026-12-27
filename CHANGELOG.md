@@ -2,6 +2,36 @@
 
 Product handbook: [README.md](README.md). Posting math and worked examples: [DOCS.md](DOCS.md).
 
+## 2026-12-27 — export, transfers, assets, reports
+
+- **Export invoices in USD, EUR or EGP,** by the ton or by the bag, at the rate of that day. He types the EGP that really arrived, and the difference is an exchange profit or loss. Money before the invoice is an advance.
+- **A container carries its own costs and charcoal** in account 1420 until its invoice, so the profit falls in the month of the invoice. Bills that come later count in their own month. Each container shows its profit.
+- **Take a container back.** Unshipping returns the charcoal and keeps the customer's money as an advance. A cancelled container is kept with its papers, and its money goes back only when he chooses to.
+- **Export papers** in English: commercial invoice and packing list. Rebates count when the money arrives.
+- **Move money** between the cash boxes and banks. The bank's fee on a payment by transfer (1%, in Settings) is added by itself and can be corrected.
+- **Assets** with a cost, a life in months, and the center that uses them. Each closed month takes its part. A sold or broken asset charges what is left.
+- **25 reports** with print and Excel: profit by month, spending, balance sheet, cash flow, cash book, statements, wood, kilns, yields, wages, stock, and sales by invoice, customer, grade and place.
+- **A corrected cost follows the charcoal all the way:** kiln, sorting, sale, container, empty bags and counts, each in its own month. Books with a price put right end the same as books where it was right from the start. A new test types random months both ways and compares them.
+- **Later costs of bought charcoal** can be corrected and cancelled.
+- **Numbers.** Arabic digits can be typed. "12,50" is refused instead of read as 1,250.
+- **Checks T24 and T26**: containers without an invoice equal account 1420, and the balance sheet balances. T27 covers workers too.
+
+Found by the review of the last step and fixed:
+
+- A second correction of a closed month counted as this month's own work, and moved the day the wood came.
+- Correcting the price of empty bags made a profit or a loss out of nothing.
+- A corrected cost was charged to the month of the delivery and not of the sale.
+- Wood or charcoal found by a count kept a wrong price after it was corrected.
+- A run opened again after its bags were counted moved the profit of the wrong month, and forgot its empty bags.
+- Correcting a sale of raw charcoal cut the dust a second time.
+- Prices with three decimals were rounded to two.
+- Books of the old version: charcoal paid at once could not be corrected, and a document reversed in Settings never gave its cash back.
+- Sorting could be typed in a closed month, or before its charcoal was made.
+- A load could not be cancelled when its line had wages in a closed month.
+- Dust sales had no Correct or Cancel.
+
+---
+
 ## 2026-12-27 — sorting, sales by the kilo, empty bags, corrections
 
 - **Sorting.** Raw bags go in, and lump charcoal, coarse, chips and dust come out by the scale. The cost is shared by kilograms × the relative value of each grade (Settings). A gap above 5% from the expected weight warns. The sorting wages of a day belong to the orders of that day.

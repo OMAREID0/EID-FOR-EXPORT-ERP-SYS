@@ -6,6 +6,7 @@
  * A document of a closed month is put right on the first day of the oldest open month. Its
  * profit effect is then marked as a correction, so it does not move the markup of this month.
  */
+import { type AssetArgs, assertAssetFree, moveDepreciation, postAsset } from "./assets.ts";
 import type { Cents } from "./decimal.ts";
 import { formatCents } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
@@ -19,8 +20,10 @@ import {
   postCharcoalPurchase,
   postWoodDelivery,
   purchaseIsUsed,
+  repriceFoundWood,
   reverseCharcoalPurchase,
   reverseWoodDelivery,
+  takeBackPurchaseCost,
 } from "./posting-buy.ts";
 import {
   type Q,
@@ -32,13 +35,22 @@ import {
   reverseEntries,
   withSetting,
 } from "./posting-core.ts";
+import { type BankFeeArgs, postOtherBankFee } from "./posting-cash.ts";
+import {
+  type ExportInvoiceArgs,
+  postExportInvoice,
+  takeBackContainerCost,
+  takeBackExportInvoice,
+  takeBackExportPayment,
+} from "./posting-export.ts";
 import { type PackingPurchaseArgs, correctPackingPurchase, reversePackingPurchase } from "./posting-packing.ts";
-import { type SaleArgs, postSale, refreshSalePaid, reverseSale } from "./posting-sales.ts";
+import { type SaleArgs, dustOfSale, postSale, refreshSalePaid, reverseSale } from "./posting-sales.ts";
 import { reverseSortingOrder } from "./posting-sort.ts";
 
 const TABLES = {
   WoodDelivery: "wood_deliveries",
   CharcoalPurchase: "charcoal_purchases",
+  PurchaseCost: "purchase_costs",
   PackingPurchase: "packing_purchases",
   Sale: "sales_transactions",
   SalePayment: "sale_payments",
@@ -49,6 +61,13 @@ const TABLES = {
   Payroll: "payroll_payouts",
   OwnerMove: "owner_moves",
   Sorting: "preparation_batches",
+  ExportInvoice: "export_invoices",
+  ExportPayment: "export_payments",
+  ContainerCost: "export_container_costs",
+  Rebate: "export_rebates",
+  Transfer: "cash_transfers",
+  BankFee: "bank_fees",
+  Asset: "fixed_assets",
 } as const;
 
 export type CorrectKind = keyof typeof TABLES;
@@ -86,20 +105,44 @@ async function takeOutOfRun(q: Q, cost: { id: number; batch_id: number; amount: 
 
 const LEDGER_NAME: Partial<Record<CorrectKind, string>> = { RunCost: "BatchDirectCost" };
 
+/**
+ * A document that was itself posted as a correction of a closed month is still about that month.
+ * Correcting it again, or cancelling it, must not touch the profit of the month it sits in.
+ */
+async function correctedDate(q: Q, kind: CorrectKind, id: number): Promise<string | null> {
+  const rows = await q<{ d: string | null }>(
+    `select corrects_on::text as d from journal_entries
+      where source_type = $1 and source_id = $2 and reversal_of_id is null order by id desc limit 1`,
+    [LEDGER_NAME[kind] ?? kind, id],
+  );
+  return rows[0]?.d?.slice(0, 10) ?? null;
+}
+
 /** Take the document back: its ledger entries, its cash, and whatever it did to the stock. */
-async function undo(q: Q, kind: CorrectKind, id: number, entry: Entry) {
+async function undo(q: Q, kind: CorrectKind, id: number, entry: Entry, cancelling: boolean) {
   const args = { ...entry, id };
   switch (kind) {
     case "WoodDelivery":
       return reverseWoodDelivery(q, args);
     case "CharcoalPurchase":
       return reverseCharcoalPurchase(q, args);
+    case "PurchaseCost":
+      return takeBackPurchaseCost(q, args);
     case "PackingPurchase":
       return reversePackingPurchase(q, args);
     case "Sale":
       return reverseSale(q, args);
     case "Sorting":
       return reverseSortingOrder(q, args);
+    case "ExportInvoice":
+      return takeBackExportInvoice(q, args);
+    case "ExportPayment":
+      return takeBackExportPayment(q, args);
+    case "ContainerCost":
+      return takeBackContainerCost(q, args);
+    case "Asset":
+      await assertAssetFree(q, id, cancelling);
+      return reverseEntries(q, { ...entry, sourceType: kind, sourceId: id });
     case "SalePayment": {
       const row = await one<{ sale_id: number; with_sale: boolean }>(
         q,
@@ -143,6 +186,9 @@ async function undo(q: Q, kind: CorrectKind, id: number, entry: Entry) {
     case "CustomerPayment":
     case "Payroll":
     case "OwnerMove":
+    case "Rebate":
+    case "Transfer":
+    case "BankFee":
       return reverseEntries(q, { ...entry, sourceType: kind, sourceId: id });
   }
 }
@@ -162,7 +208,7 @@ async function replace<A extends NewArgs, R extends Posted>(
   const { kind, id, createdBy } = args;
   const table = TABLES[kind];
   const nonce = next?.args.clientNonce?.trim();
-  if (nonce && kind !== "RunCost" && kind !== "Sorting") {
+  if (nonce && kind !== "RunCost" && kind !== "Sorting" && kind !== "BankFee") {
     const replay = await findNonceId(q, table as Parameters<typeof findNonceId>[1], nonce);
     if (replay != null) return { id: replay } as R;
   }
@@ -173,32 +219,48 @@ async function replace<A extends NewArgs, R extends Posted>(
   );
   if (old.reversed_on) throw new PlantError("ALREADY_REVERSED", "This document was already corrected or cancelled.");
   const day = await correctionDay(q, old.doc_date.slice(0, 10));
+  const heldFor = day.correctsOn ?? (await correctedDate(q, kind, id));
   const reason = args.reason?.trim() || (next ? "Typed wrong" : "Cancelled");
   const entry: Entry = { docDate: day.date, createdBy, reason };
+  const asCorrection = <T>(post: () => Promise<T>) => withSetting(q, "app.corrects_on", heldFor ?? "", post);
   const made = await withSetting(q, "app.defer_wallets", "on", async () => {
     // Marked first, so balances read while the new one posts leave the old one out.
     if (kind !== "Sorting") await q(`update ${table} set reversed_on = $2 where id = $1`, [id, day.date]);
-    if (!next?.ownUndo) {
-      await withSetting(q, "app.corrects_on", day.correctsOn ?? "", () => undo(q, kind, id, entry));
-    }
+    if (!next?.ownUndo) await asCorrection(() => undo(q, kind, id, entry, !next));
     if (!next) return null;
     const newDay = await correctionDay(q, next.args.docDate);
-    const correctsOn = next.ownUndo ? day.correctsOn : newDay.correctsOn;
+    const sameDay = next.ownUndo || next.args.docDate === old.doc_date.slice(0, 10);
+    const correctsOn = newDay.correctsOn ?? (sameDay ? heldFor : null);
     const posted = await withSetting(q, "app.corrects_on", correctsOn ?? "", () =>
       next.post(q, { ...next.args, docDate: newDay.date }, entry),
     );
     await q(`update ${table} set replaces_id = $2 where id = $1`, [posted.id, id]);
     return posted;
   });
+  if (kind === "WoodDelivery") await asCorrection(() => repriceFoundWood(q, id, entry));
   await assertNoWalletBelowZero(q);
   await audit(q, createdBy, kind, id, next ? "Correct" : "Cancel", null, made ? { replacedBy: made.id } : null, reason);
   return made;
 }
 
-/** Documents that touch no stock: payments, expenses, run costs, the owner's money. */
+type PlainKind =
+  | "PurchaseCost"
+  | "SalePayment"
+  | "CustomerPayment"
+  | "SupplierPayment"
+  | "Expense"
+  | "RunCost"
+  | "Payroll"
+  | "OwnerMove"
+  | "ExportPayment"
+  | "ContainerCost"
+  | "Rebate"
+  | "Transfer";
+
+/** Documents that move no wood, charcoal or bags: payments, expenses, later costs, the owner's money. */
 export async function correctPlain<A extends NewArgs, R extends Posted>(
   q: Q,
-  kind: "SalePayment" | "CustomerPayment" | "SupplierPayment" | "Expense" | "RunCost" | "Payroll" | "OwnerMove",
+  kind: PlainKind,
   id: number,
   args: A,
   post: (q: Q, args: A) => Promise<R>,
@@ -206,18 +268,35 @@ export async function correctPlain<A extends NewArgs, R extends Posted>(
   return (await replace(q, { kind, id, createdBy: args.createdBy }, { args, post }))!;
 }
 
+/**
+ * The day the goods came. A document that was put right after its month closed sits on the first
+ * day of the next month, so the real day is kept as long as that date is not typed again.
+ */
+async function cameOn(q: Q, kind: "WoodDelivery" | "CharcoalPurchase", id: number, typed: string): Promise<string> {
+  const real = await correctedDate(q, kind, id);
+  const { d } = await one<{ d: string }>(q, `select doc_date::text as d from ${TABLES[kind]} where id = $1`, [id]);
+  return real && typed === d.slice(0, 10) ? real : typed;
+}
+
 export async function correctWoodDelivery(q: Q, id: number, args: DeliveryArgs) {
-  const typed = { ...args, receivedOn: args.docDate };
+  const typed = { ...args, receivedOn: await cameOn(q, "WoodDelivery", id, args.docDate) };
   const used = await deliveryIsUsed(q, id);
-  return (await replace(q, { kind: "WoodDelivery", id, createdBy: args.createdBy }, {
+  const made = (await replace(q, { kind: "WoodDelivery", id, createdBy: args.createdBy }, {
     args: typed,
     ownUndo: used,
     post: (_, a, entry) => (used ? correctUsedDelivery(q, id, a, entry) : postWoodDelivery(q, a)),
   }))!;
+  const [pile] = await q<{ same: boolean }>(
+    `select was.weight_tons = now.weight_tons and was.wood_type_id = now.wood_type_id as same
+       from wood_deliveries was join wood_deliveries now on now.replaces_id = was.id where was.id = $1`,
+    [id],
+  );
+  // Another price leaves the pile as it was counted.
+  return { ...made, countAgain: made.countAgain === true && !pile?.same };
 }
 
 export async function correctCharcoalPurchase(q: Q, id: number, args: PurchaseArgs) {
-  const typed = { ...args, receivedOn: args.docDate };
+  const typed = { ...args, receivedOn: await cameOn(q, "CharcoalPurchase", id, args.docDate) };
   const own = (await purchaseIsUsed(q, id)) || (await hasExtraCosts(q, id));
   return (await replace(q, { kind: "CharcoalPurchase", id, createdBy: args.createdBy }, {
     args: typed,
@@ -227,7 +306,7 @@ export async function correctCharcoalPurchase(q: Q, id: number, args: PurchaseAr
 }
 
 async function hasExtraCosts(q: Q, purchaseId: number): Promise<boolean> {
-  return (await q(`select 1 from purchase_costs where purchase_id = $1 limit 1`, [purchaseId])).length > 0;
+  return (await q(`select 1 from purchase_costs where purchase_id = $1 and reversed_on is null limit 1`, [purchaseId])).length > 0;
 }
 
 export async function correctPacking(q: Q, id: number, args: PackingPurchaseArgs) {
@@ -242,7 +321,7 @@ export async function correctPacking(q: Q, id: number, args: PackingPurchaseArgs
 export async function correctSale(q: Q, id: number, args: SaleArgs) {
   const later = await laterPayments(q, id);
   return (await replace(q, { kind: "Sale", id, createdBy: args.createdBy }, {
-    args,
+    args: { ...args, dustWas: await dustOfSale(q, id) },
     post: async (_, a) => {
       const sale = await postSale(q, a);
       if (later === 0n) return sale;
@@ -259,6 +338,36 @@ export async function correctSale(q: Q, id: number, args: SaleArgs) {
       ]);
       await refreshSalePaid(q, sale.id);
       return sale;
+    },
+  }))!;
+}
+
+/** New prices, another rate or another day for the invoice of a container. The container stays shipped. */
+export async function correctExportInvoice(q: Q, id: number, args: ExportInvoiceArgs) {
+  return (await replace(q, { kind: "ExportInvoice", id, createdBy: args.createdBy }, {
+    args,
+    post: async (_, a) => {
+      // The day typed on the form says which month it belongs to.
+      await q(`update export_shipments set corrects_on = null where id = $1`, [a.shipmentId]);
+      return postExportInvoice(q, a);
+    },
+  }))!;
+}
+
+export async function correctBankFee(q: Q, id: number, args: BankFeeArgs) {
+  return (await replace(q, { kind: "BankFee", id, createdBy: args.createdBy }, {
+    args,
+    post: (_, a) => postOtherBankFee(q, id, a),
+  }))!;
+}
+
+export async function correctAsset(q: Q, id: number, args: AssetArgs) {
+  return (await replace(q, { kind: "Asset", id, createdBy: args.createdBy }, {
+    args,
+    post: async (_, a) => {
+      const asset = await postAsset(q, a);
+      await moveDepreciation(q, id, asset.id);
+      return asset;
     },
   }))!;
 }

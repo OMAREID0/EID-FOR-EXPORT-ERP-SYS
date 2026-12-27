@@ -5,8 +5,8 @@ import { PlantError } from "./errors.ts";
 import {
   accountBalance,
   createContainer,
-  deleteContainer,
-  invoiceContainer,
+  voidContainer,
+  postExportInvoice,
   postCharcoalPurchase,
   postContainerCost,
   postCustomerPayment,
@@ -25,13 +25,14 @@ import {
   shipContainer,
   walletBalance,
 } from "./posting.ts";
-import { assertBooksSurviveBackup, makeTestDb } from "./test-db.ts";
+import { assertBooksSurviveBackup, makeTestDb, noBankFee } from "./test-db.ts";
 import { ACCOUNTS as A, CASH_METHODS, paymentWallet, type Wallet, WALLETS, walletAccount } from "./types.ts";
 
 const by = { createdBy: "test", notes: "" };
 
 async function books() {
   const { q } = await makeTestDb();
+  await noBankFee(q);
   for (const wallet of WALLETS) {
     await postOpening(q, {
       partyType: wallet, partyId: null, accountCode: walletAccount(wallet), docDate: "2026-03-01",
@@ -135,13 +136,13 @@ describe("two banks, the vault and the shop box", () => {
       await shipContainer(q, { shipmentId: id, shipDate: "2026-03-03", createdBy: "test" });
       const billed = await q<{ v: string }>(`select revenue_egp::text as v from export_shipments where id = $1`, [id]);
       if (Number(billed[0]!.v) === 0) {
-        await invoiceContainer(q, { shipmentId: id, invoiceDate: "2026-03-03", createdBy: "test" });
+        await postExportInvoice(q, { shipmentId: id, docDate: "2026-03-03", createdBy: "test" });
       }
       await postExportPayment(q, { ...at, docDate: "2026-03-04", shipmentId: id, amount: "150", wallet });
       assert.equal((await held(q))[wallet], "9950.00");
       await assertBooksSurviveBackup(q);
-      await deleteContainer(q, {
-        shipmentId: id, docDate: "2026-03-05", userId: "test", role: "Admin", reverseCosts: true, writeOff: true,
+      await voidContainer(q, {
+        shipmentId: id, docDate: "2026-03-05", createdBy: "test", keepCosts: false, refund: true,
       });
       const end = await held(q);
       for (const w of WALLETS) assert.equal(end[w], "10000.00", w);
