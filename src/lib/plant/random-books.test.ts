@@ -561,7 +561,7 @@ const DIARY = [
   "deliver", "deliver", "load", "load", "load", "countWood", "cost", "spend", "labor", "labor", "labor", "laborAgain",
   "finish", "finish", "finish", "finish", "finish", "reopen", "reopen", "cancelLoad", "sort", "sort", "sort", "unsort", "sell", "sell", "sell",
   "buyCharcoal", "buyCharcoal", "purchaseCost", "purchaseCost", "buyBags", "countEmpty", "countStore", "countStore", "receive", "paySale",
-  "paySupplier", "owner", "correct", "correct", "correct", "correct", "cancel", "cancel", "box", "box", "boxBags", "ship", "ship",
+  "paySupplier", "owner", "correct", "correct", "correct", "correct", "correctFirstDay", "correctFirstDay", "cancel", "cancel", "box", "box", "boxBags", "ship", "ship",
   "ship", "unship", "dropBox", "pay", "invoiceBox", "invoiceBox", "invoiceBox", "payBox", "payBox", "payBox", "boxCost", "boxCost",
   "rebate", "transfer", "asset", "assetOut", "assetBack",
 ];
