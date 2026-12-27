@@ -107,8 +107,8 @@ async function runsOfLine(q: Q, line: number, docDate: string, without?: number)
 /** The pay split equally over the chosen work, before looking at what is already closed. */
 type Wanted = {
   shares: Shares;
-  /** The runs of each line that was chosen. */
-  lines: number[][];
+  /** What each run gets as one of its line, for every line that was chosen. A kiln can also be work of its own. */
+  lines: Map<number, Cents>[];
 };
 
 async function wantedShares(
@@ -124,7 +124,7 @@ async function wantedShares(
   },
 ): Promise<Wanted> {
   const out = new Shares();
-  const lines: number[][] = [];
+  const lines: Map<number, Cents>[] = [];
   const parts = allocateByWeight(targets.map(() => 1n), pay);
   for (const [i, t] of targets.entries()) {
     const part = parts[i]!;
@@ -136,7 +136,7 @@ async function wantedShares(
       for (const [n, run] of runs.entries()) out.add("Kiln", run, each[n]!);
       // What belongs to kilns that are still empty waits in factory expense until they start.
       out.add("General", null, part - each.slice(0, runs.length).reduce((sum, share) => sum + share, 0n));
-      lines.push(runs);
+      lines.push(new Map(runs.map((run, n) => [run, each[n]!])));
     } else if (t.kind === "Kiln" || t.kind === "Container") {
       out.add(t.kind, t.id!, part);
     } else {
@@ -180,14 +180,14 @@ async function keepClosedShares(q: Q, { shares: wanted, lines }: Wanted, held: S
       out.add(target, id, next);
     }
   }
-  for (const runs of lines) {
-    const over = runs.reduce((sum, run) => sum + (tooMuch.get(run) ?? 0n), 0n);
+  for (const line of lines) {
+    const over = [...line.keys()].reduce((sum, run) => sum + (tooMuch.get(run) ?? 0n), 0n);
     if (over === 0n) continue;
-    const open: number[] = [];
-    for (const run of runs) if (!(await isClosedRun(q, run))) open.push(run);
-    const room = open.reduce((sum, run) => sum + out.get("Kiln", run), 0n);
+    const open: [run: number, part: Cents][] = [];
+    for (const [run, part] of line) if (!(await isClosedRun(q, run))) open.push([run, part]);
+    const room = open.reduce((sum, [, part]) => sum + part, 0n);
     const left = allocateByWeight(open.map(() => 1n), room > over ? room - over : 0n);
-    for (const [n, run] of open.entries()) out.add("Kiln", run, left[n]! - out.get("Kiln", run));
+    for (const [n, [run, part]] of open.entries()) out.add("Kiln", run, left[n]! - part);
     out.add("General", null, room > over ? over : room);
   }
   return out;

@@ -103,7 +103,7 @@ export const DAY_FIELDS: Record<DaySection, DayField[]> = {
   ],
   hadWood: [
     field("wood", "woodType", "pick"), field("kg", "weightKg", "number"), field("price", "costPerKg", "number"),
-    field("ageUnit", "howOld", "pick"), field("age", "howMany", "whole"),
+    field("ageUnit", "howOldNow", "pick"), field("age", "howMany", "whole"),
   ],
   hadKilns: [
     field("kiln", "chamber", "pick"), field("wood", "woodType", "pick"), field("kg", "weightKg", "number"),
@@ -126,6 +126,18 @@ export function isBlank(section: DaySection, row: DayRow): boolean {
   return DAY_FIELDS[section].every((f) => (f.kind === "pick" && !f.starts) || !row[f.key]?.trim());
 }
 
+/** A customer owes the factory, and the factory owes the others, unless he says so. */
+export const usualSide = (what: string) => (what === "customer" ? "owesUs" : "weOwe");
+
+/** The line after one answer on it. An answer that belonged to the old type of the line goes with it. */
+export function answered(section: DaySection, row: DayRow, field: string, value: string): DayRow {
+  const next = { ...row, [field]: value };
+  if (field !== "what") return next;
+  if (section === "hadDebts") next.side = usualSide(value);
+  if (section === "cash") next.who = "";
+  return next;
+}
+
 export const typedRows = (body: DayBody, section: DaySection): DayRow[] =>
   (body[section]?.rows ?? []).filter((row) => !isBlank(section, row));
 
@@ -142,7 +154,7 @@ export type DayProblem = {
 export type DayWarning = {
   section: DaySection;
   key: string;
-  what: "countAgain" | "yieldOutside" | "sortGap" | "woodGap" | "advance" | "cashGap" | "tooEarly" | "newName" | "boxBelowZero";
+  what: "countAgain" | "countStoreAgain" | "yieldOutside" | "sortGap" | "woodGap" | "advance" | "cashGap" | "tooEarly" | "newName" | "boxBelowZero";
   /** The size of it, when it has one. */
   text?: string;
   /** The cash box or bank it is about. */

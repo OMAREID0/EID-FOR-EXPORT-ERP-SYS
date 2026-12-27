@@ -49,7 +49,7 @@ export function writeContainerFile(shipmentId: number, fileId: number, bytes: Bu
   const dir = join(containerFilesRoot(), String(shipmentId));
   mkdirSync(dir, { recursive: true });
   const stored = `${fileId}-${randomBytes(4).toString("hex")}`;
-  writeFileSync(join(dir, stored), bytes);
+  writeFileSync(join(dir, stored), bytes, { flush: true });
   return stored;
 }
 

@@ -71,6 +71,7 @@ describe("desktop data dir", () => {
 
   it("portable lock names", () => {
     assert.equal(isPortableLock("/app", (p: string) => p.endsWith("PlantLedger.portable")), true);
+    assert.equal(isPortableLock("/app", (p: string) => p.endsWith("portable.lock.txt")), true);
     assert.equal(isPortableLock("/app", () => false), false);
   });
 });

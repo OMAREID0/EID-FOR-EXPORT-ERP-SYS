@@ -1,3 +1,4 @@
+import { FormWords } from "@/components/form-words";
 import { NightKilnAtmosphere } from "@/components/night-kiln";
 import { PreviewHostBridge } from "@/components/preview-host-bridge";
 import { AuthProvider } from "@/lib/auth/provider";
@@ -37,6 +38,7 @@ export const Route = createRootRoute({
       <body className="nk">
         <NightKilnAtmosphere />
         <PreviewHostBridge />
+        <FormWords />
         <AuthProvider>
           <Outlet />
         </AuthProvider>

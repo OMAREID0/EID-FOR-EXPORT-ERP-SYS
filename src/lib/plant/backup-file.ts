@@ -5,7 +5,6 @@
  */
 import { createHash } from "node:crypto";
 import {
-  copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -38,7 +37,9 @@ export type BackupState = {
 const STATE_FILE = "last-backup.json";
 /** Scans sit in the second folder under the same names as on this PC. */
 const SCANS = "container-files";
-const NAME = /^erp-(\d{4})(\d{2})(\d{2})-?(\d{2})(\d{2})(\d{2})(-\d+)?(-before-restore)?\.json(\.gz)?$/;
+/** erp-20260311-210000-to-20260310.json.gz: when it was saved, and the last day in the books. */
+const NAME =
+  /^erp-(\d{4})(\d{2})(\d{2})-?(\d{2})(\d{2})(\d{2})(-\d+)?(?:-to-(\d{4})(\d{2})(\d{2})|(-empty))?(-before-restore)?\.json(\.gz)?$/;
 /** Every file of this many days is kept, and after that the last one of each month. */
 const KEEP_DAYS = 30;
 
@@ -81,10 +82,10 @@ function renameWhenFree(from: string, to: string) {
   }
 }
 
-/** Written under another name first, so a power cut never leaves half a file that looks whole. */
+/** On the disk under another name first, so a power cut never leaves half a file that looks whole. */
 function writeWhole(file: string, bytes: Buffer) {
   try {
-    writeFileSync(`${file}.part`, bytes);
+    writeFileSync(`${file}.part`, bytes, { flush: true });
     renameWhenFree(`${file}.part`, file);
   } catch (e) {
     rmSync(`${file}.part`, { force: true });
@@ -99,23 +100,40 @@ function parseBackup(bytes: Buffer): Dump {
   return dump;
 }
 
-export type BackupFile = { name: string; at: string; size: number };
-
-const timeOf = (name: string) => {
-  const m = NAME.exec(name)!;
-  return `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}`;
+export type BackupFile = {
+  name: string;
+  at: string;
+  size: number;
+  /** The last day in the books. Null when nothing was posted yet, and left out by an older program. */
+  until?: string | null;
 };
+
+function readName(name: string): Omit<BackupFile, "size"> {
+  const m = NAME.exec(name)!;
+  const until = m[11] ? null : m[8] ? `${m[8]}-${m[9]}-${m[10]}` : undefined;
+  return { name, at: `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}`, until };
+}
 /** Files of the same second are numbered: none, 1, 2. */
 const turnOf = (name: string) => Number(NAME.exec(name)![7]?.slice(1) ?? 0);
 
-/** The files in a folder, the newest first. */
+/** The newest first, and empty books after all the others: nobody looks for those. */
+export const newestFirst = (a: BackupFile, b: BackupFile) =>
+  Number(a.until === null) - Number(b.until === null) || (a.at < b.at ? 1 : a.at > b.at ? -1 : turnOf(b.name) - turnOf(a.name));
+
+/** The files in a folder. A folder that cannot be read has none. */
 export function listBackupFiles(folder: string): BackupFile[] {
-  if (!folder || !existsSync(folder)) return [];
-  return readdirSync(folder)
-    .filter((name) => NAME.test(name))
-    .map((name) => ({ name, at: timeOf(name), size: statSync(join(folder, name)).size }))
-    .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : turnOf(b.name) - turnOf(a.name)));
+  if (!folder) return [];
+  try {
+    return readdirSync(folder)
+      .filter((name) => NAME.test(name))
+      .map((name) => ({ ...readName(name), size: statSync(join(folder, name)).size }))
+      .sort(newestFirst);
+  } catch {
+    return [];
+  }
 }
+
+const holdsBooks = (folder: string) => listBackupFiles(folder).some((f) => f.until !== null);
 
 /** Read a file of the backups folder and check its seal. */
 export function readBackupFile(folder: string, name: string): Dump {
@@ -149,7 +167,7 @@ function copyScan(from: string, to: string, stamp: string) {
     renameWhenFree(to, `${to}.${stamp}`);
   }
   mkdirSync(dirname(to), { recursive: true });
-  copyFileSync(from, to);
+  writeFileSync(to, readFileSync(from), { flush: true });
   if (hashOf(to) !== hashOf(from)) throw new PlantError("BACKUP_COPY", `The copy of ${from} is not the same as the paper.`);
 }
 
@@ -184,10 +202,18 @@ export type BackupPlace = {
   scans: string;
 };
 
+/** The last day with something posted, or nothing for empty books. */
+function lastDay(dump: Dump): string {
+  let last = "";
+  for (const entry of dump.journal_entries as { doc_date: string }[]) if (entry.doc_date > last) last = entry.doc_date;
+  return last;
+}
+
 /** Write the books into a folder, and read the file back. Returns its name. */
 function writeBooks(dump: Dump, folder: string, stamp: string, ending = ""): string {
-  let name = `erp-${stamp}${ending}.json.gz`;
-  for (let n = 1; existsSync(join(folder, name)); n += 1) name = `erp-${stamp}-${n}${ending}.json.gz`;
+  const day = lastDay(dump);
+  const turn = readdirSync(folder).filter((name) => NAME.test(name) && name.startsWith(`erp-${stamp}`)).length;
+  const name = `erp-${stamp}${turn ? `-${turn}` : ""}${day ? `-to-${day.replaceAll("-", "")}` : "-empty"}${ending}.json.gz`;
   writeWhole(join(folder, name), gzipSync(JSON.stringify(dump)));
   if (readBackupFile(folder, name).checksum !== dump.checksum) {
     throw new PlantError("BACKUP_COPY", `The backup in ${folder} is not the same as the books.`);
@@ -242,8 +268,8 @@ export function saveBackup(
   if (place.second) {
     try {
       if (!existsSync(place.second)) throw new PlantError("BACKUP_FOLDER", `The second backup folder is not there: ${place.second}`);
-      // A new PC: the files there are the real books, and an empty one on top of them would hide them.
-      if (!(dump.journal_entries as unknown[]).length && listBackupFiles(place.second).length) {
+      // A new PC: the books of the factory are in that folder, and the ones here are still empty.
+      if (!lastDay(dump) && holdsBooks(place.second) && !holdsBooks(place.folder)) {
         throw new PlantError("BACKUP_EMPTY", `The books here are still empty, so the files in ${place.second} were left as they are. To go on with them, restore one from the list.`);
       }
       saveIn(place.second);

@@ -374,6 +374,19 @@ describe("wages reach the work that was done", () => {
     await assertBooksSurviveBackup(f.q);
   });
 
+  it("leaves a kiln the pay of its own job when the rest of its line is shared again", async () => {
+    const f = await factory();
+    const [first, own] = [await load(f, 5, "5", "2026-03-02"), await load(f, 6, "5", "2026-03-02")];
+    // 150 for the line and 150 for kiln 6 alone.
+    await f.day("2026-03-05", [{ kind: "Line", id: 2 }, { kind: "Kiln", id: own.id }]);
+    await close(f.q, first.id, "2026-03-05");
+    const { ids: [third] } = await startLine(f.q, {
+      chamberIds: [7], species: [{ woodTypeId: f.wood, tons: "5" }], startDocDate: "2026-03-05", createdBy: "test",
+    });
+    assert.deepEqual([await f.direct(first.id), await f.direct(own.id), await f.direct(third!)], ["75.00", "187.50", "37.50"]);
+    await assertBooksSurviveBackup(f.q);
+  });
+
   it("refuses to close a run before a day whose wage it already has", async () => {
     const f = await factory();
     const run = await load(f, 1, "5", "2026-03-02");

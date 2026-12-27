@@ -12,13 +12,13 @@ export const serverUrl = (port = DESKTOP_PORT) => `http://${HOST}:${port}`;
  *   paths: ReturnType<typeof import("./data-dir.mjs").plantPaths>,
  *   exeDir: string,
  *   version: string,
- *   closeToken: string,
+ *   token: string,
  *   windowPid: number,
  *   port?: number,
  *   env?: NodeJS.ProcessEnv,
  * }} opts
  */
-export function serverEnv({ paths, exeDir, version, closeToken, windowPid, port = DESKTOP_PORT, env = process.env }) {
+export function serverEnv({ paths, exeDir, version, token, windowPid, port = DESKTOP_PORT, env = process.env }) {
   const all = {
     ...env,
     ELECTRON_RUN_AS_NODE: "1",
@@ -29,7 +29,7 @@ export function serverEnv({ paths, exeDir, version, closeToken, windowPid, port 
     PLANT_ROOT: paths.root,
     PLANT_FILES_DIR: paths.files,
     PLANT_EXE_DIR: exeDir,
-    PLANT_CLOSE_TOKEN: closeToken,
+    PLANT_WINDOW_TOKEN: token,
     // The server ends when this process is gone.
     PLANT_WINDOW_PID: String(windowPid),
     // The only address a sign-in is taken from.

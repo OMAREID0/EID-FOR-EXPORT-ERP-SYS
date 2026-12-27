@@ -668,11 +668,19 @@ export async function postOpening(
     throw new PlantError("OPENING_ACCOUNT", "Vault and bank openings have no party.");
   }
   const wallet = isWallet(args.partyType) ? args.partyType : null;
-  const [typed] = await q(
-    `select 1 from opening_balances where party_type = $1 and party_id is not distinct from $2::int and reversed_on is null`,
+  const [typed] = await q<{ id: number; earlier: boolean; nothing: boolean }>(
+    `select o.id, o.amount = 0 as nothing, o.doc_date < c.go_live_date as earlier
+       from opening_balances o cross join company_settings c
+      where o.party_type = $1 and o.party_id is not distinct from $2::int and o.reversed_on is null`,
     [args.partyType, args.partyId],
   );
-  if (typed) throw new PlantError("VALIDATION", "What this one had on the first day is in the books already. Cancel that line first.");
+  // The program before this one wrote down that somebody had nothing.
+  if (typed?.nothing) await q(`update opening_balances set reversed_on = $2 where id = $1`, [typed.id, args.docDate]);
+  else if (typed?.earlier) {
+    throw new PlantError("VALIDATION", "The books know this one from before the first day, so what he had that morning is in them already.");
+  } else if (typed) {
+    throw new PlantError("VALIDATION", "What this one had on the first day is in the books already. Cancel that line first.");
+  }
   if (args.amount > 0n && args.direction === "Credit" && wallet) {
     await assertWalletCovers(q, wallet, args.amount);
   }

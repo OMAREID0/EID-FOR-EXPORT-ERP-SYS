@@ -7,7 +7,7 @@ import { backupSoon, emptyAfterBackup } from "./backup-run";
 import { dayLists } from "./daily";
 import { type DayBody, OPENING_SECTIONS } from "./day-rows";
 import { localTodayISO } from "./dates";
-import { correctFirstBalance, type OpeningPage, openingItems, openingState, openingWorth, postOpeningPage, readOpeningPage, saveOpeningPage } from "./opening-stock";
+import { assertNotPosted, correctFirstBalance, type OpeningPage, openingItems, openingState, openingWorth, postOpeningPage, readOpeningPage, saveOpeningPage } from "./opening-stock";
 import { getQ, withTx, withTxIf } from "./tx";
 
 const pageZ = z.object({
@@ -79,7 +79,9 @@ export const saveOpeningPosted = createServerFn({ method: "POST" })
       const posted = (result: { problems: unknown[] }) => result.problems.length === 0;
       const done = await withTxIf(async (q) => {
         const s = await actor(q, context.userId, "openings");
-        return postOpeningPage(q, { ...data, body: data.body as DayBody, createdBy: s.userId });
+        const body = data.body as DayBody;
+        await assertNotPosted(q, body);
+        return postOpeningPage(q, { ...data, body, createdBy: s.userId });
       }, posted);
       if (posted(done)) backupSoon();
       return done;

@@ -3,7 +3,7 @@
  * Build a Windows portable PlantLedger.exe (Electron + Nitro node_server).
  * Data is never baked into the exe.
  */
-import { cpSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 
@@ -55,7 +55,7 @@ mkdirSync(out, { recursive: true });
 const portableZipDir = join(out, "PlantLedger-Portable");
 if (existsSync(join(out, "PlantLedger.exe"))) {
   mkdirSync(portableZipDir, { recursive: true });
-  cpSync(join(out, "PlantLedger.exe"), join(portableZipDir, "PlantLedger.exe"));
+  copyFileSync(join(out, "PlantLedger.exe"), join(portableZipDir, "PlantLedger.exe"));
   writeFileSync(join(portableZipDir, "portable.lock"), "portable\n");
   mkdirSync(join(portableZipDir, "data"), { recursive: true });
   writeFileSync(

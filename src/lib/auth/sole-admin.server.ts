@@ -21,21 +21,25 @@ export function ensureSoleAdmin(): Promise<void> {
   return pending;
 }
 
-function secretPath(): string {
+/** The second one is what he gets when he makes the file himself: Windows hides the .txt behind the name. */
+function secretFiles(): [string, string] {
   const dir = plantDataDir() ?? join(process.cwd(), "Data");
   mkdirSync(dir, { recursive: true });
-  return join(dir, "admin.secret");
+  return [join(dir, "admin.secret"), join(dir, "admin.secret.txt")];
 }
+const secretFile = () => secretFiles().find((file) => existsSync(file));
 
 function readSavedSecret(): string | undefined {
-  const file = secretPath();
-  if (!existsSync(file)) return undefined;
-  const saved = readFileSync(file, "utf8").trim();
-  return saved || undefined;
+  const file = secretFile();
+  return (file && readFileSync(file, "utf8").trim()) || undefined;
+}
+
+function removeSecret(): void {
+  for (const file of secretFiles()) rmSync(file, { force: true });
 }
 
 function writeSavedSecret(value: string): void {
-  writeFileSync(secretPath(), `${value}\n`, { mode: 0o600 });
+  writeFileSync(secretFiles()[0], `${value}\n`, { mode: 0o600 });
   console.info("[auth] first admin secret written to the data folder (admin.secret). It is not logged.");
 }
 
@@ -61,18 +65,18 @@ async function run(): Promise<void> {
 export async function needsFirstPassword(): Promise<boolean> {
   if (isPlantDemo() || dbSource !== "pglite" || process.env.PLANT_ADMIN_PASSWORD?.trim()) return false;
   await ensureSoleAdmin();
-  return existsSync(secretPath());
+  return secretFile() !== undefined;
 }
 
 export async function chooseFirstPassword(chosen: string): Promise<void> {
   if (!(await needsFirstPassword())) throw new PlantError("FORBIDDEN", "The password was chosen already. Sign in with it.", 403);
   await setPassword(await getSql(), chosen);
-  rmSync(secretPath());
+  removeSecret();
 }
 
 export async function changePassword(current: string, chosen: string): Promise<void> {
   const sql = await getSql();
   if (!(await isPassword(sql, current))) throw new PlantError("FORBIDDEN", "The password now is not right.", 403);
   await setPassword(sql, chosen);
-  rmSync(secretPath(), { force: true });
+  removeSecret();
 }

@@ -32,7 +32,7 @@ import {
   timesPrice,
   tonsTimesPrice,
 } from "./decimal.ts";
-import { daysBefore } from "./dates.ts";
+import { assertDocumentDate, daysBefore } from "./dates.ts";
 import { PlantError } from "./errors.ts";
 import { restartNumbers } from "./backup-tables.ts";
 import { clearMovements } from "./seed.ts";
@@ -43,6 +43,7 @@ import {
   type Q,
   audit,
   correctOpening,
+  lastWoodCount,
   OF_THE_FIRST_DAY,
   one,
   openingControlAccount,
@@ -51,6 +52,7 @@ import {
   savePackingItem,
   setBatchStatus,
   shareLineWages,
+  storeWasCounted,
 } from "./posting.ts";
 import { balanceSides } from "./report-queries.ts";
 import { ACCOUNTS, type BatchStatus, BATCH_FLOW, isSortedGrade, KILO_BAG, type PartyType, type Wallet } from "./types.ts";
@@ -112,7 +114,9 @@ async function woodLot(q: Q, came: string, wood: WoodArgs, inKiln: boolean) {
 export async function hadWood(q: Q, args: By & WoodArgs) {
   const lot = await woodLot(q, args.docDate, args, false);
   const quantity = formatTons(lot.weight);
-  return { id: await postItem(q, args, { kind: "Wood", refId: lot.id, quantity, value: lot.value, account: ACCOUNTS.WoodInventory }) };
+  const id = await postItem(q, args, { kind: "Wood", refId: lot.id, quantity, value: lot.value, account: ACCOUNTS.WoodInventory });
+  const count = await lastWoodCount(q, args.woodTypeId);
+  return { id, said: count && count.docDate >= args.docDate ? ("countAgain" as const) : undefined };
 }
 
 export type KilnArgs = By & {
@@ -196,7 +200,8 @@ export async function hadCharcoal(q: Q, args: CharcoalArgs) {
       formatRate6(costPerBag6(value, Number(quantity))), args.docDate, value.toString(),
     ],
   );
-  return { id: await postItem(q, args, { kind: "Charcoal", refId: lot.id, quantity, value, account: ACCOUNTS.CharcoalInventory }) };
+  const id = await postItem(q, args, { kind: "Charcoal", refId: lot.id, quantity, value, account: ACCOUNTS.CharcoalInventory });
+  return { id, said: (await storeWasCounted(q, args.docDate, args)) ? ("countStoreAgain" as const) : undefined };
 }
 
 export async function hadBags(q: Q, args: By & { itemId: number; quantity: number; value: string }) {
@@ -206,7 +211,7 @@ export async function hadBags(q: Q, args: By & { itemId: number; quantity: numbe
     kind: "Bags", refId: args.itemId, quantity: String(args.quantity), value, account: ACCOUNTS.PackingMaterials,
   });
   await addOpeningBags(q, { docDate: args.docDate, documentId: id, itemId: args.itemId, quantity: args.quantity, value });
-  return { id };
+  return { id, said: (await storeWasCounted(q, args.docDate, args)) ? ("countStoreAgain" as const) : undefined };
 }
 
 /* ─────────────── names typed on the page ─────────────── */
@@ -259,16 +264,20 @@ export async function openingState(q: Q): Promise<Opening> {
             c.go_live_date is null or not exists
               (select 1 from fiscal_periods p where c.go_live_date between p.start_date and p.end_date and p.status <> 'Open') as open,
             exists (select 1 from journal_entries e where not ${OF_THE_FIRST_DAY}) as "oldBooks",
-            not exists (select 1 from month_snapshots) as "canEmpty"
+            not exists (select 1 from fiscal_periods where status = 'HardClosed' and closed_by is distinct from '${BY_THE_FIRST_DAY}') as "canEmpty"
        from company_settings c where c.id = 1`,
   );
 }
+
+/** Who closed the months before the first day. The others were closed by him. */
+const BY_THE_FIRST_DAY = "first-day";
 
 /**
  * The first day of the books. The months before it are locked, and raw charcoal is no longer cut
  * as dust when it is sold: from here on it is sorted.
  */
 async function startBooks(q: Q, by: By, oldBooks: boolean) {
+  assertDocumentDate(by.docDate);
   if (oldBooks && !by.docDate.endsWith("-01")) {
     throw new PlantError("INVALID_DATE", "These books have documents already, so they start on the first day of a month.");
   }
@@ -277,13 +286,13 @@ async function startBooks(q: Q, by: By, oldBooks: boolean) {
   await q(
     `update fiscal_periods set status = 'HardClosed', closed_at_utc = now(), closed_by = $2
       where end_date < date_trunc('month', $1::date) and status <> 'HardClosed'`,
-    [by.docDate, by.createdBy],
+    [by.docDate, BY_THE_FIRST_DAY],
   );
   await audit(q, by.createdBy, "CompanySettings", 1, "Update", null, { goLiveDate: by.docDate });
 }
 
 type Lists = { grades: Map<number, string>; bags: Map<number, string> };
-type Made = { id: number; isNew?: boolean };
+type Made = { id: number; isNew?: boolean; said?: DayWarning["what"] };
 type Page = { jobs: Job[]; problems: DayProblem[]; body: DayBody };
 
 /** `docs` gets the document each line became, such as "OpeningStock:4". */
@@ -296,17 +305,24 @@ function readPage(by: By, body: DayBody, lists: Lists, docs: Map<string, string>
     const run = async (q: Q) => {
       const made = await post(q);
       for (const line of lines) docs.set(`${line.section}:${line.row.key}`, `${kind}:${made.id}`);
-      return made.isNew ? (["newName"] as const).slice() : [];
+      return [...(made.isNew ? ["newName" as const] : []), ...(made.said ? [made.said] : [])];
     };
     jobs.push({ section: first!.section, key: first!.row.key, order, run });
   };
   const linesOf = (section: DaySection) => typedRows(body, section).map((row) => new Line(section, row, problems));
   const nameOn = (line: Line) => line.pick("name").replace(/\s+/g, " ");
+  const seen = new Set<string>();
+  /** Two notebooks can know the same man. The books take one sum for him. */
+  const once = (who: string) => {
+    if (seen.has(who)) throw new PlantError("VALIDATION", "This one is on the page twice. Type one line with the sum of both.");
+    seen.add(who);
+  };
 
   for (const line of linesOf("hadCash")) {
     const wallet = line.pick("box") as Wallet;
     const amount = line.number("amount");
     add([line], 10, "Opening", async (q) => {
+      once(wallet);
       const args = { ...by, partyType: wallet, partyId: null, accountCode: openingControlAccount(wallet) };
       return { id: await postOpening(q, { ...args, amount: parseCents(amount), direction: "Debit" }) };
     });
@@ -318,6 +334,7 @@ function readPage(by: By, body: DayBody, lists: Lists, docs: Map<string, string>
     const amount = line.number("amount");
     add([line], 20, "Opening", async (q) => {
       const party = await partyNamed(q, kind, name);
+      once(`${kind} ${party.id}`);
       const partyType = ({ supplier: "Supplier", customer: "Customer", worker: "Worker" } as const)[kind] satisfies PartyType;
       const args = { ...by, partyType, partyId: party.id, accountCode: openingControlAccount(partyType) };
       return { id: await postOpening(q, { ...args, amount: parseCents(amount), direction }), isNew: party.isNew };
@@ -417,7 +434,7 @@ export type OpeningItem = {
   notebook: string;
 };
 
-/** What the page put in the books, and is not cancelled. */
+/** What the page put in the books, and is not cancelled. Older books have openings of their own, from before the first day. */
 export async function openingItems(q: Q): Promise<OpeningItem[]> {
   return q<OpeningItem>(
     `select * from (
@@ -429,7 +446,7 @@ export async function openingItems(q: Q): Promise<OpeningItem[]> {
          left join suppliers s on o.party_type = 'Supplier' and s.id = o.party_id
          left join customers c on o.party_type = 'Customer' and c.id = o.party_id
          left join workers w on o.party_type = 'Worker' and w.id = o.party_id
-        where o.reversed_on is null and o.amount <> 0
+        where o.reversed_on is null and o.amount <> 0 and o.doc_date >= (select go_live_date from company_settings where id = 1)
        union all
        select 'OpeningStock', i.id, case i.kind when 'Wood' then 'hadWood' when 'Kiln' then 'hadKilns' when 'Charcoal' then 'hadCharcoal' else 'hadSacks' end,
               coalesce(t.name_en, k.en, g.name_en, p.name), coalesce(t.name_ar, k.ar, g.name_ar, p.name), null,
@@ -482,6 +499,12 @@ export async function openingWorth(q: Q, day: string): Promise<OpeningWorth> {
     has: plain(sides.has), owes: plain(sides.owes), profit: formatCents(sides.netProfit),
     hasTotal: formatCents(sides.hasTotal), owesTotal: formatCents(sides.owesTotal),
   };
+}
+
+/** A second click, or a second window, finds no draft of these lines and posts nothing. */
+export async function assertNotPosted(q: Q, body: DayBody) {
+  if (!OPENING_SECTIONS.some((s) => typedRows(body, s).length)) return;
+  if (!(await readOpeningPage(q)).draft) throw new PlantError("ALREADY_POSTED", "These lines were posted a moment ago.");
 }
 
 export type OpeningResult = {

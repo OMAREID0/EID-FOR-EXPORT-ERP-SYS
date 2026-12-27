@@ -2,7 +2,7 @@
  * eid erp desktop shell.
  * Window + local API on 127.0.0.1 only. Data stays in AppData or .\data.
  */
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { createConnection } from "node:net";
@@ -51,11 +51,24 @@ mkdirSync(paths.logs, { recursive: true });
 
 let child = null;
 let mainWindow = null;
-/** The address of the books, once they are open. */
-let url = null;
+/** The books are open, and the window shows them. */
+let open = false;
 let lockFd = null;
-/** Only this window may ask the server for the last backup. */
-const CLOSE_TOKEN = randomBytes(24).toString("hex");
+const PORT = Number(process.env.PLANT_DESKTOP_PORT || DESKTOP_PORT);
+/** Only this window may ask the server what is in src/routes/api/window.ts. */
+const TOKEN = randomBytes(24).toString("hex");
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function ask(what, ms) {
+  const response = await fetch(`${serverUrl(PORT)}/api/window?ask=${what}`, {
+    method: "POST",
+    headers: { "x-window-token": TOKEN },
+    signal: AbortSignal.timeout(ms),
+  });
+  if (!response.ok) throw new Error(`Server answer ${response.status}`);
+  return response.json();
+}
 
 function takeFileLock() {
   const fd = acquirePlantLock(paths.lock);
@@ -90,9 +103,9 @@ function serverEntry() {
 
 const both = (ar, en) => `${ar}\n${en}`;
 
-function answers(port) {
+function answers() {
   return new Promise((resolve) => {
-    const socket = createConnection({ port, host: HOST });
+    const socket = createConnection({ port: PORT, host: HOST });
     socket.once("connect", () => {
       socket.end();
       resolve(true);
@@ -105,16 +118,16 @@ function answers(port) {
 }
 
 /** The first start on a slow PC, with a virus scan, can take a while. */
-async function waitForServer(port, timeoutMs = 90_000) {
+async function waitForServer(timeoutMs = 90_000) {
   const end = Date.now() + timeoutMs;
-  while (!(await answers(port))) {
+  while (!(await answers())) {
     if (child?.exitCode != null || Date.now() > end) {
       throw new Error(both(
         "البرنامج لم يبدأ. التفاصيل في مجلد logs داخل مجلد البيانات.",
         "The program did not start. See the logs folder in the data folder.",
       ));
     }
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await wait(150);
   }
 }
 
@@ -157,18 +170,17 @@ function prepareBooks(log) {
   }
 }
 
-async function startApi() {
+async function startServer(log) {
   const entry = serverEntry();
-  const port = Number(process.env.PLANT_DESKTOP_PORT || DESKTOP_PORT);
   if (!existsSync(entry)) {
     throw new Error(
       `Server bundle missing (${entry}). Build with npm run desktop:build first.`,
     );
   }
   // Two servers on the same books would damage them. One that lost its window ends by itself.
-  for (let tries = 0; await answers(port); tries += 1) {
+  for (let tries = 0; await answers(); tries += 1) {
     if (tries < 20) {
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await wait(250);
       continue;
     }
     throw new Error(both(
@@ -176,41 +188,110 @@ async function startApi() {
       "An old copy of the program still runs in the background. Restart the PC, then open the program.",
     ));
   }
-  const log = openLog();
   prepareBooks(log);
   child = spawn(process.execPath, [entry], {
-    env: serverEnv({ paths, exeDir: exeDir(), version: VERSION, closeToken: CLOSE_TOKEN, windowPid: process.pid, port }),
+    env: serverEnv({ paths, exeDir: exeDir(), version: VERSION, token: TOKEN, windowPid: process.pid, port: PORT }),
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
   });
   child.stdout?.on("data", log);
   child.stderr?.on("data", log);
   child.on("exit", (code) => {
-    if (url && code && mainWindow && !mainWindow.isDestroyed()) {
+    if (open && code && mainWindow && !mainWindow.isDestroyed()) {
       dialog.showErrorBox(PRODUCT_NAME, both(
         "توقف البرنامج. أغلقه وافتحه مرة أخرى. ما رحّلته محفوظ.",
         `The program stopped (${code}). Close it and open it again. What was posted is kept.`,
       ));
     }
   });
-  await waitForServer(port);
-  return serverUrl(port);
+  await waitForServer();
 }
 
+const gone = () => new Promise((resolve) => {
+  if (child.exitCode != null || child.signalCode != null) resolve();
+  else child.once("exit", resolve);
+});
+
 const TITLE = `${PRODUCT_NAME} ${VERSION}`;
+
+/** What to do with books that do not open: "again", "back" or "close". */
+function askAboutBooks(error, backup) {
+  const [ar, en] = backup === null
+    ? [
+        "حاول مرة أخرى أولًا. لا توجد نسخة احتياطية على هذا الكمبيوتر. يمكنك أن تبدأ بدفاتر فارغة، ثم تختار مجلد النسخ في الإعدادات وتسترجع آخر نسخة منه.",
+        "Try again first. There is no backup on this PC. You can start with empty books, then choose the folder of your backups in Settings and restore the last one.",
+      ]
+    : [
+        `حاول مرة أخرى أولًا. ${backup ? `آخر نسخة احتياطية: ${backup.at.slice(0, 16)}${backup.until ? `، وفيها الدفاتر حتى يوم ${backup.until}` : ""}. ` : ""}عند استرجاعها تبقى الدفاتر التالفة محفوظة في مجلد آخر، وتختار كلمة مرور من جديد.`,
+        `Try again first. ${backup ? `The last backup: ${backup.at.slice(0, 16)}${backup.until ? `, with the books until ${backup.until}` : ""}. ` : ""}When it is put back, the damaged books are kept in another folder, and you choose a password again.`,
+      ];
+  const choice = dialog.showMessageBoxSync(mainWindow, {
+    type: "error",
+    title: TITLE,
+    message: both("لم تُفتح الدفاتر. ربما انقطعت الكهرباء أثناء الكتابة على القرص.", "The books do not open. Perhaps the power went while they were being written."),
+    detail: `${both(ar, en)}\n\n${error}`,
+    buttons: ["حاول مرة أخرى · Try again", backup === null ? "ابدأ بدفاتر فارغة · Empty books" : "استرجاع آخر نسخة · Put the last backup back", "إغلاق · Close"],
+    defaultId: 0,
+    cancelId: 2,
+    noLink: true,
+  });
+  return ["again", "back", "close"][choice];
+}
+
+/** Windows can hold the files for a moment after the server is gone. */
+async function setBooksAside() {
+  const place = join(paths.root, `plant-damaged-${new Date().toISOString().replace(/\D/g, "").slice(0, 14)}`);
+  for (let tries = 1; ; tries += 1) {
+    try {
+      renameSync(paths.plant, place);
+      break;
+    } catch (err) {
+      if (tries === 40) throw err;
+      await wait(250);
+    }
+  }
+  mkdirSync(paths.plant, { recursive: true });
+}
+
+/** Returns false when they do not open and he closes the program. */
+async function openBooks() {
+  const log = openLog();
+  await startServer(log);
+  for (;;) {
+    // After a power cut the engine first reads what it wrote last, which can take a while.
+    const { ok, error, backup } = await ask("open", 600_000).catch((err) => ({ ok: false, error: String(err) }));
+    if (ok) return true;
+    log(`[desktop] the books do not open: ${error}\n`);
+    const choice = askAboutBooks(error, backup);
+    child.kill("SIGKILL");
+    await gone();
+    if (choice === "close") return false;
+    if (choice === "back") await setBooksAside();
+    await startServer(log);
+    if (choice !== "back" || backup === null) continue;
+    const back = await ask("putBack", 600_000).catch((err) => ({ ok: false, error: String(err) }));
+    if (!back.ok) {
+      dialog.showErrorBox(PRODUCT_NAME, `${both(
+        "لم تُسترجع النسخة. الدفاتر الآن فارغة. اختر نسخة أخرى من الإعدادات.",
+        "The backup was not put back. The books are empty now. Choose another one in Settings.",
+      )}\n\n${back.error}`);
+    }
+  }
+}
 
 /** What went wrong, or null. The server makes no new file when the books did not change. */
 async function lastBackup() {
   // The day page keeps what was typed in the last moment.
   await mainWindow.webContents.executeJavaScript(`window.dispatchEvent(new Event("plant-closing"))`).catch(() => undefined);
-  await new Promise((resolve) => setTimeout(resolve, 400));
-  const response = await fetch(`${url}/api/closing`, {
-    method: "POST",
-    headers: { "x-close-token": CLOSE_TOKEN },
-    signal: AbortSignal.timeout(180_000),
-  });
-  if (!response.ok) return `Server answer ${response.status}`;
-  return (await response.json()).error;
+  await wait(400);
+  return (await ask("backup", 180_000)).error;
+}
+
+/** The server closes the books and ends by itself, so the next start has nothing to repair. */
+async function endServer() {
+  const ended = gone();
+  await ask("end", 30_000).catch(() => undefined);
+  await Promise.race([ended, wait(5000)]);
 }
 
 /** The window waits for the backup before it goes, and says so when it failed. */
@@ -219,14 +300,14 @@ function backupBeforeClosing() {
   let done = false;
   mainWindow.on("close", (event) => {
     // Closed while it was still opening: there is nothing to save yet.
-    if (done || !url || !child || child.exitCode != null) return;
+    if (done || !open || child.exitCode != null) return;
     event.preventDefault();
     if (saving) return;
     saving = true;
     mainWindow.setTitle(`${TITLE} — جاري حفظ نسخة احتياطية… Saving a backup…`);
     lastBackup()
       .catch((err) => (err instanceof Error ? err.message : String(err)))
-      .then((error) => {
+      .then(async (error) => {
         saving = false;
         if (error) {
           const choice = dialog.showMessageBoxSync(mainWindow, {
@@ -244,6 +325,7 @@ function backupBeforeClosing() {
           }
         }
         done = true;
+        await endServer();
         mainWindow.close();
       });
   });
@@ -262,7 +344,6 @@ function createWindow() {
     minWidth: 1100,
     minHeight: 700,
     show: false,
-    autoHideMenuBar: true,
     webPreferences: {
       preload: join(here, "preload.cjs"),
       contextIsolation: true,
@@ -270,6 +351,7 @@ function createWindow() {
       sandbox: true,
     },
   });
+  mainWindow.setMenuBarVisibility(false);
   // The tables of the day page are wide.
   mainWindow.once("ready-to-show", () => mainWindow?.maximize());
   backupBeforeClosing();
@@ -278,7 +360,7 @@ function createWindow() {
   });
   const shown = mainWindow.loadURL(OPENING).catch(() => undefined);
   // The books do not wait for it longer than this.
-  return Promise.race([shown, new Promise((resolve) => setTimeout(resolve, 3000))]);
+  return Promise.race([shown, wait(3000)]);
 }
 
 function stopChild() {
@@ -314,6 +396,16 @@ ipcMain.on("confirm", (event, question, yes, no) => {
   mainWindow?.webContents.focus();
 });
 
+// The menu is not shown. Its keys work: Ctrl with + - 0 for the size of the letters, Ctrl+R to read
+// the page again, and Ctrl+Shift+I for who repairs the program.
+Menu.setApplicationMenu(Menu.buildFromTemplate([{
+  label: PRODUCT_NAME,
+  submenu: [
+    { role: "zoomIn" }, { role: "zoomIn", accelerator: "CommandOrControl+=" }, { role: "zoomOut" }, { role: "resetZoom" },
+    { role: "reload" }, { role: "toggleDevTools" },
+  ],
+}]));
+
 // Days as 27/12/2026 in the date boxes, with the digits 0-9, whatever language Windows has.
 app.commandLine.appendSwitch("lang", "en-GB");
 
@@ -338,8 +430,12 @@ if (!gotLock) {
     }
     try {
       await createWindow();
-      url = await startApi();
-      await mainWindow?.loadURL(url);
+      if (await openBooks()) {
+        open = true;
+        await mainWindow?.loadURL(serverUrl(PORT));
+      } else {
+        app.quit();
+      }
     } catch (err) {
       dialog.showErrorBox(PRODUCT_NAME, err instanceof Error ? err.message : String(err));
       app.quit();
@@ -347,13 +443,10 @@ if (!gotLock) {
   });
 }
 
-app.on("window-all-closed", () => {
-  stopChild();
-  releaseFileLock();
-  app.quit();
-});
+app.on("window-all-closed", () => app.quit());
 
-app.on("before-quit", () => {
+// Only after the window is gone. It asks the server for the last backup before it goes.
+app.on("will-quit", () => {
   stopChild();
   releaseFileLock();
 });

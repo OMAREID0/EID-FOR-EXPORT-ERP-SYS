@@ -22,11 +22,8 @@ export function isDesktopMode(env = process.env) {
  */
 export function isPortableLock(dir, exists = (p) => existsSync(String(p))) {
   if (!dir) return false;
-  return (
-    exists(join(dir, "portable.lock")) ||
-    exists(join(dir, "PlantLedger.portable")) ||
-    exists(join(dir, "FactoryERP.portable"))
-  );
+  // Windows hides the .txt that a new text file has behind its name.
+  return ["portable.lock", "portable.lock.txt", "PlantLedger.portable", "FactoryERP.portable"].some((name) => exists(join(dir, name)));
 }
 
 export function exeDir(env = process.env) {

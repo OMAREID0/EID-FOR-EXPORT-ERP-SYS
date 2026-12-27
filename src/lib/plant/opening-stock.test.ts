@@ -9,18 +9,32 @@ import type { DayBody } from "./day-rows.ts";
 import { backupBooks, restoreBooks } from "./backup-tables.ts";
 import { readContainerFile } from "./container-files.ts";
 import { closeMonth, openMonths } from "./month-close.ts";
-import { correctFirstBalance, emptyBooks, openingItems, openingState, openingWorth, postOpeningPage, readOpeningPage } from "./opening-stock.ts";
+import {
+  assertNotPosted,
+  correctFirstBalance,
+  emptyBooks,
+  openingItems,
+  openingState,
+  openingWorth,
+  postOpeningPage,
+  readOpeningPage,
+  saveOpeningPage,
+} from "./opening-stock.ts";
 import { customerMoves, supplierBalanceCents } from "./party-balance.ts";
+import { closePeriod } from "./periods.ts";
 import {
   accountBalance,
   addContainerFile,
   cancelDocument,
   cancelLoad,
+  countCharcoal,
+  countPacking,
   createContainer,
   finishBatch,
   postCustomerPayment,
   postExpense,
   postLaborLog,
+  postOpening,
   postSale,
   postWoodDelivery,
   settledCostPerBag,
@@ -254,10 +268,42 @@ describe("the first day of the books", () => {
     ]);
     assert.match(done.problems[4]!.text!, /no worker named Nobody/);
     assert.equal(done.worth, null);
+    // The same man from two notebooks, written in two ways.
+    const twice = await b.post({ hadDebts: page({ what: "customer", name: "أحمد", side: "owesUs", amount: "5" }, { what: "customer", name: "احمد", side: "owesUs", amount: "7" }) });
+    assert.deepEqual(twice.problems.map((p) => [p.key, p.text]), [["1", "This one is on the page twice. Type one line with the sum of both."]]);
+  });
+
+  it("asks for another count when a count found already what is typed only now", async () => {
+    const b = await books();
+    const had = (kg: string, bags: string, sacks: string): DayBody => ({
+      hadWood: page({ wood: b.lemon, kg, price: "1", ageUnit: "NOW", age: "" }),
+      hadCharcoal: page({ grade: b.raw, bag: b.bag, quantity: bags, price: "120" }),
+      hadSacks: page({ name: "20 kg sack", quantity: sacks, total: "600" }),
+    });
+    assert.deepEqual((await b.post(had("5000", "100", "100"))).warnings.map((w) => w.what), ["newName"]);
+    await settleWoodPile(b.q, { ...by, docDate: "2026-03-10", woodTypeId: Number(b.lemon), tonsCounted: "15" });
+    await countCharcoal(b.q, { docDate: "2026-03-10", gradeId: Number(b.raw), bagWeightKg: "20", counted: "140", userId: "test", role: "Admin" });
+    await countPacking(b.q, { docDate: "2026-03-10", itemId: 1, counted: 150, createdBy: "test" });
+    // They were there on the first day, and he remembers it now.
+    const later = await b.post(had("10000", "40", "50"));
+    assert.deepEqual([later.problems, later.warnings.map((w) => w.what)], [[], ["countAgain", "countStoreAgain", "countStoreAgain"]]);
+    await assertBooksSurviveBackup(b.q);
   });
 });
 
 describe("starting the books", () => {
+  it("is not posted twice, and not on a day that has not come", async () => {
+    const b = await books();
+    // An empty page starts the books too, so a wrong year would lock every month before it.
+    await assertRefused(b.q, () => b.post({}, `${new Date().getFullYear() + 36}-12-01`), "FUTURE_DATE");
+    const body = { hadWood: page({ wood: b.lemon, kg: "12000", price: "1.5", ageUnit: "NOW", age: "" }) };
+    await saveOpeningPage(b.q, { draft: { day: "2026-03-01", body }, posted: {} });
+    await assertNotPosted(b.q, body);
+    await b.post(body);
+    await assertRefused(b.q, () => assertNotPosted(b.q, body), "ALREADY_POSTED");
+    await assertNotPosted(b.q, {});
+  });
+
   it("locks the days before the first day, also in its own month", async () => {
     const b = await books();
     await b.post({ hadCash: page({ box: "Vault", amount: "50000" }) }, "2026-03-15");
@@ -304,6 +350,25 @@ describe("starting the books", () => {
     // The wood of February stays, and February is locked.
     assert.equal(await accountBalance(b.q, A.WoodInventory), 10_000_00n);
     assert.equal(await walletBalance(b.q, "Shop"), 700_00n);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("leaves what older books knew before that day as it is", async () => {
+    const b = await books();
+    const opening = { docDate: "2026-01-01", createdBy: "test" };
+    await postOpening(b.q, { ...opening, partyType: "Vault", partyId: null, accountCode: A.CashVault, amount: 100_000_00n, direction: "Debit" });
+    // The older program wrote down that somebody had nothing.
+    await postOpening(b.q, { ...opening, partyType: "Supplier", partyId: 1, accountCode: A.AP, amount: 0n, direction: "Credit" });
+    await closePeriod(b.q, { periodId: await b.id(`select id from fiscal_periods where code = '2026-01'`), closedBy: "test" });
+    const done = await b.post({ hadDebts: page({ what: "supplier", name: "Hassan", side: "weOwe", amount: "500" }) });
+    assert.deepEqual(done.problems, []);
+    assert.equal(await supplierBalanceCents(b.q, 1), 500_00n);
+    // The vault is not on this page, so it cannot be taken back here. And real books are never emptied.
+    assert.deepEqual((await openingItems(b.q)).map((i) => i.en), ["Hassan"]);
+    const again = await b.post({ hadCash: page({ box: "Vault", amount: "80000" }) });
+    assert.match(again.problems[0]!.text!, /know this one from before the first day/);
+    assert.equal((await openingState(b.q)).canEmpty, false);
+    await assertRefused(b.q, () => emptyBooks(b.q, "test"), "PERIOD_HARD_CLOSED");
     await assertBooksSurviveBackup(b.q);
   });
 

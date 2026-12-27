@@ -3,7 +3,7 @@
  * The database engine reads three files from its own folder, and the bundler leaves them out.
  * `node scripts/pglite-assets.mjs <server folder>` puts them there after a build.
  */
-import { cpSync, mkdirSync } from "node:fs";
+import { copyFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { projectRoot } from "./with-app-env.mjs";
 
@@ -15,4 +15,4 @@ if (!server) {
 const engine = join(projectRoot(), "node_modules", "@electric-sql", "pglite", "dist");
 const target = join(projectRoot(), server, "_libs");
 mkdirSync(target, { recursive: true });
-for (const file of ["pglite.data", "pglite.wasm", "initdb.wasm"]) cpSync(join(engine, file), join(target, file));
+for (const file of ["pglite.data", "pglite.wasm", "initdb.wasm"]) copyFileSync(join(engine, file), join(target, file));

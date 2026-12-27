@@ -20,13 +20,16 @@ const localTime = (iso: string) => {
 
 /** How the backups are, for Home and Settings. Red when the last try failed or is old. */
 export function BackupLine({ state }: { state: State }) {
-  const { tr } = usePlant();
+  const { tr, lang } = usePlant();
   const time = (at: string) => <span dir="ltr" className="tabular">{localTime(at)}</span>;
   const first = state.error != null || state.late;
   const second = state.secondError != null || state.secondLate;
   const there = tr(state.secondAt ? "secondCopyAt" : "secondCopyNever").split("{date}");
   return (
     <>
+      {state.faults.length ? (
+        <p className="text-sm text-danger">{tr("booksFault").replace("{list}", state.faults.map((name) => name[lang]).join(lang === "ar" ? "، " : ", "))}</p>
+      ) : null}
       <p className={cn("text-sm", first ? "text-danger" : "text-ink-soft")}>
         {state.goodAt ? <>{tr("lastBackup")}: {time(state.goodAt)}. </> : `${tr("noBackupYet")} `}
         {state.error ? `${tr("backupFailed")} ${errorText(state.error)}` : state.goodAt && state.late ? tr("backupLate") : ""}
@@ -95,9 +98,9 @@ export function BackupPanel() {
           e.preventDefault();
           void save(async () => {
             await saveBackupFolder({ data: { folder } });
-            if (folder.trim()) await saveBackupNow();
+            // The files of the new folder are in the list, also when nothing could be saved there.
+            await (folder.trim() ? saveBackupNow() : Promise.resolve()).finally(load);
             toast.success(tr("backupDone"));
-            await load();
           });
         }}
       >
@@ -151,12 +154,13 @@ export function BackupPanel() {
         <div className="mt-5 max-h-80 overflow-auto">
           <table className="w-full text-sm">
             <thead className="text-ink-faint">
-              <tr><th className="text-start">{tr("savedAt")}</th><th className="text-start">{tr("dataFolder")}</th><th className="text-end">{tr("fileSize")}</th><th /></tr>
+              <tr><th className="text-start">{tr("savedAt")}</th><th className="text-start">{tr("booksUntil")}</th><th className="text-start">{tr("dataFolder")}</th><th className="text-end">{tr("fileSize")}</th><th /></tr>
             </thead>
             <tbody>
               {files.map((f) => (
                 <tr key={`${f.where}${f.name}`} className="border-t border-line">
                   <td dir="ltr" className="tabular text-start">{f.at.slice(0, 16)}</td>
+                  <td className="tabular">{f.until === null ? tr("emptyFile") : (f.until ?? "—")}</td>
                   <td>{tr(f.where === "first" ? "onThisPc" : "secondFolder")}</td>
                   <td dir="ltr" className="tabular text-end">{(f.size / 1024).toFixed(0)} KB</td>
                   <td className="text-end">

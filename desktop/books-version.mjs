@@ -2,7 +2,7 @@
  * Which version of the program opened the books last. A new version changes the tables when it
  * starts, and the one before it cannot read them after that. So the books folder is copied first.
  */
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /** Inside the books folder, so a copy that is put back brings its own version with it. */
@@ -42,6 +42,18 @@ function remove(folder) {
   }
 }
 
+/**
+ * Not with cpSync: on Windows it reads the name of a folder in an old alphabet, and the program of a
+ * user with an Arabic name ended there without a word.
+ */
+function copyFolder(from, to) {
+  mkdirSync(to, { recursive: true });
+  for (const entry of readdirSync(from, { withFileTypes: true })) {
+    const copy = entry.isDirectory() ? copyFolder : copyFileSync;
+    copy(join(from, entry.name), join(to, entry.name));
+  }
+}
+
 function stamp(now) {
   const z = (n) => String(n).padStart(2, "0");
   return `${now.getFullYear()}${z(now.getMonth() + 1)}${z(now.getDate())}-${z(now.getHours())}${z(now.getMinutes())}${z(now.getSeconds())}`;
@@ -61,7 +73,7 @@ export function copyBeforeUpgrade({ root, plant, version, now = new Date() }) {
     mkdirSync(place, { recursive: true });
     for (const name of readdirSync(place)) if (!existsSync(join(place, name, WHOLE))) remove(join(place, name));
     copy = join(place, `${stamp(now)}-${before ?? "older"}-to-${version}`);
-    cpSync(plant, copy, { recursive: true });
+    copyFolder(plant, copy);
     writeFileSync(join(copy, WHOLE), "");
     for (const name of readdirSync(place).sort().slice(0, -KEEP)) remove(join(place, name));
   }

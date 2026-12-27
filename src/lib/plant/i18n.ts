@@ -861,6 +861,12 @@ export const DICT = {
     boxBelowZero: "{box} ends this day below zero ({text}). A line is missing, or an amount is wrong.",
     yes: "Yes",
     rightAmount: "The right amount (EGP)",
+    booksUntil: "Last day in it",
+    emptyFile: "Empty books",
+    boxIsNeeded: "Fill in this box.",
+    boxIsWrong: "This is not right.",
+    howOldNow: "How old is it now",
+    booksFault: "A check of the books failed: {list}. See the checks in Settings. The last backup from before it may be needed.",
   },
   ar: {
     app: "eid erp",
@@ -1722,6 +1728,12 @@ export const DICT = {
     boxBelowZero: "رصيد {box} في نهاية هذا اليوم أقل من الصفر ({text}). هناك سطر ناقص أو مبلغ غير صحيح.",
     yes: "نعم",
     rightAmount: "المبلغ الصحيح (ج.م)",
+    booksUntil: "آخر يوم فيها",
+    emptyFile: "دفاتر فارغة",
+    boxIsNeeded: "هذه الخانة مطلوبة.",
+    boxIsWrong: "هذه القيمة غير صحيحة.",
+    howOldNow: "عمره الآن",
+    booksFault: "فشل فحص من فحوص الدفاتر: {list}. راجع الفحوص في الإعدادات. قد تحتاج إلى استرجاع آخر نسخة قبل ذلك.",
   },
 } as const;
 

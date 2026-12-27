@@ -31,7 +31,7 @@ import { Route as SortingRouteImport } from './routes/sorting'
 import { Route as StaffRouteImport } from './routes/staff'
 import { Route as TreasuryRouteImport } from './routes/treasury'
 import { Route as WoodRouteImport } from './routes/wood'
-import { Route as ApiClosingRouteImport } from './routes/api/closing'
+import { Route as ApiWindowRouteImport } from './routes/api/window'
 import { Route as WoodsCodeRouteImport } from './routes/woods.$code'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 
@@ -145,9 +145,9 @@ const WoodRoute = WoodRouteImport.update({
   path: '/wood',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ApiClosingRoute = ApiClosingRouteImport.update({
-  id: '/api/closing',
-  path: '/api/closing',
+const ApiWindowRoute = ApiWindowRouteImport.update({
+  id: '/api/window',
+  path: '/api/window',
   getParentRoute: () => rootRouteImport,
 } as any)
 const WoodsCodeRoute = WoodsCodeRouteImport.update({
@@ -184,7 +184,7 @@ export interface FileRoutesByFullPath {
   '/staff': typeof StaffRoute
   '/treasury': typeof TreasuryRoute
   '/wood': typeof WoodRoute
-  '/api/closing': typeof ApiClosingRoute
+  '/api/window': typeof ApiWindowRoute
   '/woods/$code': typeof WoodsCodeRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
 }
@@ -211,7 +211,7 @@ export interface FileRoutesByTo {
   '/staff': typeof StaffRoute
   '/treasury': typeof TreasuryRoute
   '/wood': typeof WoodRoute
-  '/api/closing': typeof ApiClosingRoute
+  '/api/window': typeof ApiWindowRoute
   '/woods/$code': typeof WoodsCodeRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
 }
@@ -239,7 +239,7 @@ export interface FileRoutesById {
   '/staff': typeof StaffRoute
   '/treasury': typeof TreasuryRoute
   '/wood': typeof WoodRoute
-  '/api/closing': typeof ApiClosingRoute
+  '/api/window': typeof ApiWindowRoute
   '/woods/$code': typeof WoodsCodeRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
 }
@@ -268,7 +268,7 @@ export interface FileRouteTypes {
     | '/staff'
     | '/treasury'
     | '/wood'
-    | '/api/closing'
+    | '/api/window'
     | '/woods/$code'
     | '/api/auth/$'
   fileRoutesByTo: FileRoutesByTo
@@ -295,7 +295,7 @@ export interface FileRouteTypes {
     | '/staff'
     | '/treasury'
     | '/wood'
-    | '/api/closing'
+    | '/api/window'
     | '/woods/$code'
     | '/api/auth/$'
   id:
@@ -322,7 +322,7 @@ export interface FileRouteTypes {
     | '/staff'
     | '/treasury'
     | '/wood'
-    | '/api/closing'
+    | '/api/window'
     | '/woods/$code'
     | '/api/auth/$'
   fileRoutesById: FileRoutesById
@@ -350,7 +350,7 @@ export interface RootRouteChildren {
   StaffRoute: typeof StaffRoute
   TreasuryRoute: typeof TreasuryRoute
   WoodRoute: typeof WoodRoute
-  ApiClosingRoute: typeof ApiClosingRoute
+  ApiWindowRoute: typeof ApiWindowRoute
   WoodsCodeRoute: typeof WoodsCodeRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
 }
@@ -511,11 +511,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WoodRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/api/closing': {
-      id: '/api/closing'
-      path: '/api/closing'
-      fullPath: '/api/closing'
-      preLoaderRoute: typeof ApiClosingRouteImport
+    '/api/window': {
+      id: '/api/window'
+      path: '/api/window'
+      fullPath: '/api/window'
+      preLoaderRoute: typeof ApiWindowRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/woods/$code': {
@@ -558,7 +558,7 @@ const rootRouteChildren: RootRouteChildren = {
   StaffRoute: StaffRoute,
   TreasuryRoute: TreasuryRoute,
   WoodRoute: WoodRoute,
-  ApiClosingRoute: ApiClosingRoute,
+  ApiWindowRoute: ApiWindowRoute,
   WoodsCodeRoute: WoodsCodeRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
 }

@@ -13,6 +13,7 @@ import {
 } from "@/components/day-choices";
 import { Button, Card, Input, onEnterNext } from "@/components/ui";
 import {
+  answered,
   DAY_FIELDS,
   type DayField,
   type DayPage,
@@ -138,7 +139,7 @@ export function DayTable({ c, section, page, said, onChange }: {
   const hasTotal = totals.some((t) => t != null);
   const needed = whatIsNeeded(c, section);
   const patch = (row: DayRow, field: string, value: string) =>
-    onChange({ ...page, rows: withEmptyLine(c, section, rows.map((r) => (r.key === row.key ? { ...r, [field]: value } : r))) }, row.key);
+    onChange({ ...page, rows: withEmptyLine(c, section, rows.map((r) => (r.key === row.key ? answered(section, r, field, value) : r))) }, row.key);
 
   if (needed) {
     return (

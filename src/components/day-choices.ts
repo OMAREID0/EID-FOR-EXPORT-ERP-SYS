@@ -1,6 +1,6 @@
 /** What each list of the day page offers, and what a new line starts with. */
 import { COST_NAME } from "@/components/container-money";
-import { isolate } from "@/components/language";
+import { errorText, isolate } from "@/components/language";
 import type { PlantBoot } from "@/components/plant-state";
 import { nonce } from "@/components/ui";
 import { methodName, walletName } from "@/components/wallet-options";
@@ -15,6 +15,7 @@ import {
   type DayWarning,
   isBlank,
   typedRows,
+  usualSide,
 } from "@/lib/plant/day-rows";
 import { type Cents, dustBagsFor, parseCents, parsePrice, parseTons, timesPrice, tonsTimesPrice } from "@/lib/plant/decimal";
 import { chamberLabel, type DictKey, type Lang, locName } from "@/lib/plant/i18n";
@@ -304,9 +305,8 @@ export function newRow(c: DayContext, section: DaySection, above?: DayRow): DayR
       row.box = WALLETS[Math.min(above ? WALLETS.indexOf(above.box as Wallet) + 1 : 0, WALLETS.length - 1)]!;
       break;
     case "hadDebts":
-      // A customer owes us, and we owe the others, unless he says so.
       row.what = above?.what || "customer";
-      row.side = above?.side || "owesUs";
+      row.side = above?.side || usualSide(row.what);
       return row;
     case "hadWood":
       keep("wood", first("wood"));
@@ -368,13 +368,13 @@ export function lineTotal(c: DayContext, section: DaySection, row: DayRow): Cent
 }
 
 const WARNING: Record<DayWarning["what"], DictKey> = {
-  countAgain: "countAgain", yieldOutside: "warnYield", sortGap: "sortGap", woodGap: "warnWood", advance: "warnAdvance", cashGap: "warnCash",
+  countAgain: "countAgain", countStoreAgain: "countStoreAgain", yieldOutside: "warnYield", sortGap: "sortGap", woodGap: "warnWood", advance: "warnAdvance", cashGap: "warnCash",
   tooEarly: "tooEarly", newName: "newName", boxBelowZero: "boxBelowZero",
 };
 const FAULT = { missing: "isMissing", notNumber: "isNoNumber", notWhole: "isNotWhole" } as const;
 
 export function problemText(tr: (key: DictKey) => string, p: DayProblem): string {
-  if (p.what === "refused") return p.text ?? "";
+  if (p.what === "refused") return errorText(p.text);
   const field = DAY_FIELDS[p.section].find((f) => f.key === p.field);
   return tr(FAULT[p.what]).replace("{field}", field ? tr(field.label) : "");
 }

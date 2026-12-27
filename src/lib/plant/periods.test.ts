@@ -1,83 +1,38 @@
-import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { PGlite } from "@electric-sql/pglite";
+import { describe, it } from "node:test";
 import { assertPeriodOpen, closePeriod } from "./periods.ts";
-import { PlantError } from "./errors.ts";
+import { assertRefused, makeTestDb } from "./test-db.ts";
 
-async function setup() {
-  const db = new PGlite();
-  await db.exec(`
-    create table fiscal_years (
-      id serial primary key,
-      code text not null unique,
-      start_date date not null,
-      end_date date not null,
-      status text not null default 'Open'
-    );
-    create table fiscal_periods (
-      id serial primary key,
-      fiscal_year_id integer not null,
-      code text not null,
-      start_date date not null,
-      end_date date not null,
-      status text not null default 'Open',
-      closed_at_utc timestamptz,
-      closed_by text,
-      reopen_reason text
-    );
-    create table audit_log (
-      id serial primary key,
-      utc timestamptz not null default now(),
-      user_id text not null,
-      entity text not null,
-      entity_id text not null,
-      action text not null,
-      before_json text,
-      after_json text,
-      reason text
-    );
-    insert into fiscal_years (code, start_date, end_date) values ('FY2026', '2026-01-01', '2026-12-31');
-    insert into fiscal_periods (fiscal_year_id, code, start_date, end_date, status)
-    values (1, '2026-03', '2026-03-01', '2026-03-31', 'Open');
-  `);
-  const q = async <T>(text: string, params?: unknown[]) => {
-    const r = await db.query(text, params);
-    return r.rows as T[];
-  };
-  return { q, db };
+async function march() {
+  const { q } = await makeTestDb();
+  const [period] = await q<{ id: number }>(`select id from fiscal_periods where code = '2026-03'`);
+  return { q, id: period!.id };
 }
 
 describe("fiscal periods", () => {
   it("allows posting in an open period", async () => {
-    const { q } = await setup();
+    const { q } = await march();
     await assertPeriodOpen(q, "2026-03-15");
   });
 
   it("rejects posting in a closed month, and closing it again", async () => {
-    const { q } = await setup();
-    await closePeriod(q, { periodId: 1, closedBy: "admin" });
-    await assert.rejects(
-      () => assertPeriodOpen(q, "2026-03-15"),
-      (err: unknown) => err instanceof PlantError && err.code === "PERIOD_HARD_CLOSED",
-    );
-    await assert.rejects(
-      () => closePeriod(q, { periodId: 1, closedBy: "admin" }),
-      (err: unknown) => err instanceof PlantError && err.code === "ALREADY_CLOSED",
-    );
+    const { q, id } = await march();
+    await closePeriod(q, { periodId: id, closedBy: "admin" });
+    await assertRefused(q, () => assertPeriodOpen(q, "2026-03-15"), "PERIOD_HARD_CLOSED");
+    await assertRefused(q, () => closePeriod(q, { periodId: id, closedBy: "admin" }), "ALREADY_CLOSED");
   });
 
   it("refuses a date before the first month, such as a mistyped year", async () => {
-    const { q } = await setup();
-    await assert.rejects(
-      () => assertPeriodOpen(q, "2025-12-31"),
-      (err: unknown) => err instanceof PlantError && err.code === "BEFORE_FIRST_MONTH",
-    );
+    const { q } = await march();
+    const [first] = await q<{ day: string }>(`select (min(start_date) - 1)::text as day from fiscal_periods`);
+    await assertRefused(q, () => assertPeriodOpen(q, first!.day.slice(0, 10)), "BEFORE_FIRST_MONTH");
   });
 
   it("creates the months that follow the last ones", async () => {
-    const { q } = await setup();
-    await assertPeriodOpen(q, "2027-02-01");
-    const n = await q<{ n: number }>(`select count(*)::int as n from fiscal_periods where code like '2027-%'`);
+    const { q } = await march();
+    const [last] = await q<{ year: number }>(`select extract(year from max(end_date))::int as year from fiscal_periods`);
+    await assertPeriodOpen(q, `${last!.year + 1}-02-01`);
+    const n = await q<{ n: number }>(`select count(*)::int as n from fiscal_periods where code like $1`, [`${last!.year + 1}-%`]);
     assert.equal(n[0]!.n, 12);
   });
 });

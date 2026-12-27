@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { bringScansBack, backupState, listBackupFiles, readBackupFile, saveBackup, saveBeforeRestore } from "./backup-file.ts";
+import { bringScansBack, backupState, listBackupFiles, newestFirst, readBackupFile, saveBackup, saveBeforeRestore } from "./backup-file.ts";
 import { backupBooks, restoreBooks } from "./backup-tables.ts";
 import { postOpening } from "./posting.ts";
 import { makeTestDb } from "./test-db.ts";
@@ -42,7 +42,7 @@ describe("backup files", () => {
     const dump = await seal(withScan);
     const state = saveBackup(dump, place, { now: new Date(2026, 11, 27, 16, 5, 9) });
     assert.equal(state.error, null);
-    assert.equal(state.file, "erp-20261227-160509.json.gz");
+    assert.equal(state.file, "erp-20261227-160509-to-20260101.json.gz");
     assert.deepEqual(listBackupFiles(place.second).map((f) => f.at), ["2026-12-27 16:05:09"]);
     assert.equal(readFileSync(join(place.second, "container-files", "7", "3"), "utf8"), "a scanned invoice");
 
@@ -69,10 +69,18 @@ describe("backup files", () => {
     assert.equal(first.error, null);
     assert.match(first.secondError!, /still empty, so the files in .*usb were left/);
     assert.deepEqual(listBackupFiles(place.second).map((f) => f.at.slice(5, 10)), ["03-10"]);
+    // What he looks for is on top, although the empty books were saved after it.
+    const all = [...listBackupFiles(here.folder), ...listBackupFiles(here.second)].sort(newestFirst);
+    assert.deepEqual(all.map((f) => [f.at.slice(5, 10), f.until]), [["03-10", "2026-01-01"], ["03-11", null]]);
     // He picks the file itself, so the program did not know where its scans are. The next backup finds them.
     const next = saveBackup(dump, here, { now: new Date(2026, 2, 11, 21, 0, 0) });
     assert.equal(next.secondError, null);
     assert.equal(readFileSync(join(here.scans, "7", "3"), "utf8"), "a scanned invoice");
+    // He empties the books on purpose, to start again. That is no new PC, and never the last file of a month.
+    const emptied = saveBackup(empty, here, { now: new Date(2026, 2, 12, 9, 0, 0) });
+    assert.deepEqual([emptied.error, emptied.secondError], [null, null]);
+    saveBackup(dump, here, { now: new Date(2026, 4, 20, 9, 0, 0) });
+    assert.deepEqual(listBackupFiles(place.second).map((f) => f.at.slice(5, 10)), ["05-20", "03-11"]);
   });
 
   it("does not take another file for the books", async () => {
@@ -160,14 +168,14 @@ describe("backup files", () => {
     assert.equal(listBackupFiles(place.folder)[0]!.name, file);
     // Of an old month only the last file stays, and that is the later one.
     saveBackup(dump, place, { now: new Date(2026, 4, 1, 21, 0, 0) });
-    assert.deepEqual(listBackupFiles(place.folder).map((f) => f.name), ["erp-20260501-210000.json.gz", file]);
+    assert.deepEqual(listBackupFiles(place.folder).map((f) => f.name), ["erp-20260501-210000-to-20260101.json.gz", file]);
   });
 
   it("says in plain words that the disk is full, and leaves no half file", { skip: !existsSync("/dev/full") }, async () => {
     const { place } = folders();
     const { dump } = await books();
     // Whatever is written to this name does not fit.
-    symlinkSync("/dev/full", join(place.second, "erp-20260310-210000.json.gz.part"));
+    symlinkSync("/dev/full", join(place.second, "erp-20260310-210000-to-20260101.json.gz.part"));
     const state = saveBackup(dump, place, { now: new Date(2026, 2, 10, 21, 0, 0) });
     assert.equal(state.error, null);
     assert.match(state.secondError!, /There is no room left in .*usb/);
@@ -210,6 +218,6 @@ describe("backup files", () => {
     const left = (folder: string) => listBackupFiles(folder).map((f) => f.at.slice(5, 10));
     assert.deepEqual(left(place.second), ["03-30", "03-02", "03-01", "02-25", "01-20"]);
     assert.deepEqual(left(place.folder), ["03-30", "03-02", "03-01", "02-25", "01-20", "01-05"]);
-    assert.ok(existsSync(join(place.folder, "erp-20260105-200000-before-restore.json.gz")));
+    assert.ok(existsSync(join(place.folder, "erp-20260105-200000-to-20260101-before-restore.json.gz")));
   });
 });

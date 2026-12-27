@@ -208,6 +208,25 @@ async function adjustLot(
   return row.id;
 }
 
+/**
+ * Whether the store was counted on this day or later, and the count found a difference. Goods typed
+ * only now were in that count, so they are in the books twice until the next one.
+ */
+export async function storeWasCounted(
+  q: Q,
+  docDate: string,
+  what: { gradeId: number; bagWeightKg: string } | { itemId: number },
+): Promise<boolean> {
+  const counts = await ("itemId" in what
+    ? q(`select 1 from packing_moves where item_id = $1 and kind = 'Count' and doc_date >= $2 limit 1`, [what.itemId, docDate])
+    : q(
+        `select 1 from inventory_adjustments a join charcoal_lots l on l.id = a.lot_id
+          where l.grade_id = $1 and l.bag_weight_kg = $2 and a.doc_date >= $3 and a.reversed_on is null limit 1`,
+        [what.gradeId, what.bagWeightKg, docDate],
+      ));
+  return counts.length > 0;
+}
+
 type HeldLot = { remaining: string; rate: string; value: string; internal: string };
 
 function loadHeld(q: Q, lotId: number) {

@@ -59,6 +59,7 @@ import {
   settleWoodPile,
   shipContainer,
   startLine,
+  storeWasCounted,
   tons,
   walletBalance,
   workerWagesAccrued,
@@ -190,7 +191,10 @@ function readDay(day: Day): { jobs: Job[]; problems: DayProblem[]; body: DayBody
       ...by, supplierId: line.id("supplier"), gradeId, bagWeightKg, bags: Number(line.number("quantity")),
       pricePerBag: line.number("price"), paymentMethod: line.pick("paid") as PaymentMethod,
     };
-    add(line, 11, async (q) => void (await postCharcoalPurchase(q, args)));
+    add(line, 11, async (q) => {
+      await postCharcoalPurchase(q, args);
+      return (await storeWasCounted(q, docDate, args)) ? ["countStoreAgain"] : [];
+    });
   }
 
   for (const line of linesOf("sacks")) {
@@ -198,7 +202,10 @@ function readDay(day: Day): { jobs: Job[]; problems: DayProblem[]; body: DayBody
       ...by, supplierId: line.id("supplier"), itemId: line.id("item"), quantity: line.whole("quantity"),
       totalAmount: line.number("total"), paymentMethod: line.pick("paid") as PaymentMethod,
     };
-    add(line, 12, async (q) => void (await buyPacking(q, args)));
+    add(line, 12, async (q) => {
+      await buyPacking(q, args);
+      return (await storeWasCounted(q, docDate, args)) ? ["countStoreAgain"] : [];
+    });
   }
 
   // A kiln that was emptied and filled again on the same day is emptied first.

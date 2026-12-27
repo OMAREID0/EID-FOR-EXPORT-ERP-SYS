@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { companyPnl } from "./company-pnl.ts";
 import { closeDraft, dayFigures, dayLists, dayStatuses, markNoWork, postDay, saveDraft } from "./daily.ts";
-import type { DayBody, DayRow, DaySection } from "./day-rows.ts";
+import { answered, type DayBody, type DayRow, type DaySection } from "./day-rows.ts";
 import { closePeriod } from "./periods.ts";
 import {
   accountBalance,
@@ -303,6 +303,19 @@ describe("the lists of the page", () => {
       return [run != null, open];
     };
     assert.deepEqual([await kiln5("2026-03-08"), await kiln5("2026-03-10"), await kiln5("2026-03-13")], [[false, false], [true, false], [false, false]]);
+  });
+});
+
+describe("a line whose type changes", () => {
+  it("does not keep an answer that was about the old type", () => {
+    const debt = answered("hadDebts", { key: "a", what: "customer", side: "owesUs", name: "Hassan" }, "what", "supplier");
+    assert.deepEqual([debt.side, debt.name], ["weOwe", "Hassan"]);
+    assert.equal(answered("hadDebts", debt, "what", "customer").side, "owesUs");
+    // Hassan got money before his wood came.
+    const paidBefore = answered("hadDebts", debt, "side", "owesUs");
+    assert.deepEqual([paidBefore.what, paidBefore.side], ["supplier", "owesUs"]);
+    const paid = answered("cash", { key: "b", what: "supplier", who: "3", amount: "50" }, "what", "customer");
+    assert.deepEqual([paid.who, paid.amount], ["", "50"]);
   });
 });
 

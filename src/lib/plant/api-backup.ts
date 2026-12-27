@@ -3,9 +3,10 @@ import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { z } from "zod";
 import { actor, fail } from "./api-shared";
-import { listBackupFiles } from "./backup-file";
-import { currentBackup, openBackup, restoreFrom, runBackup } from "./backup-run";
+import { listBackupFiles, newestFirst } from "./backup-file";
+import { booksFaults, currentBackup, openBackup, restoreFrom, runBackup } from "./backup-run";
 import { PlantError } from "./errors";
+import { CHECK_NAMES } from "./invariants";
 import { getQ, withTx } from "./tx";
 
 /** A backup older than this many days is shown in red. */
@@ -26,6 +27,7 @@ export const getBackupState = createServerFn({ method: "GET" })
         secondAt: state.secondAt ?? null,
         secondError: state.secondError ?? null,
         secondLate: Boolean(place.second) && late(state.secondAt),
+        faults: (await booksFaults()).map((id) => CHECK_NAMES[id as keyof typeof CHECK_NAMES]),
       };
     } catch (e) {
       fail(e);
@@ -42,7 +44,7 @@ export const listBackups = createServerFn({ method: "GET" })
         ...listBackupFiles(place.folder).map((f) => ({ ...f, where: "first" as const })),
         ...listBackupFiles(place.second).map((f) => ({ ...f, where: "second" as const })),
       ];
-      return all.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0)).slice(0, 60);
+      return all.sort(newestFirst).slice(0, 60);
     } catch (e) {
       fail(e);
     }

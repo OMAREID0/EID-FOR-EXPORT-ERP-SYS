@@ -1,5 +1,4 @@
 import { pendingMigrations } from "../../scripts/migration-plan.mjs";
-import { PGLITE_PARSERS } from "./db-parsers";
 import { endWithWindow, ensurePlantDataDir, isPlantDemo } from "./plant/persist";
 
 /** Which database backend is active. */
@@ -111,14 +110,9 @@ async function createPgliteSql(): Promise<Sql> {
   // Embedded Postgres. PLANT_DEMO=1 stays in-memory and reseeds. Otherwise the
   // books live in Data/plant (or PLANT_DATA_DIR) so a restart does not wipe them.
   globalRef.__pgliteInstance__ ??= (async () => {
-    const { PGlite } = await import("@electric-sql/pglite");
+    const { openBooks } = await import("./plant/open-books");
     const dataDir = ensurePlantDataDir();
-    // One options object: with an undefined first argument PGlite would ignore the second.
-    const pg = new PGlite({
-      dataDir: dataDir ?? undefined,
-      parsers: PGLITE_PARSERS,
-    });
-    await pg.waitReady;
+    const pg = await openBooks(dataDir);
     await pg.exec(
       "create table if not exists _migrations (name text primary key, applied_at timestamptz not null default now())",
     );
@@ -157,15 +151,27 @@ async function createPgliteSql(): Promise<Sql> {
 /**
  * A full Postgres clears old rows and counts the new ones in the background. PGLite does not, so
  * its plans go wrong as the books grow: after six months the profit report took 17 seconds, and
- * 0.2 after this. It takes a third of a second.
+ * 0.2 after this. It takes a third of a second. The counts are kept in one piece, because each
+ * piece waits for the disk. The checkpoint keeps short what the next start may have to do again.
  */
 async function tidy(pg: import("@electric-sql/pglite").PGlite): Promise<void> {
-  await pg.exec("vacuum analyze").catch((err) => console.error("[db] tidy:", err));
+  try {
+    await pg.exec("vacuum");
+    await pg.transaction((tx) => tx.exec("analyze"));
+    await pg.exec("checkpoint");
+  } catch (err) {
+    console.error("[db] tidy:", err);
+  }
 }
 
 /** Once a day is enough: at the start of the program, and after a backup. */
 export async function tidyBooks(): Promise<void> {
   if (dbSource === "pglite") await tidy(await getPglite());
+}
+
+/** The end of the program. Books that were closed need no repair at the next start. */
+export async function closeBooks(): Promise<void> {
+  await (await globalRef.__pgliteInstance__)?.close();
 }
 
 let sqlPromise: Promise<Sql> | null = null;
