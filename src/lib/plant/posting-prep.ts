@@ -3,7 +3,6 @@ import {
   formatCents,
   formatRate6,
   parseCents,
-  parseScaled,
 } from "./decimal.ts";
 import { assertDocumentDate } from "./dates.ts";
 import { PlantError } from "./errors.ts";
@@ -19,172 +18,6 @@ import {
   postJournal,
   postTreasury,
 } from "./posting-core.ts";
-
-const STAGES = ["Wood", "Kiln", "Packing", "Export", "General"] as const;
-export type LaborStage = (typeof STAGES)[number];
-
-
-async function hourlyCents(q: Q, workerId: number): Promise<bigint> {
-  const worker = await one<{ base_daily_rate: string; is_active: boolean }>(
-    q,
-    `select base_daily_rate, is_active from workers where id = $1`,
-    [workerId],
-  );
-  if (!worker.is_active) throw new PlantError("INACTIVE", "Worker is inactive.");
-  const daily = money(worker.base_daily_rate);
-  return daily / 8n;
-}
-
-function payFor(hourly: bigint, hours: string, overtime: string): bigint {
-  const h = parseScaled(hours || "0", 2);
-  const ot = parseScaled(overtime || "0", 2);
-  if (h < 0n || ot < 0n) throw new PlantError("INVALID_QTY", "Hours cannot be negative.");
-  if (h + ot <= 0n) throw new PlantError("INVALID_QTY", "Enter the hours worked.");
-  return (h * hourly + (ot * hourly * 3n) / 2n) / 100n;
-}
-
-async function insertLabor(
-  q: Q,
-  args: {
-    docDate: string;
-    workerId: number;
-    stage: LaborStage;
-    hours: string;
-    overtimeHours: string;
-    account: string;
-    createdBy: string;
-    batchId?: number | null;
-    shipmentId?: number | null;
-    purchaseId?: number | null;
-  },
-): Promise<bigint> {
-  const hourly = await hourlyCents(q, args.workerId);
-  const pay = payFor(hourly, args.hours, args.overtimeHours);
-  const row = await one<{ id: number }>(
-    q,
-    `insert into labor_allocations
-      (doc_date, worker_id, stage, hours, overtime_hours, amount, batch_id, preparation_id,
-       shipment_id, purchase_id, account_code, created_by)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id`,
-    [
-      args.docDate,
-      args.workerId,
-      args.stage,
-      args.hours,
-      args.overtimeHours,
-      formatCents(pay),
-      args.batchId ?? null,
-      null,
-      args.shipmentId ?? null,
-      args.purchaseId ?? null,
-      args.account,
-      args.createdBy,
-    ],
-  );
-  await postJournal(q, {
-    sourceType: "LaborAlloc",
-    sourceId: row.id,
-    docDate: args.docDate,
-    createdBy: args.createdBy,
-    memo: `${args.stage} labor`,
-    lines: [
-      { account: args.account, debit: pay, credit: 0n },
-      { account: ACCOUNTS.WagesPayable, debit: 0n, credit: pay },
-    ],
-  });
-  return pay;
-}
-
-export async function postStageLabor(
-  q: Q,
-  args: {
-    docDate: string;
-    workerId: number;
-    stage: LaborStage;
-    hours: string;
-    overtimeHours?: string;
-    batchId?: number | null;
-    shipmentId?: number | null;
-    purchaseId?: number | null;
-    createdBy: string;
-  },
-) {
-  assertDocumentDate(args.docDate);
-  if (!(STAGES as readonly string[]).includes(args.stage)) {
-    throw new PlantError("VALIDATION", "Unknown labor stage.");
-  }
-  const ot = args.overtimeHours ?? "0";
-  if (args.stage === "Kiln" && args.batchId) {
-    const batch = await one<{ status: string }>(
-      q,
-      `select status from production_batches where id = $1`,
-      [args.batchId],
-    );
-    if (batch.status === "Closed") {
-      throw new PlantError("IMMUTABLE", "The kiln is closed and the wage cannot be changed.");
-    }
-    const pay = await insertLabor(q, {
-      ...args,
-      overtimeHours: ot,
-      account: ACCOUNTS.WIP,
-      batchId: args.batchId,
-    });
-    await q(
-      `update production_batches set total_direct_cost = total_direct_cost + $2::numeric where id = $1`,
-      [args.batchId, formatCents(pay)],
-    );
-    return { amount: formatCents(pay), account: ACCOUNTS.WIP };
-  }
-  if (args.stage === "Export" && args.shipmentId) {
-    const ship = await one<{ status: string }>(
-      q,
-      `select status from export_shipments where id = $1`,
-      [args.shipmentId],
-    );
-    if (ship.status !== "Preparing") {
-      throw new PlantError("IMMUTABLE", "Add packing labor before the container ships.");
-    }
-    const pay = await insertLabor(q, {
-      ...args,
-      overtimeHours: ot,
-      account: ACCOUNTS.WIP,
-      shipmentId: args.shipmentId,
-    });
-    await q(
-      `insert into export_container_costs
-        (shipment_id, kind, doc_date, amount, payment_method, notes, created_by)
-       values ($1,'Labor',$2,$3,'CreditOnAccount','Packing labor',$4)`,
-      [args.shipmentId, args.docDate, formatCents(pay), args.createdBy],
-    );
-    return { amount: formatCents(pay), account: ACCOUNTS.WIP };
-  }
-  if (args.purchaseId) {
-    const lot = await one<{ id: number }>(
-      q,
-      `select id from charcoal_lots where purchase_id = $1 order by id limit 1`,
-      [args.purchaseId],
-    );
-    const pay = await insertLabor(q, {
-      ...args,
-      overtimeHours: ot,
-      account: ACCOUNTS.CharcoalInventory,
-      purchaseId: args.purchaseId,
-    });
-    await addLotValue(q, lot.id, pay);
-    await q(
-      `insert into purchase_costs (purchase_id, lot_id, doc_date, amount, payment_method, description, created_by)
-       values ($1,$2,$3,$4,'CreditOnAccount','Labor on purchased charcoal',$5)`,
-      [args.purchaseId, lot.id, args.docDate, formatCents(pay), args.createdBy],
-    );
-    return { amount: formatCents(pay), account: ACCOUNTS.CharcoalInventory };
-  }
-  const pay = await insertLabor(q, {
-    ...args,
-    overtimeHours: ot,
-    account: ACCOUNTS.LaborPeriod,
-  });
-  return { amount: formatCents(pay), account: ACCOUNTS.LaborPeriod };
-}
 
 async function addLotValue(q: Q, lotId: number, cents: bigint) {
   const lot = await one<{ bags_remaining: string; value_piastres: string }>(
@@ -223,7 +56,7 @@ export async function addPurchaseCost(
   );
   const wallet = paymentWallet(args.paymentMethod);
   if (!wallet && args.paymentMethod !== "CreditOnAccount") {
-    throw new PlantError("INVALID_METHOD", "Cost must be vault, bank, or on account.");
+    throw new PlantError("INVALID_METHOD", "Pay from a cash box or bank, or on account.");
   }
   if (wallet) await assertWalletCovers(q, wallet, amt);
   const row = await one<{ id: number }>(

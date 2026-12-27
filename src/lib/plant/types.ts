@@ -1,10 +1,14 @@
 export const ROLES = ["Admin", "Accountant", "SiteSupervisor"] as const;
 export type Role = (typeof ROLES)[number];
 
-export const PAYMENT_METHODS = ["CashVault", "Bank", "CreditOnAccount", "Mixed"] as const;
+/** Methods that move money now, each from one cash box or bank. */
+export const CASH_METHODS = ["CashVault", "Bank", "Bank2", "Shop"] as const;
+export type CashMethod = (typeof CASH_METHODS)[number];
+
+export const PAYMENT_METHODS = [...CASH_METHODS, "CreditOnAccount", "Mixed"] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 
-export const WALLETS = ["Vault", "Bank"] as const;
+export const WALLETS = ["Vault", "Bank", "Bank2", "Shop"] as const;
 export type Wallet = (typeof WALLETS)[number];
 
 export const DIRECTIONS = ["Inflow", "Outflow"] as const;
@@ -15,12 +19,6 @@ export type LedgerSide = (typeof LEDGER_SIDES)[number];
 
 export const ATTENDANCE = ["Full", "Half", "Absent"] as const;
 export type Attendance = (typeof ATTENDANCE)[number];
-
-export const ATTENDANCE_FACTOR: Record<Attendance, string> = {
-  Full: "1.0",
-  Half: "0.5",
-  Absent: "0.0",
-};
 
 export const CHAMBER_STATUSES = [
   "Available",
@@ -43,7 +41,7 @@ export const BATCH_FLOW: BatchStatus[] = [
   "Closed",
 ];
 
-export const PARTY_TYPES = ["Supplier", "Customer", "Worker", "Vault", "Bank"] as const;
+export const PARTY_TYPES = ["Supplier", "Customer", "Worker", ...WALLETS] as const;
 export type PartyType = (typeof PARTY_TYPES)[number];
 
 export const CUSTOMER_TYPES = ["Local", "Export"] as const;
@@ -124,12 +122,29 @@ export const EXPORT_EXPENSE_CODES = [
   "ExportCertificates",
 ] as const;
 
+const WALLET_ACCOUNT: Record<Wallet, string> = {
+  Vault: ACCOUNTS.CashVault,
+  Bank: ACCOUNTS.Bank,
+  Bank2: ACCOUNTS.BankSecond,
+  Shop: ACCOUNTS.ShopCash,
+};
+
+/** An unknown wallet is refused. Falling back to one would put money in the wrong box. */
 export function walletAccount(wallet: Wallet): string {
-  return wallet === "Vault" ? ACCOUNTS.CashVault : ACCOUNTS.Bank;
+  const account = WALLET_ACCOUNT[wallet];
+  if (!account) throw new Error(`Unknown wallet ${String(wallet)}`);
+  return account;
+}
+
+export function isWallet(value: string): value is Wallet {
+  return (WALLETS as readonly string[]).includes(value);
+}
+
+export function isCashMethod(method: string): method is CashMethod {
+  return (CASH_METHODS as readonly string[]).includes(method);
 }
 
 export function paymentWallet(method: PaymentMethod): Wallet | null {
-  if (method === "CashVault") return "Vault";
-  if (method === "Bank") return "Bank";
-  return null;
+  if (!isCashMethod(method)) return null;
+  return method === "CashVault" ? "Vault" : method;
 }

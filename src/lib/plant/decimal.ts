@@ -234,6 +234,18 @@ export function allocateByWeight(weights: bigint[], target: bigint): bigint[] {
   return out;
 }
 
+/** The same split for an amount that can be negative, such as a correction. */
+export function allocateSigned(weights: bigint[], target: bigint): bigint[] {
+  if (target >= 0n) return allocateByWeight(weights, target);
+  return allocateByWeight(weights, -target).map((share) => -share);
+}
+
+/** The part of a value that leaves with `take` out of `whole`. Taking all of it takes all the value. */
+export function shareOfValue(value: bigint, take: bigint, whole: bigint): bigint {
+  if (take >= whole) return value;
+  return allocateSigned([take, whole - take], value)[0]!;
+}
+
 /** TotalOutputTons = bags * bag_weight_kg / 1000  (4 d.p.). Bags may be fractional (3 d.p.). */
 export function bagsToTons(bags: number, bagKg: Kg3): Tons4 {
   return (parseBags3(bags) * bagKg) / 100000n;

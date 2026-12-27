@@ -9,8 +9,9 @@ import {
 } from "./posting";
 import { can } from "./rbac";
 import { getQ, withTx } from "./tx";
+import { CASH_METHODS } from "./types";
 
-const moneyMethod = z.enum(["CashVault", "Bank", "CreditOnAccount"]);
+const moneyMethod = z.enum([...CASH_METHODS, "CreditOnAccount"]);
 
 export const savePurchaseCost = createServerFn({ method: "POST" })
   .middleware([authMiddleware])

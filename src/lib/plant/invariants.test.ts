@@ -60,7 +60,7 @@ describe("demo seed invariants T1-T17", () => {
     const checks = await runStructuralChecks(q);
     assert.deepEqual(
       checks.map((c) => c.id),
-      ["T1", "T2", "T3", "T8", "T9", "T12", "T13", "T14", "T15", "T18", "T19", "T20", "T21"],
+      ["T1", "T2", "T3", "T8", "T9", "T12", "T13", "T14", "T15", "T18", "T19", "T20", "T21", "T22"],
     );
     const failed = checks.filter((c) => !c.ok);
     assert.equal(failed.length, 0, failed.map((f) => `${f.id}: ${f.detail}`).join("\n"));
@@ -209,8 +209,6 @@ describe("demo seed invariants T1-T17", () => {
       attendance: "Full",
       bonus: undefined,
       deduction: undefined,
-      chamberId: null,
-      batchId: null,
       notes: "",
       createdBy: "test",
     });

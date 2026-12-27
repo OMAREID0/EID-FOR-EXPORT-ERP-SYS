@@ -1,0 +1,511 @@
+import {
+  type Cents,
+  allocateByWeight,
+  formatCents,
+  parseCents,
+} from "./decimal.ts";
+import { assertDocumentDate } from "./dates.ts";
+import { PlantError } from "./errors.ts";
+import {
+  formatLaborTargets,
+  KILN_LINES,
+  LABOR_KINDS,
+  type LaborKind,
+  type LaborTarget,
+  NEEDS_ID,
+  parseLaborTargets,
+} from "./labor-targets.ts";
+import {
+  ACCOUNTS,
+  type Attendance,
+  type PaymentMethod,
+  isCashMethod,
+  paymentWallet,
+} from "./types.ts";
+import {
+  type JournalLine,
+  type Q,
+  assertWalletCovers,
+  cashBankLines,
+  findNonceId,
+  money,
+  one,
+  postJournal,
+  postTreasury,
+  requireNonce,
+} from "./posting-core.ts";
+
+/* ─────────────── what a day's pay was spent on ─────────────── */
+
+type ShareTarget = Exclude<LaborKind, "Line">;
+export type LaborShare = { target: ShareTarget; id: number | null; amount: string };
+type Share = { target: ShareTarget; id: number | null; amount: Cents };
+
+function checkTargets(targets: LaborTarget[]): LaborTarget[] {
+  const list = targets.length ? targets : [{ kind: "General" as const }];
+  for (const t of list) {
+    if (!LABOR_KINDS.includes(t.kind)) throw new PlantError("VALIDATION", "Unknown work.");
+    if (NEEDS_ID.includes(t.kind) && !t.id) {
+      throw new PlantError("VALIDATION", "Choose the kiln, the line or the container.");
+    }
+  }
+  const seen = new Set(list.map((t) => formatLaborTargets([t])));
+  if (seen.size !== list.length) {
+    throw new PlantError("VALIDATION", "The same work is chosen twice.");
+  }
+  return list;
+}
+
+const shareKey = (target: ShareTarget, id: number | null) => `${target}:${id ?? ""}`;
+
+class Shares {
+  private readonly map = new Map<string, Share>();
+
+  add(target: ShareTarget, id: number | null, amount: Cents) {
+    const key = shareKey(target, id);
+    const held = this.map.get(key);
+    if (held) held.amount += amount;
+    else this.map.set(key, { target, id, amount });
+  }
+
+  get(target: ShareTarget, id: number | null): Cents {
+    return this.map.get(shareKey(target, id))?.amount ?? 0n;
+  }
+
+  /** Works on a copy, so the list can change while it is read. */
+  list(): Share[] {
+    return [...this.map.values()].map((share) => ({ ...share }));
+  }
+}
+
+/** Runs of the line that were open on that day. A run closed on the day itself counts. */
+async function runsOfLine(q: Q, line: number, docDate: string): Promise<number[]> {
+  const range = KILN_LINES[line];
+  if (!range) throw new PlantError("VALIDATION", "Unknown line.");
+  const rows = await q<{ id: number }>(
+    `select id from production_batches
+      where chamber_id between $1 and $2
+        and start_doc_date <= $3::date
+        and (status <> 'Closed' or end_doc_date >= $3::date)
+      order by chamber_id, id`,
+    [range.first, range.last, docDate],
+  );
+  return rows.map((r) => Number(r.id));
+}
+
+/** Split the pay equally over the chosen work, before looking at what is already closed. */
+async function wantedShares(q: Q, targets: LaborTarget[], docDate: string, pay: Cents): Promise<Shares> {
+  const out = new Shares();
+  const parts = allocateByWeight(targets.map(() => 1n), pay);
+  for (const [i, t] of targets.entries()) {
+    const part = parts[i]!;
+    if (t.kind === "Line") {
+      const runs = await runsOfLine(q, t.id!, docDate);
+      if (!runs.length) out.add("General", null, part);
+      const each = allocateByWeight(runs.map(() => 1n), part);
+      for (const [n, run] of runs.entries()) out.add("Kiln", run, each[n]!);
+    } else if (t.kind === "Kiln" || t.kind === "Container") {
+      out.add(t.kind, t.id!, part);
+    } else {
+      out.add(t.kind, null, part);
+    }
+  }
+  return out;
+}
+
+async function isClosedRun(q: Q, id: number): Promise<boolean> {
+  const rows = await q<{ status: string }>(`select status from production_batches where id = $1`, [id]);
+  if (!rows[0]) throw new PlantError("NOT_FOUND", "Kiln run not found.", 404);
+  return rows[0].status === "Closed";
+}
+
+async function isShippedContainer(q: Q, id: number): Promise<boolean> {
+  const rows = await q<{ status: string }>(`select status from export_shipments where id = $1`, [id]);
+  if (!rows[0]) throw new PlantError("NOT_FOUND", "Container not found.", 404);
+  return rows[0].status !== "Preparing";
+}
+
+/**
+ * A closed run and a shipped container keep the wages they already have. Whatever the new pay
+ * would add or take there goes to Factory expense (run) or Trading expense (container).
+ */
+async function keepClosedShares(q: Q, wanted: Shares, held: Shares): Promise<Shares> {
+  const out = new Shares();
+  const both = new Map<string, Share>();
+  for (const share of [...held.list(), ...wanted.list()]) both.set(shareKey(share.target, share.id), share);
+  for (const { target, id } of both.values()) {
+    const now = held.get(target, id);
+    const next = wanted.get(target, id);
+    const chosen = wanted.list().some((s) => s.target === target && s.id === id);
+    if (target === "Kiln" && (await isClosedRun(q, id!))) {
+      if (now !== 0n && !chosen) {
+        throw new PlantError(
+          "IMMUTABLE",
+          `Kiln run ${id} is closed, so this wage cannot be moved off it. Reopen the run first.`,
+        );
+      }
+      if (now !== 0n) out.add(target, id, now);
+      out.add("General", null, next - now);
+    } else if (target === "Container" && (await isShippedContainer(q, id!))) {
+      if (now === 0n) {
+        throw new PlantError("IMMUTABLE", "This container has already shipped. A wage cannot be added to it.");
+      }
+      if (!chosen) {
+        throw new PlantError("IMMUTABLE", "This container has shipped, so the wage cannot be moved off it.");
+      }
+      out.add(target, id, now);
+      out.add("Trading", null, next - now);
+    } else {
+      out.add(target, id, next);
+    }
+  }
+  return out;
+}
+
+function shareLine(share: Share, delta: Cents): JournalLine {
+  const debit = delta > 0n ? delta : 0n;
+  const credit = delta < 0n ? -delta : 0n;
+  if (share.target === "Kiln") {
+    return { account: ACCOUNTS.WIP, debit, credit, memo: `Kiln run ${share.id}` };
+  }
+  if (share.target === "Container") {
+    return { account: ACCOUNTS.WIP, debit, credit, memo: `Container ${share.id}` };
+  }
+  return {
+    account: ACCOUNTS.LaborPeriod,
+    debit,
+    credit,
+    memo: share.target,
+    center: share.target === "General" ? "Factory" : "Trading",
+  };
+}
+
+async function moveKilnWage(
+  q: Q,
+  args: { logId: number; batchId: number; from: Cents; to: Cents; docDate: string; createdBy: string },
+) {
+  if (args.to === 0n) {
+    await q(`delete from batch_direct_costs where source_type = 'Labor' and source_id = $1 and batch_id = $2`, [
+      args.logId,
+      args.batchId,
+    ]);
+  } else if (args.from === 0n) {
+    await q(
+      `insert into batch_direct_costs
+        (batch_id, category_id, amount, payment_method, doc_date, description, source_type, source_id, created_by)
+       values ($1, (select id from expense_categories where code = 'Other' limit 1),
+               $2, 'Wages', $3, 'Wages', 'Labor', $4, $5)`,
+      [args.batchId, formatCents(args.to), args.docDate, args.logId, args.createdBy],
+    );
+  } else {
+    await q(
+      `update batch_direct_costs set amount = $3
+        where source_type = 'Labor' and source_id = $1 and batch_id = $2`,
+      [args.logId, args.batchId, formatCents(args.to)],
+    );
+  }
+  await q(`update production_batches set total_direct_cost = total_direct_cost + $2::numeric where id = $1`, [
+    args.batchId,
+    formatCents(args.to - args.from),
+  ]);
+}
+
+async function moveContainerWage(
+  q: Q,
+  args: { logId: number; shipmentId: number; from: Cents; to: Cents; docDate: string; createdBy: string },
+) {
+  const where = [args.logId, args.shipmentId];
+  if (args.to === 0n) {
+    await q(`delete from export_container_costs where labor_log_id = $1 and shipment_id = $2`, where);
+  } else if (args.from === 0n) {
+    await q(
+      `insert into export_container_costs
+        (shipment_id, kind, doc_date, amount, payment_method, notes, created_by, labor_log_id)
+       values ($2, 'Labor', $3, $4, 'Wages', '', $5, $1)`,
+      [...where, args.docDate, formatCents(args.to), args.createdBy],
+    );
+  } else {
+    await q(`update export_container_costs set amount = $3 where labor_log_id = $1 and shipment_id = $2`, [
+      ...where,
+      formatCents(args.to),
+    ]);
+  }
+}
+
+/** Write the shares of one day and post what changed. Returns the shares that hold money. */
+async function applyShares(
+  q: Q,
+  args: { logId: number; docDate: string; createdBy: string; held: Shares; next: Shares; isNew: boolean },
+): Promise<Share[]> {
+  const all = new Map<string, Share>();
+  for (const share of [...args.held.list(), ...args.next.list()]) all.set(shareKey(share.target, share.id), share);
+  const lines: JournalLine[] = [];
+  let owed = 0n;
+  for (const share of all.values()) {
+    const from = args.held.get(share.target, share.id);
+    const to = args.next.get(share.target, share.id);
+    if (from === to) continue;
+    owed += to - from;
+    lines.push(shareLine(share, to - from));
+    const move = { logId: args.logId, from, to, docDate: args.docDate, createdBy: args.createdBy };
+    if (share.target === "Kiln") await moveKilnWage(q, { ...move, batchId: share.id! });
+    if (share.target === "Container") await moveContainerWage(q, { ...move, shipmentId: share.id! });
+  }
+  if (owed !== 0n) {
+    lines.push({
+      account: ACCOUNTS.WagesPayable,
+      debit: owed < 0n ? -owed : 0n,
+      credit: owed > 0n ? owed : 0n,
+    });
+  }
+  const kept = args.next.list().filter((share) => share.amount !== 0n);
+  await q(`delete from labor_shares where log_id = $1`, [args.logId]);
+  for (const share of kept) {
+    await q(
+      `insert into labor_shares (log_id, target, batch_id, shipment_id, amount) values ($1,$2,$3,$4,$5)`,
+      [
+        args.logId,
+        share.target,
+        share.target === "Kiln" ? share.id : null,
+        share.target === "Container" ? share.id : null,
+        formatCents(share.amount),
+      ],
+    );
+  }
+  if (lines.length) {
+    await postJournal(q, {
+      sourceType: args.isNew ? "LaborAccrual" : "LaborChange",
+      repeatable: !args.isNew,
+      sourceId: args.logId,
+      docDate: args.docDate,
+      createdBy: args.createdBy,
+      memo: args.isNew ? "Daily labor" : "Daily labor changed",
+      lines,
+    });
+  }
+  return kept;
+}
+
+async function heldShares(q: Q, logId: number): Promise<Shares> {
+  const rows = await q<{ target: ShareTarget; batch_id: number | null; shipment_id: number | null; amount: string }>(
+    `select target, batch_id, shipment_id, amount::text as amount from labor_shares where log_id = $1 order by id`,
+    [logId],
+  );
+  const out = new Shares();
+  for (const r of rows) out.add(r.target, r.batch_id ?? r.shipment_id, money(r.amount));
+  return out;
+}
+
+function halfPay(base: Cents): Cents {
+  return base / 2n + (base % 2n);
+}
+
+/** One row per worker per day. Typing the day again replaces it, and posts only the change. */
+export async function postLaborLog(
+  q: Q,
+  args: {
+    docDate: string;
+    workerId: number;
+    attendance: Attendance;
+    /** Adds the worker's night rate to the day. */
+    nightShift?: boolean;
+    bonus?: string;
+    deduction?: string;
+    /** What the worker did. Left out: as typed before, or general work. */
+    targets?: LaborTarget[];
+    notes: string;
+    createdBy: string;
+  },
+) {
+  assertDocumentDate(args.docDate);
+  const worker = await one<{
+    base_daily_rate: string;
+    night_rate: string;
+    default_bonus: string;
+    is_active: boolean;
+  }>(
+    q,
+    `select base_daily_rate, night_rate, coalesce(default_bonus,0) as default_bonus, is_active
+       from workers where id = $1`,
+    [args.workerId],
+  );
+  const existing = (
+    await q<{
+      id: number;
+      attendance: string;
+      night_shift: boolean;
+      earned_rate: string;
+      bonus: string;
+      deduction: string;
+      targets: string;
+    }>(
+      `select id, attendance, night_shift, earned_rate, bonus, deduction, targets
+         from daily_labor_logs where doc_date = $1 and worker_id = $2`,
+      [args.docDate, args.workerId],
+    )
+  )[0];
+  if (!worker.is_active && !existing) throw new PlantError("INACTIVE", "Worker is inactive.");
+
+  const night = args.nightShift ?? existing?.night_shift ?? false;
+  const base = money(worker.base_daily_rate);
+  const day = args.attendance === "Full" ? base : args.attendance === "Half" ? halfPay(base) : 0n;
+  // A later raise must not change a day that was already typed.
+  const sameWork = existing?.attendance === args.attendance && existing.night_shift === night;
+  const earned = sameWork ? money(existing.earned_rate) : day + (night ? money(worker.night_rate) : 0n);
+  const bonus = parseCents(args.bonus ?? existing?.bonus ?? worker.default_bonus ?? "0");
+  const deduction = parseCents(args.deduction ?? existing?.deduction ?? "0");
+  const pay = earned + bonus - deduction;
+  if (pay < 0n) throw new PlantError("NEGATIVE_PAY", "Computed pay cannot be negative.");
+
+  const targets = checkTargets(args.targets ?? parseLaborTargets(existing?.targets ?? ""));
+  const held = existing ? await heldShares(q, existing.id) : new Shares();
+  const next = await keepClosedShares(q, await wantedShares(q, targets, args.docDate, pay), held);
+  const kilns = targets.filter((t) => t.kind === "Kiln");
+  const values = [
+    args.attendance,
+    night,
+    formatCents(earned),
+    formatCents(bonus),
+    formatCents(deduction),
+    formatCents(pay),
+    kilns.length === 1 ? kilns[0]!.id! : null,
+    formatLaborTargets(targets),
+    args.notes,
+  ];
+  let logId = existing?.id;
+  if (logId === undefined) {
+    const row = await one<{ id: number }>(
+      q,
+      `insert into daily_labor_logs
+        (attendance, night_shift, earned_rate, bonus, deduction, computed_pay, batch_id, targets, notes,
+         doc_date, worker_id, created_by)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id`,
+      [...values, args.docDate, args.workerId, args.createdBy],
+    );
+    logId = row.id;
+  } else {
+    await q(
+      `update daily_labor_logs
+          set attendance = $1, night_shift = $2, earned_rate = $3, bonus = $4, deduction = $5,
+              computed_pay = $6, batch_id = $7, targets = $8, notes = $9
+        where id = $10`,
+      [...values, logId],
+    );
+  }
+  const shares = await applyShares(q, {
+    logId,
+    docDate: args.docDate,
+    createdBy: args.createdBy,
+    held,
+    next,
+    isNew: !existing,
+  });
+  return {
+    id: logId,
+    computedPay: formatCents(pay),
+    shares: shares.map((s): LaborShare => ({ target: s.target, id: s.id, amount: formatCents(s.amount) })),
+  };
+}
+
+/** A deleted container gives its wages back to Trading. The wages stay owed or paid as they were. */
+export async function releaseContainerWages(q: Q, shipmentId: number) {
+  await q(
+    `update daily_labor_logs
+        set targets = array_to_string(
+              array_replace(string_to_array(targets, ','), 'Container:' || $1::int::text, 'Trading'), ',')
+      where id in (select log_id from labor_shares where shipment_id = $1::int)`,
+    [shipmentId],
+  );
+  await q(`update labor_shares set target = 'Trading', shipment_id = null where shipment_id = $1`, [shipmentId]);
+}
+
+/* ─────────────── paying wages ─────────────── */
+
+/** Wages still accrued for this worker. Credit opening plus labor, minus payouts. */
+export async function workerWagesAccrued(q: Q, workerId: number): Promise<Cents> {
+  const rows = await q<{ v: string }>(
+    `select (
+        coalesce((select sum(case when direction = 'Credit' then amount else -amount end)
+                  from opening_balances o
+                  where o.party_type = 'Worker' and o.party_id = $1), 0)
+      + coalesce((select sum(computed_pay) from daily_labor_logs l where l.worker_id = $1), 0)
+      - coalesce((select sum(amount) from payroll_payouts p where p.worker_id = $1), 0)
+    )::text as v`,
+    [workerId],
+  );
+  return money(rows[0]?.v);
+}
+
+export async function postPayroll(
+  q: Q,
+  args: {
+    periodFrom: string;
+    periodTo: string;
+    workerId: number;
+    amount: string;
+    paymentMethod: PaymentMethod;
+    docDate: string;
+    createdBy: string;
+    clientNonce?: string;
+    /** Money given before it is earned. The next wages pay it back. */
+    advance?: boolean;
+  },
+) {
+  const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
+  if (nonce) {
+    const replay = await findNonceId(q, "payroll_payouts", nonce);
+    if (replay != null) return { id: replay };
+  }
+  assertDocumentDate(args.docDate);
+  const amt = parseCents(args.amount);
+  if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
+  if (!isCashMethod(args.paymentMethod)) {
+    throw new PlantError("INVALID_METHOD", "Pay wages from a cash box or a bank.");
+  }
+  const accrued = await workerWagesAccrued(q, args.workerId);
+  if (amt > accrued && !args.advance) {
+    throw new PlantError(
+      "INSUFFICIENT_WAGES",
+      "This is more than the worker is owed. Mark it as an advance to pay it anyway.",
+    );
+  }
+  await assertWalletCovers(q, paymentWallet(args.paymentMethod)!, amt);
+  const row = await one<{ id: number }>(
+    q,
+    `insert into payroll_payouts
+      (period_from, period_to, worker_id, amount, payment_method, doc_date, created_by, client_nonce, is_advance)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id`,
+    [
+      args.periodFrom,
+      args.periodTo,
+      args.workerId,
+      formatCents(amt),
+      args.paymentMethod,
+      args.docDate,
+      args.createdBy,
+      nonce ?? null,
+      amt > accrued,
+    ],
+  );
+  const cb = cashBankLines(args.paymentMethod, amt, "pay");
+  await postJournal(q, {
+    sourceType: "Payroll",
+    sourceId: row.id,
+    docDate: args.docDate,
+    createdBy: args.createdBy,
+    memo: "Payroll payout",
+    lines: [{ account: ACCOUNTS.WagesPayable, debit: amt, credit: 0n }, ...cb.lines],
+  });
+  if (cb.wallet) {
+    await postTreasury(q, {
+      docDate: args.docDate,
+      direction: "Outflow",
+      wallet: cb.wallet,
+      amount: amt,
+      sourceType: "Payroll",
+      sourceId: row.id,
+      description: "Payroll payout",
+    });
+  }
+  return { id: row.id };
+}

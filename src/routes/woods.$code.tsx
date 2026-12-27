@@ -92,19 +92,19 @@ function WoodTypeInner() {
               <th>{tr("docDate")}</th>
               <th>{tr("incoming")}</th>
               <th>{tr("remaining")}</th>
-              {allow("seeCost") ? <th>{tr("unitPrice")}</th> : null}
+              {allow("seeCost") ? <th>{tr("costPerTon")}</th> : null}
             </tr>
           </thead>
           <tbody>
             {(data?.lots ?? []).map((l) => (
               <tr key={l.id} className="border-t border-line">
-                <td>{l.id}{l.age_assumed ? ` · ${tr("ageAssumed")}` : ""}</td>
+                <td>{l.id}{l.origin === "Count" ? ` · ${tr("foundWood")}` : l.age_assumed ? ` · ${tr("ageAssumed")}` : ""}</td>
                 <td>{String(l.cut_date).slice(0, 10)}</td>
                 <td>{l.age_label ?? "—"}</td>
                 <td>{String(l.doc_date).slice(0, 10)}</td>
                 <td><WeightPair tons={l.tons_original} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
                 <td><WeightPair tons={l.tons_remaining} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
-                {allow("seeCost") ? <td><Money value={l.unit_cost} /></td> : null}
+                {allow("seeCost") ? <td><Money value={l.cost_per_ton} /></td> : null}
               </tr>
             ))}
           </tbody>
@@ -120,6 +120,7 @@ function WoodTypeInner() {
               <th>{tr("supplier")}</th>
               <th>{tr("weight")}</th>
               <th>{tr("amount")}</th>
+              <th>{tr("unloadingCost")}</th>
             </tr>
           </thead>
           <tbody>
@@ -129,6 +130,7 @@ function WoodTypeInner() {
                 <td>{d.supplier}</td>
                 <td><WeightPair tons={d.weight_tons} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
                 <td><Money value={d.total_amount} /></td>
+                <td><Money value={d.unloading_cost} /></td>
               </tr>
             ))}
           </tbody>

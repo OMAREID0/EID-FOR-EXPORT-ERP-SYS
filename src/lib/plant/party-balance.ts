@@ -51,6 +51,10 @@ const SUPPLIER_LINES = `
       from wood_deliveries d join suppliers s on s.id = d.supplier_id
      where d.total_amount <> 0
     union all
+    select d.supplier_id, s.name, d.id, d.doc_date::text, 'Unloading', 0::numeric, d.unloading_cost::text
+      from wood_deliveries d join suppliers s on s.id = d.supplier_id
+     where d.unloading_method = 'CreditOnAccount' and d.unloading_cost <> 0
+    union all
     select cp.supplier_id, s.name, cp.id, cp.doc_date::text, 'Bag purchase', cp.bags::numeric, cp.total_amount::text
       from charcoal_purchases cp join suppliers s on s.id = cp.supplier_id
      where cp.total_amount <> 0

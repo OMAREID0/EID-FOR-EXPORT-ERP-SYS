@@ -25,13 +25,14 @@ import {
 } from "./container-files.ts";
 import {
   ACCOUNTS,
-  ATTENDANCE_FACTOR,
-  type Attendance,
   type PaymentMethod,
   type Role,
   type Wallet,
   EXPORT_EXPENSE_CODES,
   CONTAINER_COST_KINDS,
+  WALLETS,
+  isCashMethod,
+  isWallet,
   paymentWallet,
   walletAccount,
 } from "./types.ts";
@@ -58,10 +59,10 @@ import {
   applyCharcoalGives,
   bookAutoSift,
   tieTakesToLotValue,
-  loadCharcoalLots,
   loadSiftPercent,
   loadYardLots,
 } from "./posting-sales.ts";
+import { releaseContainerWages } from "./posting-labor.ts";
 
 export { planPack, yardBagsFromNetKg };
 
@@ -79,275 +80,6 @@ async function assertContainerNumberFree(q: Q, containerNo: string, exceptId?: n
   if (rows[0]) {
     throw new PlantError("DUPLICATE_CONTAINER", "That container number is already in use.");
   }
-}
-
-/* ─────────────── labor ─────────────── */
-
-export async function postLaborLog(
-  q: Q,
-  args: {
-    docDate: string;
-    workerId: number;
-    attendance: Attendance;
-    bonus: string | undefined;
-    deduction: string | undefined;
-    chamberId: number | null;
-    batchId: number | null;
-    notes: string;
-    createdBy: string;
-  },
-) {
-  assertDocumentDate(args.docDate);
-  const worker = await one<{ base_daily_rate: string; default_bonus: string; is_active: boolean }>(
-    q,
-    `select base_daily_rate, coalesce(default_bonus,0) as default_bonus, is_active from workers where id = $1`,
-    [args.workerId],
-  );
-  if (!worker.is_active) throw new PlantError("INACTIVE", "Worker is inactive.");
-  const factor = args.attendance === "Full" ? 1n : args.attendance === "Half" ? 1n : 0n;
-  const base = money(worker.base_daily_rate);
-  const earned =
-    args.attendance === "Full" ? base : args.attendance === "Half" ? roundHalfPay(base) : 0n;
-  void factor;
-  void ATTENDANCE_FACTOR;
-  const existing = (
-    await q<{ id: number; computed_pay: string; batch_id: number | null; bonus: string }>(
-      `select id, computed_pay, batch_id, bonus from daily_labor_logs where doc_date = $1 and worker_id = $2`,
-      [args.docDate, args.workerId],
-    )
-  )[0];
-
-  const bonus = parseCents(args.bonus ?? existing?.bonus ?? worker.default_bonus ?? "0");
-  const deduction = parseCents(args.deduction ?? "0");
-  const pay = earned + bonus - deduction;
-  if (pay < 0n) throw new PlantError("NEGATIVE_PAY", "Computed pay cannot be negative.");
-
-  const batchId = args.batchId ?? existing?.batch_id ?? null;
-  let allocateWip = false;
-  if (batchId) {
-    const b = await q<{ status: string }>(`select status from production_batches where id = $1`, [
-      batchId,
-    ]);
-    if (!b[0]) throw new PlantError("NOT_FOUND", "Batch not found.", 404);
-    if (existing && b[0].status === "Closed") {
-      throw new PlantError("IMMUTABLE", "Cannot edit labor after the linked batch is closed.");
-    }
-    allocateWip = b[0].status !== "Closed";
-  }
-
-  const drAccount = allocateWip ? ACCOUNTS.WIP : ACCOUNTS.LaborPeriod;
-
-  if (!existing) {
-    const row = await one<{ id: number }>(
-      q,
-      `insert into daily_labor_logs
-        (doc_date, worker_id, attendance, earned_rate, bonus, deduction, computed_pay,
-         chamber_id, batch_id, notes, created_by)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id`,
-      [
-        args.docDate,
-        args.workerId,
-        args.attendance,
-        formatCents(earned),
-        formatCents(bonus),
-        formatCents(deduction),
-        formatCents(pay),
-        args.chamberId,
-        batchId,
-        args.notes,
-        args.createdBy,
-      ],
-    );
-    if (pay > 0n) {
-      await postJournal(q, {
-        sourceType: "LaborAccrual",
-        sourceId: row.id,
-        docDate: args.docDate,
-        createdBy: args.createdBy,
-        memo: "Daily labor",
-        lines: [
-          { account: drAccount, debit: pay, credit: 0n },
-          { account: ACCOUNTS.WagesPayable, debit: 0n, credit: pay },
-        ],
-      });
-      if (allocateWip && batchId) {
-        await q(
-          `insert into batch_direct_costs
-            (batch_id, category_id, amount, payment_method, doc_date, description, source_type, source_id, created_by)
-           values ($1, (select id from expense_categories where code = 'Other' limit 1),
-                   $2, 'CreditOnAccount', $3, 'Labor allocated to batch', 'Labor', $4, $5)`,
-          [batchId, formatCents(pay), args.docDate, row.id, args.createdBy],
-        );
-        await q(
-          `update production_batches set total_direct_cost = total_direct_cost + $2::numeric where id = $1`,
-          [batchId, formatCents(pay)],
-        );
-      }
-    }
-    return { id: row.id, computedPay: formatCents(pay) };
-  }
-
-  const oldPay = money(existing.computed_pay);
-  const delta = pay - oldPay;
-  await q(
-    `update daily_labor_logs
-        set attendance = $2, earned_rate = $3, bonus = $4, deduction = $5, computed_pay = $6,
-            chamber_id = $7, batch_id = $8, notes = $9
-      where id = $1`,
-    [
-      existing.id,
-      args.attendance,
-      formatCents(earned),
-      formatCents(bonus),
-      formatCents(deduction),
-      formatCents(pay),
-      args.chamberId,
-      batchId,
-      args.notes,
-    ],
-  );
-  if (delta !== 0n) {
-    const abs = delta < 0n ? -delta : delta;
-    const adj = await one<{ id: number }>(
-      q,
-      `select nextval('journal_entries_id_seq')::int as id`,
-    );
-    await postJournal(q, {
-      sourceType: "LaborAdjust",
-      sourceId: adj.id,
-      docDate: args.docDate,
-      createdBy: args.createdBy,
-      memo: "Daily labor adjustment",
-      lines:
-        delta > 0n
-          ? [
-              { account: drAccount, debit: abs, credit: 0n },
-              { account: ACCOUNTS.WagesPayable, debit: 0n, credit: abs },
-            ]
-          : [
-              { account: ACCOUNTS.WagesPayable, debit: abs, credit: 0n },
-              { account: drAccount, debit: 0n, credit: abs },
-            ],
-    });
-    if (allocateWip && batchId) {
-      await q(
-        `update production_batches set total_direct_cost = total_direct_cost + $2::numeric where id = $1`,
-        [batchId, formatCents(delta)],
-      );
-      const laborCost = await q<{ id: number }>(
-        `select id from batch_direct_costs where source_type = 'Labor' and source_id = $1`,
-        [existing.id],
-      );
-      if (laborCost[0]) {
-        await q(`update batch_direct_costs set amount = amount + $2::numeric where id = $1`, [
-          laborCost[0].id,
-          formatCents(delta),
-        ]);
-      } else if (delta > 0n) {
-        await q(
-          `insert into batch_direct_costs
-            (batch_id, category_id, amount, payment_method, doc_date, description, source_type, source_id, created_by)
-           values ($1, (select id from expense_categories where code = 'Other' limit 1),
-                   $2, 'CreditOnAccount', $3, 'Labor allocated to batch', 'Labor', $4, $5)`,
-          [batchId, formatCents(delta), args.docDate, existing.id, args.createdBy],
-        );
-      }
-    }
-  }
-  return { id: existing.id, computedPay: formatCents(pay) };
-}
-
-
-function roundHalfPay(base: Cents): Cents {
-  // Round(base * 0.5, 2) — already cents so /2 midpoint away
-  const qv = base / 2n;
-  const r = base % 2n;
-  return r === 1n ? qv + 1n : qv;
-}
-
-/** Wages still accrued for this worker. Credit opening plus labor, minus payouts. */
-export async function workerWagesAccrued(q: Q, workerId: number): Promise<Cents> {
-  const rows = await q<{ v: string }>(
-    `select (
-        coalesce((select sum(case when direction = 'Credit' then amount else -amount end)
-                  from opening_balances o
-                  where o.party_type = 'Worker' and o.party_id = $1), 0)
-      + coalesce((select sum(computed_pay) from daily_labor_logs l where l.worker_id = $1), 0)
-      - coalesce((select sum(amount) from payroll_payouts p where p.worker_id = $1), 0)
-    )::text as v`,
-    [workerId],
-  );
-  return money(rows[0]?.v);
-}
-
-export async function postPayroll(
-  q: Q,
-  args: {
-    periodFrom: string;
-    periodTo: string;
-    workerId: number;
-    amount: string;
-    paymentMethod: PaymentMethod;
-    docDate: string;
-    createdBy: string;
-    clientNonce?: string;
-  },
-) {
-  const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
-  if (nonce) {
-    const replay = await findNonceId(q, "payroll_payouts", nonce);
-    if (replay != null) return { id: replay };
-  }
-  assertDocumentDate(args.docDate);
-  const amt = parseCents(args.amount);
-  if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
-  if (args.paymentMethod !== "CashVault" && args.paymentMethod !== "Bank") {
-    throw new PlantError("INVALID_METHOD", "Payroll must be CashVault or Bank.");
-  }
-  const accrued = await workerWagesAccrued(q, args.workerId);
-  if (amt > accrued) {
-    throw new PlantError("INSUFFICIENT_WAGES", "Payroll is above wages still accrued for this worker.");
-  }
-  const payWallet = paymentWallet(args.paymentMethod);
-  if (!payWallet) throw new PlantError("INVALID_METHOD", "Payroll must be CashVault or Bank.");
-  await assertWalletCovers(q, payWallet, amt);
-  const row = await one<{ id: number }>(
-    q,
-    `insert into payroll_payouts
-      (period_from, period_to, worker_id, amount, payment_method, doc_date, created_by, client_nonce)
-     values ($1,$2,$3,$4,$5,$6,$7,$8) returning id`,
-    [
-      args.periodFrom,
-      args.periodTo,
-      args.workerId,
-      formatCents(amt),
-      args.paymentMethod,
-      args.docDate,
-      args.createdBy,
-      nonce ?? null,
-    ],
-  );
-  const cb = cashBankLines(args.paymentMethod, amt, "pay");
-  await postJournal(q, {
-    sourceType: "Payroll",
-    sourceId: row.id,
-    docDate: args.docDate,
-    createdBy: args.createdBy,
-    memo: "Payroll payout",
-    lines: [{ account: ACCOUNTS.WagesPayable, debit: amt, credit: 0n }, ...cb.lines],
-  });
-  if (cb.wallet) {
-    await postTreasury(q, {
-      docDate: args.docDate,
-      direction: "Outflow",
-      wallet: cb.wallet,
-      amount: amt,
-      sourceType: "Payroll",
-      sourceId: row.id,
-      description: "Payroll payout",
-    });
-  }
-  return { id: row.id };
 }
 
 /* ─────────────── expenses ─────────────── */
@@ -415,7 +147,7 @@ export async function postExpense(
   const lines: JournalLine[] = [{ account: drAccount, debit: amt, credit: 0n }];
   if (args.paymentMethod === "CreditOnAccount") {
     lines.push({ account: ACCOUNTS.AP, debit: 0n, credit: amt });
-  } else if (args.paymentMethod === "CashVault" || args.paymentMethod === "Bank") {
+  } else if (isCashMethod(args.paymentMethod)) {
     const cb = cashBankLines(args.paymentMethod, amt, "pay");
     lines.push(...cb.lines);
     if (cb.wallet) {
@@ -943,8 +675,8 @@ export async function postExportPayment(
   }
   const amt = parseCents(args.amount);
   if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
-  if (args.wallet !== "Vault" && args.wallet !== "Bank") {
-    throw new PlantError("INVALID_METHOD", "Payment wallet must be Vault or Bank.");
+  if (!isWallet(args.wallet)) {
+    throw new PlantError("INVALID_METHOD", "Choose a cash box or a bank.");
   }
   const invoice = money(ship.revenue_egp);
   const paid = money(ship.amount_paid);
@@ -1227,7 +959,10 @@ async function reverseContainerCosts(
   for (const c of costs) {
     const amt = money(c.amount);
     const lines: JournalLine[] = [{ account: ACCOUNTS.WIP, debit: 0n, credit: amt }];
-    if (c.payment_method === "CreditOnAccount") {
+    if (c.payment_method === "Wages") {
+      // The work was done and is still owed or paid, so it becomes a Trading expense.
+      lines.push({ account: ACCOUNTS.LaborPeriod, debit: amt, credit: 0n, center: "Trading" });
+    } else if (c.payment_method === "CreditOnAccount") {
       lines.push({ account: ACCOUNTS.AP, debit: amt, credit: 0n });
     } else {
       const cb = cashBankLines(c.payment_method as PaymentMethod, amt, "receive");
@@ -1253,6 +988,7 @@ async function reverseContainerCosts(
       lines,
     });
   }
+  await releaseContainerWages(q, args.shipmentId);
 }
 
 export async function deleteContainer(
@@ -1314,15 +1050,12 @@ export async function deleteContainer(
     throw new PlantError("HAS_PAYMENTS", "Invoice has payments. Admin must confirm write-off to delete.");
   }
   if (pays.length && args.writeOff) {
-    let vaultNeed = 0n;
-    let bankNeed = 0n;
-    for (const p of pays) {
-      const piece = money(p.amount);
-      if (p.wallet === "Bank") bankNeed += piece;
-      else vaultNeed += piece;
+    for (const wallet of WALLETS) {
+      const need = pays
+        .filter((p) => p.wallet === wallet)
+        .reduce((sum, p) => sum + money(p.amount), 0n);
+      await assertWalletCovers(q, wallet, need);
     }
-    await assertWalletCovers(q, "Vault", vaultNeed);
-    await assertWalletCovers(q, "Bank", bankNeed);
     for (const p of pays) {
       const amt = money(p.amount);
       await postJournal(q, {
@@ -1553,6 +1286,65 @@ export async function postReconciliation(
     ],
   );
   return { openingBook: formatCents(opening), variance: formatCents(variance) };
+}
+
+/** Money the owner takes out or puts in. It is never profit or loss. */
+export async function postOwnerMove(
+  q: Q,
+  args: {
+    docDate: string;
+    direction: "Took" | "PutIn";
+    wallet: Wallet;
+    amount: string;
+    notes: string;
+    createdBy: string;
+    clientNonce?: string;
+  },
+) {
+  const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
+  if (nonce) {
+    const replay = await findNonceId(q, "owner_moves", nonce);
+    if (replay != null) return { id: replay };
+  }
+  assertDocumentDate(args.docDate);
+  const amt = parseCents(args.amount);
+  if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
+  const took = args.direction === "Took";
+  const cash = walletAccount(args.wallet);
+  if (took) await assertWalletCovers(q, args.wallet, amt);
+  const row = await one<{ id: number }>(
+    q,
+    `insert into owner_moves (doc_date, direction, wallet, amount, notes, client_nonce, created_by)
+     values ($1,$2,$3,$4,$5,$6,$7) returning id`,
+    [args.docDate, args.direction, args.wallet, formatCents(amt), args.notes, nonce ?? null, args.createdBy],
+  );
+  const memo = took ? "Owner took money" : "Owner put money in";
+  await postJournal(q, {
+    sourceType: "OwnerMove",
+    sourceId: row.id,
+    docDate: args.docDate,
+    createdBy: args.createdBy,
+    memo,
+    lines: took
+      ? [
+          { account: ACCOUNTS.OwnerDrawings, debit: amt, credit: 0n },
+          { account: cash, debit: 0n, credit: amt },
+        ]
+      : [
+          { account: cash, debit: amt, credit: 0n },
+          { account: ACCOUNTS.OwnerCapital, debit: 0n, credit: amt },
+        ],
+  });
+  await postTreasury(q, {
+    docDate: args.docDate,
+    direction: took ? "Outflow" : "Inflow",
+    wallet: args.wallet,
+    amount: amt,
+    sourceType: "OwnerMove",
+    sourceId: row.id,
+    description: args.notes || memo,
+  });
+  return { id: row.id };
 }
 
 export async function walletOpeningBook(q: Q, wallet: Wallet, docDate: string): Promise<Cents> {

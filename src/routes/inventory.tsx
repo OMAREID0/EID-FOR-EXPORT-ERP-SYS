@@ -1,6 +1,7 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, CardGrid, DropItem, DropMenu, Field, Input, Modal, Money, PageHead, PageStack, Price, Select, WeightInput, WeightPair, confirmAction, nonce, todayISO } from "@/components/ui";
+import { methodOptions, type PayMethod } from "@/components/wallet-options";
 import { listInventory, removeBagType, saveBagType, saveCharcoalPurchase } from "@/lib/plant/api";
 import { locName } from "@/lib/plant/i18n";
 import { kgInputToKg } from "@/lib/plant/units";
@@ -91,7 +92,7 @@ function Inv() {
                 setBuying(true);
               }}
             >
-              {tr("buyBags")}
+              {tr("buyCharcoal")}
             </DropItem>
           </DropMenu>
         ) : null}
@@ -192,7 +193,7 @@ function Inv() {
 
       {(data?.purchases ?? []).length ? (
         <Card className="overflow-x-auto">
-          <h2 className="font-medium">{tr("buyBags")}</h2>
+          <h2 className="font-medium">{tr("buyCharcoal")}</h2>
           <table className="mt-4 w-full text-sm">
             <thead className="text-start text-ink-faint">
               <tr>
@@ -271,9 +272,9 @@ function Inv() {
       <Modal
         open={buying}
         onOpenChange={(o) => !o && setBuying(false)}
-        title={tr("buyBags")}
+        title={tr("buyCharcoal")}
       >
-        <BuyBagsForm
+        <BuyCharcoalForm
           onDone={async () => {
             setBuying(false);
             await reload();
@@ -347,7 +348,7 @@ function trimKgInput(raw: string): string {
   return String(n);
 }
 
-function BuyBagsForm({ onDone }: { onDone: () => void }) {
+function BuyCharcoalForm({ onDone }: { onDone: () => void }) {
   const { tr, boot, lang } = usePlant();
   const bagTypes = ((boot?.bagTypes ?? []) as BagTypeRow[]).filter((b) => b.code !== "small_dust");
   const grades = (boot?.grades ?? []).filter((g) => g.code !== "fines");
@@ -377,7 +378,7 @@ function BuyBagsForm({ onDone }: { onDone: () => void }) {
               bagWeightKg: kgInputToKg(trimKgInput(String(weightKg))),
               bags: qty,
               pricePerBag: price,
-              paymentMethod: String(fd.get("paymentMethod")) as "CashVault" | "Bank" | "CreditOnAccount",
+              paymentMethod: String(fd.get("paymentMethod")) as PayMethod,
               notes: String(fd.get("notes") ?? ""),
               clientNonce: nonce(),
             },
@@ -429,8 +430,7 @@ function BuyBagsForm({ onDone }: { onDone: () => void }) {
       <Field label={tr("paymentMethod")}>
         <Select name="paymentMethod">
           <option value="CreditOnAccount">{tr("credit")}</option>
-          <option value="CashVault">{tr("cashVault")}</option>
-          <option value="Bank">{tr("bank")}</option>
+          {methodOptions(tr)}
         </Select>
       </Field>
       <Field label={tr("notes")}><Input name="notes" /></Field>

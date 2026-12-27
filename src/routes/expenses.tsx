@@ -1,6 +1,7 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, DateInput, Field, Input, Modal, Money, PageHead, PageStack, Select, nonce, todayISO } from "@/components/ui";
+import { methodName, methodOptions, type PayMethod } from "@/components/wallet-options";
 import { listExpenses, saveExpense } from "@/lib/plant/api";
 import { locName } from "@/lib/plant/i18n";
 import { createFileRoute } from "@tanstack/react-router";
@@ -21,7 +22,7 @@ function Inner() {
   const { tr, boot, lang } = usePlant();
   const [rows, setRows] = useState<Awaited<ReturnType<typeof listExpenses>>>([]);
   const [open, setOpen] = useState(false);
-  const [pay, setPay] = useState<"CashVault" | "Bank" | "CreditOnAccount">("CashVault");
+  const [pay, setPay] = useState<PayMethod>("CashVault");
   const [busy, setBusy] = useState(false);
   async function load() {
     setRows(await listExpenses());
@@ -29,8 +30,6 @@ function Inner() {
   useEffect(() => {
     void load().catch((e) => toast.error(String(e.message ?? e)));
   }, []);
-  const methodLabel = (m: string) =>
-    m === "Bank" ? tr("bank") : m === "CreditOnAccount" ? tr("credit") : tr("cashVault");
   return (
     <PageStack>
       <PageHead title={tr("expenses")}>
@@ -52,7 +51,7 @@ function Inner() {
               <tr key={r.id as number} className="border-t border-line">
                 <td>{String(r.doc_date).slice(0, 10)}</td>
                 <td>{lang === "ar" ? String(r.category_ar ?? r.category) : String(r.category)}</td>
-                <td>{methodLabel(String(r.payment_method))}{r.supplier ? ` · ${r.supplier}` : ""}</td>
+                <td>{methodName(tr, String(r.payment_method))}{r.supplier ? ` · ${r.supplier}` : ""}</td>
                 <td><Money value={String(r.amount)} /></td>
                 <td>{String(r.description)}</td>
               </tr>
@@ -106,9 +105,7 @@ function Inner() {
           <Field label={tr("amount")}><Input name="amount" /></Field>
           <Field label={tr("paymentMethod")}>
             <Select value={pay} onChange={(e) => setPay(e.target.value as typeof pay)}>
-              <option value="CashVault">{tr("cashVault")}</option>
-              <option value="Bank">{tr("bank")}</option>
-              <option value="CreditOnAccount">{tr("credit")}</option>
+              {methodOptions(tr, ["CreditOnAccount"])}
             </Select>
           </Field>
           {pay === "CreditOnAccount" ? (

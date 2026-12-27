@@ -1,6 +1,7 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { Badge, Button, Card, CardGrid, DateInput, EmptyState, Field, Input, Modal, Money, PageHead, PageStack, Price, Select, WeightPair, nonce, todayISO } from "@/components/ui";
+import { methodOptions, type PayMethod, walletName, walletOptions } from "@/components/wallet-options";
 import {
   bagPriceFromPerKg,
   bagsFromKg,
@@ -13,6 +14,7 @@ import {
   perKgFromBagPrice,
 } from "@/lib/plant/decimal";
 import { getBagStock, getSaleInvoice, listDust, saveBagType, saveSale, saveSalePayment } from "@/lib/plant/api";
+import type { Wallet } from "@/lib/plant/types";
 import { locName } from "@/lib/plant/i18n";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -273,7 +275,7 @@ function DustSaleForm({
   const [qtyKg, setQtyKg] = useState("100");
   const [unitPriceKg, setUnitPriceKg] = useState(defaultPerKg);
   const [amountPaid, setAmountPaid] = useState("0.00");
-  const [method, setMethod] = useState<"CashVault" | "Bank" | "CreditOnAccount">("CreditOnAccount");
+  const [method, setMethod] = useState<PayMethod>("CreditOnAccount");
   const [stock, setStock] = useState<number | null>(Number(bagsOnHand));
   const [busy, setBusy] = useState(false);
   const quoted = quoteDustSale(qtyKg, unitPriceKg, bagWeightKg);
@@ -352,9 +354,7 @@ function DustSaleForm({
       </Field>
       <Field label={tr("paymentMethod")}>
         <Select value={method} onChange={(e) => setMethod(e.target.value as typeof method)}>
-          <option value="CashVault">{tr("cashVault")}</option>
-          <option value="Bank">{tr("bank")}</option>
-          <option value="CreditOnAccount">{tr("credit")}</option>
+          {methodOptions(tr, ["CreditOnAccount"])}
         </Select>
       </Field>
       <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
@@ -419,7 +419,7 @@ function DustSheet({
               <tr key={p.id} className="border-t border-line">
                 <td>{p.doc_date}</td>
                 <td><Money value={p.amount} /></td>
-                <td>{p.wallet === "Bank" ? tr("bank") : tr("vault")}</td>
+                <td>{walletName(tr, p.wallet)}</td>
                 <td className="text-ink-soft">{p.notes}</td>
               </tr>
             ))}
@@ -438,7 +438,7 @@ function DustSheet({
                     saleId: sale.id,
                     docDate: String(fd.get("docDate")),
                     amount,
-                    wallet: String(fd.get("wallet")) as "Vault" | "Bank",
+                    wallet: String(fd.get("wallet")) as Wallet,
                     notes: String(fd.get("notes") ?? ""),
                     clientNonce: nonce(),
                   },
@@ -458,8 +458,7 @@ function DustSheet({
             </Field>
             <Field label={tr("wallet")}>
               <Select name="wallet" defaultValue="Vault">
-                <option value="Vault">{tr("vault")}</option>
-                <option value="Bank">{tr("bank")}</option>
+                {walletOptions(tr)}
               </Select>
             </Field>
             <Field label={tr("memo")}><Input name="notes" /></Field>

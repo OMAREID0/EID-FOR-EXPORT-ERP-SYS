@@ -1,6 +1,7 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { Badge, Button, Card, DateInput, EmptyState, Field, Input, Modal, Money, PageHead, PageStack, Select, WeightPair, confirmAction, nonce, todayISO } from "@/components/ui";
+import { methodOptions, type PayMethod, walletName, walletOptions } from "@/components/wallet-options";
 import {
   createCustomer,
   getContainer,
@@ -24,7 +25,7 @@ import { locName } from "@/lib/plant/i18n";
 import { planPack } from "@/lib/plant/pack-math";
 import { weightLabel } from "@/lib/plant/units";
 import type { DictKey } from "@/lib/plant/i18n";
-import { CONTAINER_COST_KINDS, CONTAINER_FILE_TYPES, type ContainerCostKind, type ContainerFileType } from "@/lib/plant/types";
+import { CONTAINER_COST_KINDS, CONTAINER_FILE_TYPES, type ContainerCostKind, type ContainerFileType, type Wallet } from "@/lib/plant/types";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -776,7 +777,7 @@ function ContainerSheet({
                     <tr key={p.id} className="border-t border-line">
                       <td>{p.doc_date}</td>
                       <td><Money value={p.amount} /></td>
-                      <td>{p.wallet === "Bank" ? tr("bank") : tr("vault")}</td>
+                      <td>{walletName(tr, p.wallet)}</td>
                       <td className="text-ink-soft">{p.notes}</td>
                     </tr>
                   ))}
@@ -1021,7 +1022,7 @@ function CostForm({ shipmentId, onDone }: { shipmentId: number; onDone: () => Pr
               kind,
               docDate: String(fd.get("docDate")),
               amount,
-              paymentMethod: String(fd.get("paymentMethod")) as "CashVault" | "Bank" | "CreditOnAccount",
+              paymentMethod: String(fd.get("paymentMethod")) as PayMethod,
               supplierId: fd.get("supplierId") ? Number(fd.get("supplierId")) : null,
               notes,
               clientNonce: nonce(),
@@ -1051,9 +1052,7 @@ function CostForm({ shipmentId, onDone }: { shipmentId: number; onDone: () => Pr
       </Field>
       <Field label={tr("paymentMethod")}>
         <Select name="paymentMethod" defaultValue="CashVault">
-          <option value="CashVault">{tr("cashVault")}</option>
-          <option value="Bank">{tr("bank")}</option>
-          <option value="CreditOnAccount">{tr("credit")}</option>
+          {methodOptions(tr, ["CreditOnAccount"])}
         </Select>
       </Field>
       <Field label={tr("supplier")}>
@@ -1135,7 +1134,7 @@ function ExportPayForm({
               shipmentId,
               docDate: String(fd.get("docDate")),
               amount,
-              wallet: String(fd.get("wallet")) as "Vault" | "Bank",
+              wallet: String(fd.get("wallet")) as Wallet,
               notes: String(fd.get("notes") ?? ""),
               clientNonce: nonce(),
             },
@@ -1155,8 +1154,7 @@ function ExportPayForm({
       </Field>
       <Field label={tr("wallet")}>
         <Select name="wallet" defaultValue="Vault">
-          <option value="Vault">{tr("vault")}</option>
-          <option value="Bank">{tr("bank")}</option>
+          {walletOptions(tr)}
         </Select>
       </Field>
       <Field label={tr("memo")}><Input name="notes" /></Field>

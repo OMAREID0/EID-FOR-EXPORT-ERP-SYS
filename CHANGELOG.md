@@ -2,6 +2,20 @@
 
 Product handbook: [README.md](README.md). Posting math and worked examples: [DOCS.md](DOCS.md).
 
+## 2026-12-27 — wallets, wood and labor
+
+- **Four cash boxes.** The vault, two banks and the shop box. Every payment, receipt, opening and count can use any of them. An unknown one is refused.
+- **Owner took / Owner put in** on Treasury. It moves cash against the owner's accounts (3100, 3000) and never touches profit.
+- **Truck unloading is part of the wood cost.** Paid from a cash box, or owed to the wood supplier. Every wood lot now carries its value in piastres, so using the last of a lot empties it exactly.
+- **Count a wood pile** at the end of the day. Missing wood leaves the oldest cut first and is a Factory cost of that month (4150). Found wood enters at the cost of the last delivery. The screen shows what the runs since the last count really cost per bag, and warns above 5%.
+- **Wages reach the work that was done.** A day can be charged to a kiln run, a line, a container, sorting or general work, and split over several. Wages of a closed run stay with it. Later pay changes go to Factory expense.
+- **Night pay, advances and worker editing.** A new rate counts from the next day typed. Days already typed keep their pay.
+- **"Buy bags" is now "Buy charcoal",** because it always added full bags of charcoal to stock.
+- **Check T22**: every wage is charged once, to the work it belongs to.
+- Fixed: the demo showed dates without a year and an empty labor sheet.
+
+---
+
 ## 2026-12-27 — foundation for the full ERP
 
 - **Home shows real profit.** Net now subtracts the cost of the charcoal sold. It equals the net on Reports. Before, Home showed revenue minus period costs only.

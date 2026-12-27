@@ -15,7 +15,7 @@ export const BACKUP_SCHEMA_VERSION = 3;
  * One list for backup and restore, parents before children.
  * Container scan bytes stay on disk. This list keeps the file row only.
  */
-const VERSION_2_TABLES = [
+export const VERSION_2_TABLES = [
   "company_settings",
   "suppliers",
   "customers",
@@ -64,7 +64,13 @@ const VERSION_2_TABLES = [
 ] as const;
 
 /** Documents, stock and journals. Add a new table here; never change VERSION_2_TABLES. */
-export const MOVEMENT_TABLES = [...VERSION_2_TABLES] as const;
+export const MOVEMENT_TABLES = [
+  ...VERSION_2_TABLES,
+  "wood_settlements",
+  "wood_settlement_lines",
+  "labor_shares",
+  "owner_moves",
+] as const;
 
 /**
  * Lists the owner can add to, and the month locks. Version 2 backups left these out, so a
@@ -182,6 +188,8 @@ export async function restoreBooks(q: Q, dump: Record<string, unknown>): Promise
       await resetSerial(q, table);
     }
     await addMissingEntries(q, builtIn);
+    // Columns an older file does not know, filled by the rule of the migration that added them.
+    await q(`select plant_backfill_0018()`);
     await matchKilnsToRuns(q, held.includes("chambers"));
   } finally {
     if (replica) {

@@ -112,7 +112,9 @@ async function createPgliteSql(): Promise<Sql> {
   globalRef.__pgliteInstance__ ??= (async () => {
     const { PGlite } = await import("@electric-sql/pglite");
     const dataDir = ensurePlantDataDir();
-    const pg = new PGlite(dataDir, {
+    // One options object: with an undefined first argument PGlite would ignore the second.
+    const pg = new PGlite({
+      dataDir: dataDir ?? undefined,
       parsers: {
         [OID_INT8]: Number,
         [OID_DATE]: identity,

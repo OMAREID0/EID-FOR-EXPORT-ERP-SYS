@@ -5,6 +5,7 @@ import {
   charcoalCogsLines,
   formatTons,
   parseScaled,
+  shareOfValue,
   woodLayerCost,
 } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
@@ -13,6 +14,8 @@ export type WoodLotSnap = {
   id: number;
   tonsRemaining: Tons4;
   unitCostCents: Cents;
+  /** Money left in the lot, unloading included. Without it, tons × unit cost is used. */
+  valueCents?: Cents;
   docDate: string;
   /** Stored cut date. Falls back to docDate only for in-memory snaps. */
   cutDate?: string;
@@ -63,7 +66,8 @@ export function consumeWoodFifo(lots: WoodLotSnap[], need: Tons4) {
     if (needLeft === 0n) break;
     if (lot.tonsRemaining <= 0n) continue;
     const take = lot.tonsRemaining < needLeft ? lot.tonsRemaining : needLeft;
-    const layerCost = woodLayerCost(take, lot.unitCostCents);
+    const value = lot.valueCents ?? woodLayerCost(lot.tonsRemaining, lot.unitCostCents);
+    const layerCost = shareOfValue(value, take, lot.tonsRemaining);
     takes.push({
       lotId: lot.id,
       takeTons: take,
@@ -72,6 +76,7 @@ export function consumeWoodFifo(lots: WoodLotSnap[], need: Tons4) {
       cutDate: (lot.cutDate ?? lot.docDate).slice(0, 10),
     });
     cost += layerCost;
+    lot.valueCents = value - layerCost;
     lot.tonsRemaining -= take;
     needLeft -= take;
   }

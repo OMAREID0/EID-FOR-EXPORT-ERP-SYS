@@ -1,8 +1,10 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { Badge, Button, Card, CardGrid, DateInput, Field, Input, Modal, Money, PageHead, PageStack, Select, WeightPair, nonce, onEnterNext, todayISO } from "@/components/ui";
+import { methodOptions, type PayMethod, walletName, walletOptions } from "@/components/wallet-options";
 import { bagsTimesPrice, displayMoney, dustBagsFor, formatCents, parseCents } from "@/lib/plant/decimal";
 import { locName } from "@/lib/plant/i18n";
+import type { CashMethod, Wallet } from "@/lib/plant/types";
 import { weightLabel } from "@/lib/plant/units";
 import { getBagStock, getSaleInvoice, listSales, saveCustomerPayment, saveSale, saveSalePayment } from "@/lib/plant/api";
 import { createFileRoute } from "@tanstack/react-router";
@@ -156,7 +158,7 @@ function SalesInner() {
                   docDate: String(fd.get("docDate")),
                   customerId: Number(fd.get("customerId")),
                   amount: String(fd.get("amount")),
-                  paymentMethod: String(fd.get("paymentMethod")) as "CashVault" | "Bank",
+                  paymentMethod: String(fd.get("paymentMethod")) as CashMethod,
                   notes: "",
                   clientNonce: nonce(),
                 },
@@ -176,8 +178,7 @@ function SalesInner() {
           <Field label={tr("amount")}><Input name="amount" /></Field>
           <Field label={tr("paymentMethod")}>
             <Select name="paymentMethod">
-              <option value="CashVault">{tr("cashVault")}</option>
-              <option value="Bank">{tr("bank")}</option>
+              {methodOptions(tr)}
             </Select>
           </Field>
           <div className="form-actions"><Button type="submit">{tr("confirm")}</Button></div>
@@ -207,7 +208,8 @@ function SaleForm({
     selectedBag?.unit_price && Number(selectedBag.unit_price) > 0 ? String(selectedBag.unit_price) : "250.00",
   );
   const [amountPaid, setAmountPaid] = useState("0.00");
-  const [method, setMethod] = useState<"CashVault" | "Bank" | "CreditOnAccount" | "Mixed">("CreditOnAccount");
+  const [method, setMethod] = useState<PayMethod | "Mixed">("CreditOnAccount");
+  const [paidWallet, setPaidWallet] = useState<Wallet>("Vault");
   const [stock, setStock] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -259,6 +261,7 @@ function SaleForm({
               unitPrice,
               amountPaid,
               paymentMethod: method,
+              paidWallet: method === "Mixed" ? paidWallet : undefined,
               notes: "",
               clientNonce: nonce(),
             },
@@ -308,12 +311,16 @@ function SaleForm({
       </Field>
       <Field label={tr("paymentMethod")}>
         <Select value={method} onChange={(e) => setMethod(e.target.value as typeof method)}>
-          <option value="CashVault">{tr("cashVault")}</option>
-          <option value="Bank">{tr("bank")}</option>
-          <option value="CreditOnAccount">{tr("credit")}</option>
-          <option value="Mixed">{tr("mixed")}</option>
+          {methodOptions(tr, ["CreditOnAccount", "Mixed"])}
         </Select>
       </Field>
+      {method === "Mixed" ? (
+        <Field label={tr("paidInto")}>
+          <Select value={paidWallet} onChange={(e) => setPaidWallet(e.target.value as Wallet)}>
+            {walletOptions(tr)}
+          </Select>
+        </Field>
+      ) : null}
       <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
     </form>
   );
@@ -448,7 +455,7 @@ function SaleSheet({
               <tr key={p.id} className="border-t border-line">
                 <td>{p.doc_date}</td>
                 <td><Money value={p.amount} /></td>
-                <td>{p.wallet === "Bank" ? tr("bank") : tr("vault")}</td>
+                <td>{walletName(tr, p.wallet)}</td>
                 <td className="text-ink-soft">{p.notes}</td>
               </tr>
             ))}
@@ -467,7 +474,7 @@ function SaleSheet({
                     saleId: sale.id,
                     docDate: String(fd.get("docDate")),
                     amount,
-                    wallet: String(fd.get("wallet")) as "Vault" | "Bank",
+                    wallet: String(fd.get("wallet")) as Wallet,
                     notes: String(fd.get("notes") ?? ""),
                     clientNonce: nonce(),
                   },
@@ -487,8 +494,7 @@ function SaleSheet({
             </Field>
             <Field label={tr("wallet")}>
               <Select name="wallet" defaultValue="Vault">
-                <option value="Vault">{tr("vault")}</option>
-                <option value="Bank">{tr("bank")}</option>
+                {walletOptions(tr)}
               </Select>
             </Field>
             <Field label={tr("memo")}><Input name="notes" /></Field>

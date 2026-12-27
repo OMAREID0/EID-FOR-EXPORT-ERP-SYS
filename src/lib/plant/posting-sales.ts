@@ -24,6 +24,9 @@ import {
   ACCOUNTS,
   type PaymentMethod,
   type Wallet,
+  isCashMethod,
+  isWallet,
+  paymentWallet,
   walletAccount,
 } from "./types.ts";
 import {
@@ -313,6 +316,8 @@ export async function postSale(
     unitPrice: string;
     amountPaid: string;
     paymentMethod: PaymentMethod;
+    /** Where the cash part of a Mixed sale goes. The vault when not given. */
+    paidWallet?: Wallet;
     notes: string;
     createdBy: string;
     clientNonce?: string;
@@ -358,7 +363,7 @@ export async function postSale(
   if (args.paymentMethod === "CreditOnAccount" && paid !== 0n) {
     throw new PlantError("INVALID_METHOD", "Credit on account must have amount paid = 0.");
   }
-  if ((args.paymentMethod === "CashVault" || args.paymentMethod === "Bank") && paid !== revenue) {
+  if (isCashMethod(args.paymentMethod) && paid !== revenue) {
     throw new PlantError(
       "USE_MIXED",
       "Partial cash with remainder on account must use payment method Mixed.",
@@ -367,6 +372,7 @@ export async function postSale(
   if (args.paymentMethod === "Mixed" && paid === 0n) {
     throw new PlantError("INVALID_METHOD", "Mixed requires a cash/bank amount greater than zero.");
   }
+  const paidWallet = paymentWallet(args.paymentMethod) ?? args.paidWallet ?? "Vault";
   const weight = bagsToTons(invoiceBags, bw);
   const lots = await loadCharcoalLots(q, args.gradeId, formatKg(bw));
   const fifo = consumeCharcoalFifo(lots, args.quantityBags);
@@ -427,11 +433,7 @@ export async function postSale(
   const onAccount = revenue - paid;
   const j: JournalLine[] = [];
   if (paid > 0n) {
-    if (args.paymentMethod === "Bank") {
-      j.push({ account: ACCOUNTS.Bank, debit: paid, credit: 0n });
-    } else {
-      j.push({ account: ACCOUNTS.CashVault, debit: paid, credit: 0n });
-    }
+    j.push({ account: walletAccount(paidWallet), debit: paid, credit: 0n });
   }
   if (onAccount > 0n) j.push({ account: ACCOUNTS.AR, debit: onAccount, credit: 0n });
   j.push({ account: ACCOUNTS.SalesRevenue, debit: 0n, credit: revenue });
@@ -450,7 +452,7 @@ export async function postSale(
     await postTreasury(q, {
       docDate: args.docDate,
       direction: "Inflow",
-      wallet: args.paymentMethod === "Bank" ? "Bank" : "Vault",
+      wallet: paidWallet,
       amount: paid,
       sourceType: "Sale",
       sourceId: sale.id,
@@ -463,7 +465,7 @@ export async function postSale(
         sale.id,
         args.docDate,
         formatCents(paid),
-        args.paymentMethod === "Bank" ? "Bank" : "Vault",
+        paidWallet,
         args.notes || "Invoice payment",
         nonce ? `${nonce}:pay` : null,
         args.createdBy,
@@ -498,8 +500,8 @@ export async function postCustomerPayment(
   assertDocumentDate(args.docDate);
   const amt = parseCents(args.amount);
   if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
-  if (args.paymentMethod !== "CashVault" && args.paymentMethod !== "Bank") {
-    throw new PlantError("INVALID_METHOD", "Customer receipt must be CashVault or Bank.");
+  if (!isCashMethod(args.paymentMethod)) {
+    throw new PlantError("INVALID_METHOD", "Receive the money into a cash box or a bank.");
   }
   const open = await customerBalanceCents(q, args.customerId);
   if (amt > open) {
@@ -578,8 +580,8 @@ export async function postSalePayment(
   );
   const amt = parseCents(args.amount);
   if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
-  if (args.wallet !== "Vault" && args.wallet !== "Bank") {
-    throw new PlantError("INVALID_METHOD", "Payment wallet must be Vault or Bank.");
+  if (!isWallet(args.wallet)) {
+    throw new PlantError("INVALID_METHOD", "Choose a cash box or a bank.");
   }
   const invoice = money(sale.revenue);
   const paid = money(sale.amount_paid);

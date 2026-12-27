@@ -17,6 +17,7 @@ import {
   confirmAction,
   todayISO,
 } from "@/components/ui";
+import { methodOptions, type PayMethod } from "@/components/wallet-options";
 import {
   getClosePreview,
   getHomeSnapshot,
@@ -321,7 +322,7 @@ function StartModal({
           if (chamberId == null) return;
           setBusy(true);
           try {
-            await saveStartBatch({
+            const started = await saveStartBatch({
               data: {
                 chamberId,
                 woodTypeId,
@@ -330,6 +331,7 @@ function StartModal({
               },
             });
             toast.success(tr("success"));
+            if (started.countAgain) toast.warning(tr("countAgain"));
             onSaved();
           } catch (err) {
             toast.error(err instanceof Error ? err.message : "Error");
@@ -393,7 +395,7 @@ function RunModal({
   const [expAmt, setExpAmt] = useState("");
   const [expDesc, setExpDesc] = useState("");
   const [catId, setCatId] = useState<number>(boot?.categories?.[0]?.id ?? 0);
-  const [pay, setPay] = useState<"CashVault" | "Bank" | "CreditOnAccount">("CashVault");
+  const [pay, setPay] = useState<PayMethod>("CashVault");
   const [supplierId, setSupplierId] = useState<number>(boot?.suppliers?.[0]?.id ?? 0);
   const [busy, setBusy] = useState(false);
   const showMoney = allow("seeCost") || allow("seeMoney");
@@ -510,9 +512,7 @@ function RunModal({
                 </Field>
                 <Field label={tr("paymentMethod")}>
                   <Select value={pay} onChange={(e) => setPay(e.target.value as typeof pay)}>
-                    <option value="CashVault">{tr("cashVault")}</option>
-                    <option value="Bank">{tr("bank")}</option>
-                    <option value="CreditOnAccount">{tr("credit")}</option>
+                    {methodOptions(tr, ["CreditOnAccount"])}
                   </Select>
                 </Field>
                 {pay === "CreditOnAccount" ? (

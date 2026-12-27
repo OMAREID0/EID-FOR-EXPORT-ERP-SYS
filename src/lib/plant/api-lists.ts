@@ -5,11 +5,18 @@ import { actor, actorAny, fail } from "./api-shared";
 import { getQ } from "./tx";
 import { can } from "./rbac";
 import { customerBalances, customerMoves, supplierBalances } from "./party-balance";
-import { accountBalance, walletBalance, walletOpeningBook } from "./posting";
+import {
+  accountBalance,
+  lastWoodCount,
+  settledCostPerBag,
+  tonsSinceSettled,
+  walletBalance,
+  walletOpeningBook,
+} from "./posting";
 import { costPerBag6, formatCents, formatRate6, formatScaled, formatTons, parseBags3, parseTons } from "./decimal";
 import { localTodayISO } from "./dates";
 import { sumDustOnHand } from "./units";
-import { ACCOUNTS } from "./types";
+import { ACCOUNTS, WALLETS, type Wallet } from "./types";
 import { AGE_BUCKETS, ageBucket, ageDaysNow, formatCalendarAge } from "./wood-age";
 
 export const listWood = createServerFn({ method: "GET" })
@@ -45,14 +52,23 @@ export const listWood = createServerFn({ method: "GET" })
         remaining_tons: string;
       }>(
         `select t.id, t.code, t.name_en, t.name_ar,
-                coalesce(sum(l.tons_original),0)::text as incoming_tons,
+                coalesce(sum(l.tons_original) filter (where l.origin <> 'Count'),0)::text as incoming_tons,
                 coalesce(sum(l.tons_remaining),0)::text as remaining_tons
          from wood_types t
          left join wood_lots l on l.wood_type_id = t.id
          group by t.id, t.code, t.name_en, t.name_ar
          order by t.id`,
       );
-      return { deliveries, payments, lots, balances, types };
+      const counts = await settledCostPerBag(q);
+      const piles = [];
+      for (const type of types) {
+        piles.push({
+          woodTypeId: type.id,
+          lastCount: (await lastWoodCount(q, type.id))?.docDate ?? null,
+          tonsSince: formatTons(await tonsSinceSettled(q, type.id)),
+        });
+      }
+      return { deliveries, payments, lots, balances, types, counts, piles };
     } catch (e) {
       fail(e);
     }
@@ -76,7 +92,8 @@ export const listWoodType = createServerFn({ method: "GET" })
         id: number;
         tons_original: string;
         tons_remaining: string;
-        unit_cost: string;
+        cost_per_ton: string;
+        origin: string;
         doc_date: string;
         cut_date: string;
         age_input_unit: string;
@@ -84,7 +101,10 @@ export const listWoodType = createServerFn({ method: "GET" })
         age_days_at_receipt: number;
         age_assumed: boolean;
       }>(
-        `select id, tons_original, tons_remaining, unit_cost, doc_date,
+        `select id, tons_original, tons_remaining, origin, doc_date,
+                -- What is left, with its share of the unloading. An empty lot shows its purchase price.
+                case when tons_remaining > 0 then round(value_piastres / 100.0 / tons_remaining, 2)
+                     else unit_cost end::text as cost_per_ton,
                 cut_date::text as cut_date, age_input_unit, age_input_value,
                 age_days_at_receipt, age_assumed
            from wood_lots
@@ -98,14 +118,15 @@ export const listWoodType = createServerFn({ method: "GET" })
         supplier: string;
         weight_tons: string;
         total_amount: string;
+        unloading_cost: string;
       }>(
-        `select d.id, d.doc_date, s.name as supplier, d.weight_tons, d.total_amount
+        `select d.id, d.doc_date, s.name as supplier, d.weight_tons, d.total_amount, d.unloading_cost
          from wood_deliveries d join suppliers s on s.id = d.supplier_id
          where d.wood_type_id = $1 order by d.doc_date desc, d.id desc`,
         [type.id],
       );
       const totals = (await q<{ incoming_tons: string; remaining_tons: string }>(
-        `select coalesce(sum(tons_original),0)::text as incoming_tons,
+        `select coalesce(sum(tons_original) filter (where origin <> 'Count'),0)::text as incoming_tons,
                 coalesce(sum(tons_remaining),0)::text as remaining_tons
          from wood_lots where wood_type_id = $1`,
         [type.id],
@@ -117,7 +138,7 @@ export const listWoodType = createServerFn({ method: "GET" })
         const days = ageDaysNow(cut, today);
         return {
           ...l,
-          unit_cost: hide ? null : l.unit_cost,
+          cost_per_ton: hide ? null : l.cost_per_ton,
           cut_date: cut,
           age_days_now: days,
           age_label: formatCalendarAge(cut, today),
@@ -273,17 +294,17 @@ export const listTreasury = createServerFn({ method: "GET" })
     z.object({
       from: z.string().optional(),
       to: z.string().optional(),
-      wallet: z.enum(["Vault", "Bank"]).optional(),
+      wallet: z.enum(WALLETS).optional(),
       bookDate: z.string().optional(),
-      bookWallet: z.enum(["Vault", "Bank"]).optional(),
+      bookWallet: z.enum(WALLETS).optional(),
     }),
   )
   .handler(async ({ context, data }) => {
     try {
       const q = await getQ();
       await actor(q, context.userId, "treasury");
-      const vault = await walletBalance(q, "Vault");
-      const bank = await walletBalance(q, "Bank");
+      const balances: { wallet: Wallet; balance: string }[] = [];
+      for (const w of WALLETS) balances.push({ wallet: w, balance: formatCents(await walletBalance(q, w)) });
       const wallet = data.wallet ?? "Vault";
       const from = data.from ?? "1900-01-01";
       const to = data.to ?? "9999-12-31";
@@ -305,8 +326,7 @@ export const listTreasury = createServerFn({ method: "GET" })
       );
       const rec = await q(`select * from daily_reconciliation order by doc_date desc limit 30`);
       return {
-        vault: formatCents(vault),
-        bank: formatCents(bank),
+        balances,
         rows,
         rec,
         wallet,

@@ -12,6 +12,7 @@ import {
   postExportShipment,
   postLaborLog,
   postOpening,
+  postOwnerMove,
   postPayroll,
   postReconciliation,
   postSale,
@@ -26,6 +27,7 @@ import {
   createContainer,
   invoiceContainer,
   replacePackLines,
+  settleWoodPile,
   reverseContainer,
   shipContainer,
   deleteContainer,
@@ -38,13 +40,24 @@ import {
   setChamberMaintenance,
   startBatch,
 } from "./posting";
+import { LABOR_KINDS } from "./labor-targets";
 import { can } from "./rbac";
 import { getQ, withTx } from "./tx";
-import type { Attendance, BatchStatus } from "./types";
+import {
+  ATTENDANCE,
+  type BatchStatus,
+  CASH_METHODS,
+  PARTY_TYPES,
+  PAYMENT_METHODS,
+  WALLETS,
+} from "./types";
 import { parseCents } from "./decimal";
 import { actor, actorAny, fail } from "./api-shared";
 import { assertBagName, assertBagWeightKg } from "./validate";
 
+const cashMethodZ = z.enum(CASH_METHODS);
+const payMethodZ = z.enum([...CASH_METHODS, "CreditOnAccount"]);
+const walletZ = z.enum(WALLETS);
 
 const woodPatchZ = z.object({
   weightTons: z.string(),
@@ -67,6 +80,8 @@ export const saveWoodDelivery = createServerFn({ method: "POST" })
       ageUnit: z.enum(["NOW", "DAYS", "WEEKS", "MONTHS"]).optional(),
       ageValue: z.number().int().optional(),
       patches: z.array(woodPatchZ).optional(),
+      unloadingCost: z.string().optional(),
+      unloadingMethod: payMethodZ.optional(),
     }),
   )
   .handler(async ({ context, data }) => {
@@ -80,6 +95,30 @@ export const saveWoodDelivery = createServerFn({ method: "POST" })
     }
   });
 
+export const saveWoodCount = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      docDate: z.string(),
+      woodTypeId: z.number(),
+      tonsCounted: z.string(),
+      tonsToLoad: z.string().optional(),
+      pricePerTon: z.string().optional(),
+      notes: z.string().optional(),
+      clientNonce: z.string(),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actor(q, context.userId, "wood");
+        return settleWoodPile(q, { ...data, createdBy: s.userId });
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
 export const saveSupplierPayment = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator(
@@ -87,7 +126,7 @@ export const saveSupplierPayment = createServerFn({ method: "POST" })
       docDate: z.string(),
       supplierId: z.number(),
       amount: z.string(),
-      paymentMethod: z.enum(["CashVault", "Bank"]),
+      paymentMethod: cashMethodZ,
       notes: z.string().optional(),
       clientNonce: z.string(),
     }),
@@ -240,7 +279,7 @@ export const saveDirectCost = createServerFn({ method: "POST" })
       batchId: z.number(),
       categoryId: z.number(),
       amount: z.string(),
-      paymentMethod: z.enum(["CashVault", "Bank", "CreditOnAccount"]),
+      paymentMethod: payMethodZ,
       docDate: z.string(),
       description: z.string(),
       supplierId: z.number().nullable().optional(),
@@ -393,7 +432,8 @@ export const saveSale = createServerFn({ method: "POST" })
       quantityBags: z.number(),
       unitPrice: z.string(),
       amountPaid: z.string(),
-      paymentMethod: z.enum(["CashVault", "Bank", "CreditOnAccount", "Mixed"]),
+      paymentMethod: z.enum(PAYMENT_METHODS),
+      paidWallet: walletZ.optional(),
       notes: z.string().optional(),
       clientNonce: z.string(),
     }),
@@ -418,7 +458,7 @@ export const saveCustomerPayment = createServerFn({ method: "POST" })
       docDate: z.string(),
       customerId: z.number(),
       amount: z.string(),
-      paymentMethod: z.enum(["CashVault", "Bank"]),
+      paymentMethod: cashMethodZ,
       notes: z.string().optional(),
       clientNonce: z.string(),
     }),
@@ -441,7 +481,7 @@ export const saveSalePayment = createServerFn({ method: "POST" })
       saleId: z.number(),
       docDate: z.string(),
       amount: z.string(),
-      wallet: z.enum(["Vault", "Bank"]),
+      wallet: walletZ,
       notes: z.string().optional(),
       clientNonce: z.string(),
     }),
@@ -471,11 +511,11 @@ export const saveLabor = createServerFn({ method: "POST" })
     z.object({
       docDate: z.string(),
       workerId: z.number(),
-      attendance: z.enum(["Full", "Half", "Absent"]),
+      attendance: z.enum(ATTENDANCE),
+      nightShift: z.boolean().optional(),
       bonus: z.string().optional(),
       deduction: z.string().optional(),
-      chamberId: z.number().nullable(),
-      batchId: z.number().nullable(),
+      targets: z.array(z.object({ kind: z.enum(LABOR_KINDS), id: z.number().int().optional() })).optional(),
       notes: z.string().optional(),
     }),
   )
@@ -483,14 +523,7 @@ export const saveLabor = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "attendance");
-        return postLaborLog(q, {
-          ...data,
-          attendance: data.attendance as Attendance,
-          bonus: data.bonus,
-          deduction: data.deduction,
-          notes: data.notes ?? "",
-          createdBy: s.userId,
-        });
+        return postLaborLog(q, { ...data, notes: data.notes ?? "", createdBy: s.userId });
       });
     } catch (e) {
       fail(e);
@@ -505,9 +538,10 @@ export const savePayroll = createServerFn({ method: "POST" })
       periodTo: z.string(),
       workerId: z.number(),
       amount: z.string(),
-      paymentMethod: z.enum(["CashVault", "Bank"]),
+      paymentMethod: cashMethodZ,
       docDate: z.string(),
       clientNonce: z.string(),
+      advance: z.boolean().optional(),
     }),
   )
   .handler(async ({ context, data }) => {
@@ -528,7 +562,7 @@ export const saveExpense = createServerFn({ method: "POST" })
       docDate: z.string(),
       categoryId: z.number(),
       amount: z.string(),
-      paymentMethod: z.enum(["CashVault", "Bank", "CreditOnAccount"]),
+      paymentMethod: payMethodZ,
       description: z.string(),
       chamberId: z.number().nullable(),
       batchId: z.number().nullable(),
@@ -569,7 +603,7 @@ export const saveShipment = createServerFn({ method: "POST" })
         z.object({
           kind: z.enum(["Inland", "Customs", "Ocean", "Certificates"]),
           amount: z.string(),
-          paymentMethod: z.enum(["CashVault", "Bank", "CreditOnAccount"]),
+          paymentMethod: payMethodZ,
           docDate: z.string(),
         }),
       ),
@@ -693,7 +727,7 @@ export const saveContainerCost = createServerFn({ method: "POST" })
       kind: z.enum(["Labor", "THC", "Permit", "LocalShipping", "Broker", "Other"]),
       docDate: z.string(),
       amount: z.string(),
-      paymentMethod: z.enum(["CashVault", "Bank", "CreditOnAccount"]),
+      paymentMethod: payMethodZ,
       supplierId: z.number().nullable().optional(),
       notes: z.string().optional(),
       clientNonce: z.string(),
@@ -768,7 +802,7 @@ export const saveExportPayment = createServerFn({ method: "POST" })
       shipmentId: z.number(),
       docDate: z.string(),
       amount: z.string(),
-      wallet: z.enum(["Vault", "Bank"]),
+      wallet: walletZ,
       notes: z.string().optional(),
       clientNonce: z.string(),
     }),
@@ -919,12 +953,35 @@ export const getContainerPreview = createServerFn({ method: "POST" })
     }
   });
 
+export const saveOwnerMove = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      docDate: z.string(),
+      direction: z.enum(["Took", "PutIn"]),
+      wallet: walletZ,
+      amount: z.string(),
+      notes: z.string().optional(),
+      clientNonce: z.string(),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actor(q, context.userId, "treasury");
+        return postOwnerMove(q, { ...data, notes: data.notes ?? "", createdBy: s.userId });
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
 export const saveReconcile = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator(
     z.object({
       docDate: z.string(),
-      wallet: z.enum(["Vault", "Bank"]),
+      wallet: walletZ,
       countedCash: z.string(),
       notes: z.string().optional(),
     }),
@@ -944,7 +1001,7 @@ export const saveOpening = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
   .validator(
     z.object({
-      partyType: z.enum(["Supplier", "Customer", "Worker", "Vault", "Bank"]),
+      partyType: z.enum(PARTY_TYPES),
       partyId: z.number().nullable(),
       accountCode: z.string(),
       docDate: z.string(),
@@ -979,7 +1036,7 @@ export const saveCharcoalPurchase = createServerFn({ method: "POST" })
       bagWeightKg: z.string(),
       bags: z.number(),
       pricePerBag: z.string(),
-      paymentMethod: z.enum(["CashVault", "Bank", "CreditOnAccount"]),
+      paymentMethod: payMethodZ,
       notes: z.string().optional(),
       clientNonce: z.string(),
     }),

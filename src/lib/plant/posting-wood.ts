@@ -1,0 +1,324 @@
+import {
+  type Cents,
+  allocateSigned,
+  costPerBag6,
+  divAway,
+  formatCents,
+  formatRate6,
+  formatTons,
+  parseCents,
+  parseTons,
+  tonsTimesPrice,
+} from "./decimal.ts";
+import { assertDocumentDate } from "./dates.ts";
+import { PlantError } from "./errors.ts";
+import { consumeWoodFifo } from "./fifo.ts";
+import { ACCOUNTS } from "./types.ts";
+import {
+  type Q,
+  findNonceId,
+  lastWoodCount,
+  money,
+  one,
+  postJournal,
+  requireNonce,
+  tons,
+} from "./posting-core.ts";
+import { loadWoodLots } from "./posting-prod.ts";
+
+/** Above this part of the tons used since the last count, the screen warns. */
+export const WOOD_WARN_PERCENT = 5n;
+
+/** What one ton of this species cost last time, purchase and unloading together. */
+async function lastDelivery(q: Q, woodTypeId: number, docDate: string) {
+  const rows = await q<{
+    tons: string;
+    price: string;
+    cost: string;
+    cut_date: string;
+  }>(
+    `select d.weight_tons::text as tons, d.price_per_ton::text as price,
+            (d.total_amount + d.unloading_cost)::text as cost,
+            (select max(l.cut_date) from wood_lots l where l.delivery_id = d.id)::text as cut_date
+       from wood_deliveries d
+      where d.wood_type_id = $1 and d.doc_date <= $2::date
+      order by d.doc_date desc, d.id desc limit 1`,
+    [woodTypeId, docDate],
+  );
+  return rows[0];
+}
+
+async function assertNothingLater(q: Q, woodTypeId: number, docDate: string) {
+  const later = await q<{ d: string }>(
+    `select max(d)::text as d from (
+       select doc_date as d from wood_deliveries where wood_type_id = $1
+       union all select start_doc_date from production_batches where wood_type_id = $1
+       union all select doc_date from wood_settlements where wood_type_id = $1) x
+      where d > $2::date`,
+    [woodTypeId, docDate],
+  );
+  const last = later[0]?.d;
+  if (last) {
+    throw new PlantError(
+      "LATER_WOOD",
+      `This wood already has a delivery, a load or a count on ${last.slice(0, 10)}. Count it with that date or later.`,
+    );
+  }
+}
+
+/**
+ * The owner looks at a pile at the end of the day and types the tons he sees. The difference
+ * with the books leaves or enters stock at cost, and is a cost or a gain of that day.
+ */
+export async function settleWoodPile(
+  q: Q,
+  args: {
+    docDate: string;
+    woodTypeId: number;
+    tonsCounted: string;
+    /** Loaded today but not typed yet, so it is still in the books and not in the pile. */
+    tonsToLoad?: string;
+    /** Only for a species that never had a delivery. */
+    pricePerTon?: string;
+    notes?: string;
+    createdBy: string;
+    clientNonce?: string;
+  },
+) {
+  const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
+  if (nonce) {
+    const replay = await findNonceId(q, "wood_settlements", nonce);
+    if (replay != null) {
+      const prev = await one<{ tons_expected: string; tons_counted: string; value_difference: string }>(
+        q,
+        `select tons_expected, tons_counted, value_difference from wood_settlements where id = $1`,
+        [replay],
+      );
+      return {
+        id: replay,
+        tonsDifference: formatTons(tons(prev.tons_counted) - tons(prev.tons_expected)),
+        valueDifference: String(prev.value_difference),
+        warn: false,
+      };
+    }
+  }
+  assertDocumentDate(args.docDate);
+  const counted = parseTons(args.tonsCounted);
+  const toLoad = parseTons(args.tonsToLoad?.trim() || "0");
+  if (counted < 0n || toLoad < 0n) throw new PlantError("INVALID_QTY", "Tons cannot be negative.");
+  await assertNothingLater(q, args.woodTypeId, args.docDate);
+
+  const lots = await loadWoodLots(q, args.woodTypeId, { lock: true, everyStage: true });
+  const inBooks = lots.reduce((sum, lot) => sum + lot.tonsRemaining, 0n);
+  const expected = inBooks - toLoad;
+  const difference = counted - expected;
+  if (difference < 0n && toLoad > 0n) {
+    throw new PlantError(
+      "LOAD_FIRST",
+      `${formatTons(-difference)} tons are missing. Type today's kiln loads first, then the count.`,
+    );
+  }
+
+  const lines: { lotId: number; tons: bigint; value: Cents }[] = [];
+  if (difference < 0n) {
+    for (const take of consumeWoodFifo(lots, -difference).takes) {
+      await q(
+        `update wood_lots
+            set tons_remaining = tons_remaining - $2::numeric, value_piastres = value_piastres - $3::bigint
+          where id = $1`,
+        [take.lotId, formatTons(take.takeTons), take.layerCostCents.toString()],
+      );
+      lines.push({ lotId: take.lotId, tons: -take.takeTons, value: -take.layerCostCents });
+    }
+  }
+  if (difference > 0n) {
+    const last = await lastDelivery(q, args.woodTypeId, args.docDate);
+    if (!last && !args.pricePerTon?.trim()) {
+      throw new PlantError("PRICE_NEEDED", "This wood never had a delivery. Type its price per ton.");
+    }
+    const price = last ? money(last.price) : parseCents(args.pricePerTon!);
+    const value = last
+      ? divAway(money(last.cost) * difference, tons(last.tons))
+      : tonsTimesPrice(difference, price);
+    const lot = await one<{ id: number }>(
+      q,
+      `insert into wood_lots
+        (wood_type_id, unit_cost, tons_original, tons_remaining, doc_date, cut_date, stage, ready_on,
+         value_piastres, origin)
+       values ($1,$2,$3,$3,$4,$5,'Ready',$4,$6,'Count') returning id`,
+      [
+        args.woodTypeId,
+        formatCents(price),
+        formatTons(difference),
+        args.docDate,
+        last?.cut_date?.slice(0, 10) ?? args.docDate,
+        value.toString(),
+      ],
+    );
+    lines.push({ lotId: lot.id, tons: difference, value });
+  }
+
+  const value = lines.reduce((sum, line) => sum + line.value, 0n);
+  const row = await one<{ id: number }>(
+    q,
+    `insert into wood_settlements
+      (doc_date, wood_type_id, tons_expected, tons_counted, tons_to_load, value_difference, notes, client_nonce, created_by)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id`,
+    [
+      args.docDate,
+      args.woodTypeId,
+      formatTons(expected),
+      formatTons(counted),
+      formatTons(toLoad),
+      formatCents(value),
+      args.notes ?? "",
+      nonce ?? null,
+      args.createdBy,
+    ],
+  );
+  for (const line of lines) {
+    await q(
+      `insert into wood_settlement_lines (settlement_id, wood_lot_id, tons, value_piastres) values ($1,$2,$3,$4)`,
+      [row.id, line.lotId, formatTons(line.tons), line.value.toString()],
+    );
+  }
+  if (value !== 0n) {
+    const amount = value < 0n ? -value : value;
+    const missing = value < 0n;
+    await postJournal(q, {
+      sourceType: "WoodCount",
+      sourceId: row.id,
+      docDate: args.docDate,
+      createdBy: args.createdBy,
+      memo: missing ? "Wood missing at count" : "Wood found at count",
+      lines: [
+        { account: ACCOUNTS.WoodVariance, debit: missing ? amount : 0n, credit: missing ? 0n : amount },
+        { account: ACCOUNTS.WoodInventory, debit: missing ? 0n : amount, credit: missing ? amount : 0n },
+      ],
+    });
+  }
+  const day = (await settledCostPerBag(q, args.woodTypeId))[0]!;
+  return {
+    id: row.id,
+    tonsDifference: formatTons(difference),
+    valueDifference: formatCents(value),
+    warn: isBigDifference(tons(day.tonsDifference), tons(day.tonsUsed) + toLoad),
+  };
+}
+
+/** More than 5% of what was used. With nothing used, any difference is worth a look. */
+function isBigDifference(difference: bigint, used: bigint): boolean {
+  const size = difference < 0n ? -difference : difference;
+  return size * 100n > used * WOOD_WARN_PERCENT;
+}
+
+/** Tons loaded into kilns after the last count of this species. */
+export async function tonsSinceSettled(q: Q, woodTypeId: number): Promise<bigint> {
+  const last = await lastWoodCount(q, woodTypeId);
+  const rows = await q<{ t: string }>(
+    `select coalesce(sum(wood_consumed_tons), 0)::text as t from production_batches
+      where wood_type_id = $1 and ($2::date is null or start_doc_date > $2::date)`,
+    [woodTypeId, last?.docDate ?? null],
+  );
+  return tons(rows[0]?.t);
+}
+
+export type WoodCountRow = {
+  docDate: string;
+  woodTypeId: number;
+  tonsExpected: string;
+  tonsCounted: string;
+  tonsDifference: string;
+  valueDifference: string;
+  tonsUsed: string;
+  warn: boolean;
+  runs: {
+    batchId: number;
+    chamberId: number;
+    tons: string;
+    share: string;
+    costPerBag: string | null;
+    settledCostPerBag: string | null;
+  }[];
+};
+
+/**
+ * Every count day with the runs that used the pile since the count before it. The difference
+ * is shared over those runs by tons, to show what a bag really cost. The runs do not change.
+ */
+export async function settledCostPerBag(q: Q, woodTypeId?: number): Promise<WoodCountRow[]> {
+  const days = await q<{
+    doc_date: string;
+    wood_type_id: number;
+    counted: string;
+    tons_difference: string;
+    value: string;
+  }>(
+    `select doc_date::text as doc_date, wood_type_id,
+            (array_agg(tons_counted order by id desc))[1]::text as counted,
+            sum(tons_counted - tons_expected)::text as tons_difference,
+            sum(value_difference)::text as value
+       from wood_settlements
+      where $1::int is null or wood_type_id = $1
+      group by doc_date, wood_type_id
+      order by doc_date, wood_type_id`,
+    [woodTypeId ?? null],
+  );
+  const runs = await q<{
+    id: number;
+    chamber_id: number;
+    wood_type_id: number;
+    start_doc_date: string;
+    tons: string;
+    status: string;
+    total: string;
+    bags: number | null;
+    cost_per_bag: string | null;
+  }>(
+    `select id, chamber_id, wood_type_id, start_doc_date::text as start_doc_date,
+            wood_consumed_tons::text as tons, status, total_batch_cost::text as total,
+            total_bags_produced as bags, cost_per_bag::text as cost_per_bag
+       from production_batches
+      where $1::int is null or wood_type_id = $1
+      order by start_doc_date, id`,
+    [woodTypeId ?? null],
+  );
+  const taken = new Set<number>();
+  return days
+    .map((day): WoodCountRow => {
+      const used = runs.filter(
+        (run) =>
+          !taken.has(run.id) &&
+          run.wood_type_id === day.wood_type_id &&
+          run.start_doc_date.slice(0, 10) <= day.doc_date.slice(0, 10),
+      );
+      for (const run of used) taken.add(run.id);
+      const value = money(day.value);
+      const weights = used.map((run) => tons(run.tons));
+      const usedTons = weights.reduce((sum, w) => sum + w, 0n);
+      // A gain lowers the cost of a bag, a loss raises it.
+      const shares = allocateSigned(weights, -value);
+      return {
+        docDate: day.doc_date.slice(0, 10),
+        woodTypeId: day.wood_type_id,
+        tonsExpected: formatTons(tons(day.counted) - tons(day.tons_difference)),
+        tonsCounted: day.counted,
+        tonsDifference: day.tons_difference,
+        valueDifference: formatCents(value),
+        tonsUsed: formatTons(usedTons),
+        warn: isBigDifference(tons(day.tons_difference), usedTons),
+        runs: used.map((run, i) => ({
+          batchId: run.id,
+          chamberId: run.chamber_id,
+          tons: run.tons,
+          share: formatCents(shares[i]!),
+          costPerBag: run.status === "Closed" ? run.cost_per_bag : null,
+          settledCostPerBag:
+            run.status === "Closed" && run.bags
+              ? formatRate6(costPerBag6(money(run.total) + shares[i]!, run.bags))
+              : null,
+        })),
+      };
+    })
+    .reverse();
+}

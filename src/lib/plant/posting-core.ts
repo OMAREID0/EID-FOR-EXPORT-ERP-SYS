@@ -1,5 +1,6 @@
 import {
   type Cents,
+  allocateByWeight,
   bagsTimesPrice,
   bagsToTons,
   costPerBag6,
@@ -26,6 +27,8 @@ import {
   type PaymentMethod,
   type Role,
   type Wallet,
+  isCashMethod,
+  isWallet,
   paymentWallet,
   walletAccount,
 } from "./types.ts";
@@ -90,6 +93,8 @@ const NONCE_TABLE = {
   export_shipments: "export_shipments",
   export_container_costs: "export_container_costs",
   export_payments: "export_payments",
+  owner_moves: "owner_moves",
+  wood_settlements: "wood_settlements",
 } as const;
 
 export async function findNonceId(
@@ -449,11 +454,8 @@ export function openingControlAccount(partyType: string): string {
       return ACCOUNTS.AP;
     case "Worker":
       return ACCOUNTS.WagesPayable;
-    case "Vault":
-      return ACCOUNTS.CashVault;
-    case "Bank":
-      return ACCOUNTS.Bank;
     default:
+      if (isWallet(partyType)) return walletAccount(partyType);
       throw new PlantError("OPENING_ACCOUNT", "That party is not on the opening map.");
   }
 }
@@ -487,12 +489,9 @@ export async function postOpening(
   if (!named && args.partyId != null) {
     throw new PlantError("OPENING_ACCOUNT", "Vault and bank openings have no party.");
   }
-  if (
-    args.amount > 0n &&
-    args.direction === "Credit" &&
-    (account === ACCOUNTS.CashVault || account === ACCOUNTS.Bank)
-  ) {
-    await assertWalletCovers(q, account === ACCOUNTS.CashVault ? "Vault" : "Bank", args.amount);
+  const wallet = isWallet(args.partyType) ? args.partyType : null;
+  if (args.amount > 0n && args.direction === "Credit" && wallet) {
+    await assertWalletCovers(q, wallet, args.amount);
   }
   const row = await one<{ id: number }>(
     q,
@@ -530,11 +529,11 @@ export async function postOpening(
       memo: `Opening ${args.partyType}`,
       lines: dr,
     });
-    if (account === ACCOUNTS.CashVault || account === ACCOUNTS.Bank) {
+    if (wallet) {
       await postTreasury(q, {
         docDate: args.docDate,
         direction: args.direction === "Debit" ? "Inflow" : "Outflow",
-        wallet: account === ACCOUNTS.CashVault ? "Vault" : "Bank",
+        wallet,
         amount: args.amount,
         sourceType: "Opening",
         sourceId: row.id,
@@ -573,6 +572,10 @@ export async function postWoodDelivery(
     ageValue?: number | null;
     adminOverride?: boolean;
     patches?: WoodAgePatch[];
+    /** Paid to unload the truck. Part of the cost of this wood. */
+    unloadingCost?: string;
+    /** From a cash box or bank, or CreditOnAccount to owe it to the wood supplier. */
+    unloadingMethod?: PaymentMethod;
   },
 ) {
   const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
@@ -584,7 +587,7 @@ export async function postWoodDelivery(
         `select id, total_amount from wood_deliveries where id = $1`,
         [replay],
       );
-      return { id: prev.id, totalAmount: String(prev.total_amount) };
+      return { id: prev.id, totalAmount: String(prev.total_amount), countAgain: false };
     }
   }
   assertDocumentDate(args.docDate);
@@ -627,11 +630,19 @@ export async function postWoodDelivery(
   }
   if (totalW <= 0n) throw new PlantError("INVALID_QTY", "Weight must be greater than zero.");
   const totalR = tonsTimesPrice(totalW, p);
+  const unloading = parseCents(args.unloadingCost?.trim() || "0");
+  if (unloading < 0n) throw new PlantError("INVALID_AMOUNT", "Unloading cost cannot be negative.");
+  const unloadingMethod = unloading > 0n ? (args.unloadingMethod ?? "CashVault") : null;
+  if (unloadingMethod === "Mixed") {
+    throw new PlantError("INVALID_METHOD", "Pay the unloading from one cash box, or owe it.");
+  }
+  const lotValues = allocateByWeight(parts.map((part) => part.tons), totalR + unloading);
   const row = await one<{ id: number }>(
     q,
     `insert into wood_deliveries
-      (doc_date, supplier_id, wood_type_id, weight_tons, price_per_ton, total_amount, notes, client_nonce, created_by)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id`,
+      (doc_date, supplier_id, wood_type_id, weight_tons, price_per_ton, total_amount, notes, client_nonce, created_by,
+       unloading_cost, unloading_method)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) returning id`,
     [
       args.docDate,
       args.supplierId,
@@ -642,19 +653,21 @@ export async function postWoodDelivery(
       args.notes,
       nonce ?? null,
       args.createdBy,
+      formatCents(unloading),
+      unloadingMethod,
     ],
   );
   const stage = args.stage ?? "Ready";
   if (stage !== "Stock" && stage !== "Drying" && stage !== "Ready") {
     throw new PlantError("VALIDATION", "Wood stage must be stock, drying, or ready.");
   }
-  for (const part of parts) {
+  for (const [index, part] of parts.entries()) {
     await q(
       `insert into wood_lots
         (delivery_id, wood_type_id, unit_cost, tons_original, tons_remaining, doc_date,
          age_input_unit, age_input_value, cut_date, age_days_at_receipt, age_assumed, notes,
-         stage, moisture_note, storage_location, drying_started_on, ready_on)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
+         stage, moisture_note, storage_location, drying_started_on, ready_on, value_piastres)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
       [
         row.id,
         args.woodTypeId,
@@ -673,6 +686,7 @@ export async function postWoodDelivery(
         args.storageLocation ?? "",
         stage === "Drying" ? args.docDate : null,
         stage === "Ready" ? args.docDate : null,
+        lotValues[index]!.toString(),
       ],
     );
   }
@@ -683,11 +697,48 @@ export async function postWoodDelivery(
     createdBy: args.createdBy,
     memo: "Wood delivery",
     lines: [
-      { account: ACCOUNTS.WoodInventory, debit: totalR, credit: 0n, memo: "Wood in" },
+      { account: ACCOUNTS.WoodInventory, debit: totalR + unloading, credit: 0n, memo: "Wood in" },
       { account: ACCOUNTS.AP, debit: 0n, credit: totalR, memo: "Supplier AP" },
+      ...(unloadingMethod === "CreditOnAccount"
+        ? [{ account: ACCOUNTS.AP, debit: 0n, credit: unloading, memo: "Unloading" }]
+        : unloadingMethod
+          ? cashBankLines(unloadingMethod, unloading, "pay").lines
+          : []),
     ],
   });
-  return { id: row.id, totalAmount: formatCents(totalR) };
+  const unloadingWallet = unloadingMethod ? paymentWallet(unloadingMethod) : null;
+  if (unloadingWallet) {
+    await postTreasury(q, {
+      docDate: args.docDate,
+      direction: "Outflow",
+      wallet: unloadingWallet,
+      amount: unloading,
+      sourceType: "WoodDelivery",
+      sourceId: row.id,
+      description: "Truck unloading",
+    });
+  }
+  const count = await lastWoodCount(q, args.woodTypeId);
+  return {
+    id: row.id,
+    totalAmount: formatCents(totalR),
+    unloading: formatCents(unloading),
+    countAgain: count != null && count.docDate >= args.docDate,
+  };
+}
+
+/**
+ * The last time this species was counted. Wood typed later with the same or an earlier date was
+ * already in that count, so the pile must be counted again to put the books right.
+ */
+export async function lastWoodCount(q: Q, woodTypeId: number) {
+  const rows = await q<{ doc_date: string; tons_to_load: string }>(
+    `select doc_date::text as doc_date, tons_to_load::text as tons_to_load from wood_settlements
+      where wood_type_id = $1 order by doc_date desc, id desc limit 1`,
+    [woodTypeId],
+  );
+  const row = rows[0];
+  return row ? { docDate: row.doc_date.slice(0, 10), toLoad: tons(row.tons_to_load) } : null;
 }
 
 export async function postSupplierPayment(
@@ -712,7 +763,7 @@ export async function postSupplierPayment(
   const amt = parseCents(args.amount);
   if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
   if (args.paymentMethod === "CreditOnAccount" || args.paymentMethod === "Mixed") {
-    throw new PlantError("INVALID_METHOD", "Supplier payment must be CashVault or Bank.");
+    throw new PlantError("INVALID_METHOD", "Pay the supplier from a cash box or a bank.");
   }
   const open = await supplierOpenPayable(q, args.supplierId);
   if (amt > open) {
@@ -788,7 +839,7 @@ export async function postCharcoalPurchase(
   const total = bagsTimesPrice(args.bags, price);
   if (total <= 0n) throw new PlantError("INVALID_AMOUNT", "Purchase total must be greater than zero.");
   if (args.paymentMethod === "Mixed") {
-    throw new PlantError("INVALID_METHOD", "Purchase must be CashVault, Bank, or CreditOnAccount.");
+    throw new PlantError("INVALID_METHOD", "Pay from one cash box or bank, or buy on credit.");
   }
   const buyWallet = paymentWallet(args.paymentMethod);
   if (buyWallet) await assertWalletCovers(q, buyWallet, total);
@@ -852,7 +903,7 @@ export async function postCharcoalPurchase(
       { account: ACCOUNTS.AP, debit: 0n, credit: total, memo: "Supplier AP" },
     ],
   });
-  if (args.paymentMethod === "CashVault" || args.paymentMethod === "Bank") {
+  if (isCashMethod(args.paymentMethod)) {
     await postSupplierPayment(q, {
       docDate: args.docDate,
       supplierId: args.supplierId,

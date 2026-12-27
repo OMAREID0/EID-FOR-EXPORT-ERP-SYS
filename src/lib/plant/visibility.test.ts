@@ -12,21 +12,10 @@ async function charcoal1400(q: Q) {
   return accountBalance(q, ACCOUNTS.CharcoalInventory);
 }
 
-describe("purchase labor and wood stage", () => {
-  it("expenses unattached hours and adds purchase labor onto the lot", async () => {
+describe("purchase cost and wood stage", () => {
+  it("adds a later cost onto bought charcoal that is still in stock", async () => {
     const { q } = await makeDb();
-    const { postCharcoalPurchase, postStageLabor, accountBalance } = await import("./posting.ts");
-    const worker = (
-      await q<{ id: number }>(`insert into workers (name, base_daily_rate) values ('Day Hand', 400) returning id`)
-    )[0]!;
-    await postStageLabor(q, {
-      docDate: "2026-03-22",
-      workerId: worker.id,
-      stage: "General",
-      hours: "8",
-      createdBy: "test",
-    });
-    assert.equal(await accountBalance(q, ACCOUNTS.LaborPeriod), 40000n);
+    const { postCharcoalPurchase, addPurchaseCost } = await import("./posting.ts");
     const grade = (await q<{ id: number }>(`select id from charcoal_grades where code = 'lemon'`))[0]!;
     const sup = (await q<{ id: number }>(`insert into suppliers (name) values ('Bags') returning id`))[0]!;
     const bought = await postCharcoalPurchase(q, {
@@ -42,16 +31,15 @@ describe("purchase labor and wood stage", () => {
       clientNonce: "buy-3",
     });
     const before = await charcoal1400(q);
-    await postStageLabor(q, {
-      docDate: "2026-03-22",
-      workerId: worker.id,
-      stage: "Packing",
-      hours: "4",
+    await addPurchaseCost(q, {
       purchaseId: bought.id,
+      docDate: "2026-03-22",
+      amount: "200.00",
+      paymentMethod: "CreditOnAccount",
+      description: "Transport",
       createdBy: "test",
     });
-    const after = await charcoal1400(q);
-    assert.equal(after - before, 20000n);
+    assert.equal((await charcoal1400(q)) - before, 20000n);
     const lot = (
       await q<{ value: string; origin: string }>(
         `select value_piastres::text as value, origin from charcoal_lots where purchase_id = $1`,

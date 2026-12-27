@@ -2,9 +2,9 @@ import { createServerFn } from "@tanstack/react-start";
 import { authMiddleware } from "@/lib/auth/middleware";
 import { z } from "zod";
 import { dashboardViews } from "./dashboard";
-import { ensureStaff, requireRole } from "./posting";
+import { audit, ensureStaff, type Json, requireRole } from "./posting";
 import { getQ, withTx } from "./tx";
-import { parseCents } from "./decimal";
+import { formatCents, parseCents } from "./decimal";
 import { PlantError } from "./errors";
 import { insertCustomer } from "./parties";
 import { actor, actorAny, boot, fail } from "./api-shared";
@@ -61,8 +61,8 @@ export const bootstrapPlant = createServerFn({ method: "GET" })
             q<{ id: number; name: string; customer_type: string; phone: string; is_active: boolean }>(
               `select id, name, customer_type, phone, is_active from customers order by name`,
             ),
-            q<{ id: number; name: string; job_title: string; base_daily_rate: string; default_bonus: string; is_active: boolean }>(
-              `select id, name, job_title, base_daily_rate, coalesce(default_bonus,0) as default_bonus, is_active from workers order by name`,
+            q<{ id: number; name: string; job_title: string; base_daily_rate: string; night_rate: string; default_bonus: string; is_active: boolean }>(
+              `select id, name, job_title, base_daily_rate, night_rate, coalesce(default_bonus,0) as default_bonus, is_active from workers order by name`,
             ),
             q<{ id: number; kg: string; name_en: string; name_ar: string }>(
               `select id, kg, name_en, name_ar from export_pack_sizes where is_active order by kg`,
@@ -267,30 +267,63 @@ export const createCustomer = createServerFn({ method: "POST" })
     }
   });
 
+const workerZ = z.object({
+  name: z.string(),
+  jobTitle: z.string().optional(),
+  baseDailyRate: z.string(),
+  nightRate: z.string().optional(),
+  defaultBonus: z.string().optional(),
+});
+
+/** Name, job, day rate, night rate and usual bonus, checked and in table order. */
+function workerRow(data: z.infer<typeof workerZ>): string[] {
+  const name = data.name.trim();
+  if (!name) throw new PlantError("VALIDATION", "Name is required.", 400);
+  const amounts = [data.baseDailyRate, data.nightRate, data.defaultBonus].map((v) => {
+    const cents = parseCents(v?.trim() || "0");
+    if (cents < 0n) throw new PlantError("INVALID_AMOUNT", "A rate cannot be negative.", 400);
+    return formatCents(cents);
+  });
+  return [name, (data.jobTitle ?? "").trim(), ...amounts];
+}
+
 export const createWorker = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator(
-    z.object({
-      name: z.string(),
-      jobTitle: z.string().optional(),
-      baseDailyRate: z.string(),
-      defaultBonus: z.string().optional(),
-    }),
-  )
+  .validator(workerZ)
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
         await actorAny(q, context.userId, ["users", "laborPayout"]);
-        const name = data.name.trim();
-        if (!name) fail(new PlantError("VALIDATION", "Name is required.", 400));
-        parseCents(data.baseDailyRate);
-        const bonus = data.defaultBonus?.trim() || "0";
-        parseCents(bonus);
         const row = (await q<{ id: number }>(
-          `insert into workers (name, job_title, base_daily_rate, default_bonus) values ($1,$2,$3,$4) returning id`,
-          [name, (data.jobTitle ?? "").trim(), data.baseDailyRate, bonus],
+          `insert into workers (name, job_title, base_daily_rate, night_rate, default_bonus)
+           values ($1,$2,$3,$4,$5) returning id`,
+          workerRow(data),
         ))[0];
         return { id: row?.id };
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+/** New rates count from the next day typed. Days already typed keep their pay. */
+export const updateWorker = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(workerZ.extend({ id: z.number(), isActive: z.boolean() }))
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actorAny(q, context.userId, ["users", "laborPayout"]);
+        const before = (await q(`select * from workers where id = $1`, [data.id]))[0];
+        if (!before) throw new PlantError("NOT_FOUND", "Worker not found.", 404);
+        const after = (await q(
+          `update workers
+              set name = $1, job_title = $2, base_daily_rate = $3, night_rate = $4, default_bonus = $5, is_active = $6
+            where id = $7 returning *`,
+          [...workerRow(data), data.isActive, data.id],
+        ))[0];
+        await audit(q, s.userId, "Worker", data.id, "Update", before as Json, after as Json);
+        return { id: data.id };
       });
     } catch (e) {
       fail(e);

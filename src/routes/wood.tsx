@@ -1,10 +1,12 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, CardGrid, DateInput, DropItem, DropMenu, Field, Input, Modal, Money, PageHead, PageStack, Select, WeightInput, WeightPair, nonce, onEnterNext, todayISO } from "@/components/ui";
-import { createSupplier, createWoodType, listWood, saveSupplierPayment, saveWoodDelivery } from "@/lib/plant/api";
+import { methodOptions, type PayMethod } from "@/components/wallet-options";
+import { createSupplier, createWoodType, listWood, saveSupplierPayment, saveWoodCount, saveWoodDelivery } from "@/lib/plant/api";
+import type { CashMethod } from "@/lib/plant/types";
 import { locName } from "@/lib/plant/i18n";
 import { kgInputToTons, kgPriceToPerTon } from "@/lib/plant/units";
-import { displayMoney, formatCents, formatTons, parseCents, parseTons, tonsTimesPrice } from "@/lib/plant/decimal";
+import { displayMoney, divAway, formatCents, formatTons, parseCents, parseTons, tonsTimesPrice } from "@/lib/plant/decimal";
 import { formatCalendarAge, normalizeCutAge, type AgeInputUnit } from "@/lib/plant/wood-age";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -23,7 +25,7 @@ function Page() {
 function WoodInner() {
   const { tr, boot, reload, lang } = usePlant();
   const [data, setData] = useState<Awaited<ReturnType<typeof listWood>> | null>(null);
-  const [open, setOpen] = useState<"d" | "p" | "s" | "t" | "more" | null>(null);
+  const [open, setOpen] = useState<"d" | "c" | "p" | "s" | "t" | "more" | null>(null);
   const [lockTypeId, setLockTypeId] = useState<number | undefined>(undefined);
   async function load() {
     setData(await listWood());
@@ -36,6 +38,7 @@ function WoodInner() {
     <PageStack>
       <PageHead title={tr("wood")}>
         <Button onClick={() => { setLockTypeId(undefined); setOpen("d"); }}>{tr("delivery")}</Button>
+        <Button variant="ghost" onClick={() => setOpen("c")}>{tr("countPile")}</Button>
         <DropMenu
           label={tr("moreActions")}
           open={open === "more"}
@@ -51,6 +54,7 @@ function WoodInner() {
         {(data?.types ?? boot?.woodTypes ?? []).map((b) => {
           const incoming = "incoming_tons" in b ? String(b.incoming_tons) : "0";
           const remaining = "remaining_tons" in b ? String(b.remaining_tons) : "0";
+          const pile = data?.piles.find((p) => p.woodTypeId === b.id);
           return (
             <Link
               key={b.code}
@@ -66,6 +70,12 @@ function WoodInner() {
                 <p className="mt-1 font-display text-xl tabular">
                   <WeightPair tons={remaining} kgLabel={tr("kg")} tonLabel={tr("ton")} />
                 </p>
+                {pile ? (
+                  <p className="mt-3 text-xs text-ink-faint">
+                    {tr("lastCount")}: {pile.lastCount ?? tr("neverCounted")} · {tr("usedSinceCount")}:{" "}
+                    <WeightPair tons={pile.tonsSince} kgLabel={tr("kg")} tonLabel={tr("ton")} />
+                  </p>
+                ) : null}
               </Card>
             </Link>
           );
@@ -91,6 +101,7 @@ function WoodInner() {
               <th>{tr("woodType")}</th>
               <th>{tr("weight")}</th>
               <th>{tr("amount")}</th>
+              <th>{tr("unloadingCost")}</th>
             </tr>
           </thead>
           <tbody>
@@ -101,11 +112,23 @@ function WoodInner() {
                 <td>{lang === "ar" ? String(d.wood_type_ar ?? d.wood_type) : String(d.wood_type)}</td>
                 <td><WeightPair tons={String(d.weight_tons)} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
                 <td><Money value={String(d.total_amount)} /></td>
+                <td><Money value={String(d.unloading_cost)} /></td>
               </tr>
             ))}
           </tbody>
         </table>
       </Card>
+      {data?.counts.length ? <WoodCounts counts={data.counts} types={data.types} /> : null}
+      <Modal open={open === "c"} onOpenChange={(o) => !o && setOpen(null)} title={tr("countPile")}>
+        <CountForm
+          types={data?.types ?? []}
+          onDone={async () => {
+            setOpen(null);
+            await load();
+            await reload();
+          }}
+        />
+      </Modal>
       <Modal open={open === "d"} onOpenChange={(o) => !o && setOpen(null)} title={tr("delivery")}>
         <DeliveryForm
           lockTypeId={lockTypeId}
@@ -189,6 +212,7 @@ export function DeliveryForm({
   const { tr, boot, lang } = usePlant();
   const [docDate, setDocDate] = useState(todayISO());
   const [price, setPrice] = useState("2.00");
+  const [unloading, setUnloading] = useState("0");
   const [patches, setPatches] = useState<AgePatch[]>([{ kg: "10000", unit: "NOW", value: "0" }]);
   const types = boot?.woodTypes ?? [];
   const defaultType = lockTypeId ?? types[0]?.id;
@@ -212,7 +236,7 @@ export function DeliveryForm({
             ageValue: p.unit === "NOW" ? 0 : Number(p.value || "0"),
           }));
           const weightTons = formatTons(payload.reduce((s, p) => s + parseTons(p.weightTons), 0n));
-          await saveWoodDelivery({
+          const saved = await saveWoodDelivery({
             data: {
               docDate,
               supplierId: Number(fd.get("supplierId")),
@@ -222,9 +246,12 @@ export function DeliveryForm({
               notes: String(fd.get("notes") ?? ""),
               clientNonce: nonce(),
               patches: payload,
+              unloadingCost: unloading.trim() || "0",
+              unloadingMethod: String(fd.get("unloadingMethod")) as PayMethod,
             },
           });
           toast.success(tr("success"));
+          if (saved.countAgain) toast.warning(tr("countAgain"));
           onDone();
         } catch (err) {
           toast.error(err instanceof Error ? err.message : "Error");
@@ -312,11 +339,20 @@ export function DeliveryForm({
           {tr("addPatch")}
         </Button>
       </div>
+      <Field label={tr("unloadingCost")}>
+        <Input value={unloading} onChange={(e) => setUnloading(e.target.value)} inputMode="decimal" />
+      </Field>
+      <Field label={tr("unloadingPaid")}>
+        <Select name="unloadingMethod" defaultValue="CashVault">{methodOptions(tr, ["CreditOnAccount"])}</Select>
+      </Field>
       <p className="span-all text-sm text-ink-soft">
-        {tr("computedTotal")}: {(() => {
+        {(() => {
           try {
             const tons = patches.reduce((s, p) => s + parseTons(kgInputToTons(p.kg || "0")), 0n);
-            return displayMoney(formatCents(tonsTimesPrice(tons, parseCents(kgPriceToPerTon(price || "0")))));
+            const wood = tonsTimesPrice(tons, parseCents(kgPriceToPerTon(price || "0")));
+            const all = wood + parseCents(unloading.trim() || "0");
+            const perTon = tons > 0n ? divAway(all * 10_000n, tons) : 0n;
+            return `${tr("computedTotal")}: ${displayMoney(formatCents(wood))} · ${tr("woodWithUnloading")}: ${displayMoney(formatCents(all))} · ${tr("costPerTon")}: ${displayMoney(formatCents(perTon))}`;
           } catch {
             return "—";
           }
@@ -324,6 +360,127 @@ export function DeliveryForm({
       </p>
       <Field label={tr("notes")}><Input name="notes" /></Field>
       <div className="form-actions"><Button type="submit">{tr("confirm")}</Button></div>
+    </form>
+  );
+}
+
+type WoodData = Awaited<ReturnType<typeof listWood>>;
+
+/** Each count day: what the books said, what was there, and what the runs of that pile really cost. */
+function WoodCounts({ counts, types }: { counts: WoodData["counts"]; types: WoodData["types"] }) {
+  const { tr, lang } = usePlant();
+  return (
+    <Card className="overflow-x-auto">
+      <h2 className="mb-3 font-medium">{tr("woodCounts")}</h2>
+      <table className="w-full text-sm">
+        <thead className="text-start text-ink-faint">
+          <tr>
+            <th>{tr("docDate")}</th>
+            <th>{tr("woodType")}</th>
+            <th>{tr("booksSay")}</th>
+            <th>{tr("countedWood")}</th>
+            <th>{tr("lossOrGain")}</th>
+            <th>{tr("settledCost")}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {counts.map((c) => {
+            const type = types.find((t) => t.id === c.woodTypeId);
+            return (
+              <tr key={`${c.docDate}-${c.woodTypeId}`} className="border-t border-line align-top">
+                <td>{c.docDate}</td>
+                <td>{type ? locName(lang, type) : c.woodTypeId}</td>
+                <td><WeightPair tons={c.tonsExpected} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
+                <td><WeightPair tons={c.tonsCounted} kgLabel={tr("kg")} tonLabel={tr("ton")} /></td>
+                <td>
+                  <Money value={c.valueDifference} />
+                  {c.warn ? <p className="max-w-56 text-xs text-ember">{tr("bigDifference")}</p> : null}
+                </td>
+                <td>
+                  {c.runs.map((r) => (
+                    <p key={r.batchId}>
+                      {tr("kiln")} {r.chamberId} · {tr("kilnRun")} {r.batchId}:{" "}
+                      {r.settledCostPerBag ? (
+                        <><Money value={r.costPerBag} /> → <Money value={r.settledCostPerBag} /></>
+                      ) : "—"}
+                    </p>
+                  ))}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </Card>
+  );
+}
+
+function CountForm({ types, onDone }: { types: WoodData["types"]; onDone: () => void }) {
+  const { tr, lang } = usePlant();
+  const [typeId, setTypeId] = useState(String(types[0]?.id ?? ""));
+  const [counted, setCounted] = useState("");
+  const [toLoad, setToLoad] = useState("0");
+  const type = types.find((t) => String(t.id) === typeId);
+  let difference: bigint | null = null;
+  try {
+    if (type && counted.trim()) {
+      const left = parseTons(type.remaining_tons) - parseTons(kgInputToTons(toLoad || "0"));
+      difference = parseTons(kgInputToTons(counted)) - left;
+    }
+  } catch {
+    difference = null;
+  }
+  return (
+    <form
+      className="form-grid"
+      onKeyDown={onEnterNext}
+      onSubmit={async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.currentTarget);
+        try {
+          const r = await saveWoodCount({
+            data: {
+              docDate: String(fd.get("docDate")),
+              woodTypeId: Number(typeId),
+              tonsCounted: kgInputToTons(counted),
+              tonsToLoad: kgInputToTons(toLoad || "0"),
+              pricePerTon: String(fd.get("pricePerTon") ?? ""),
+              notes: String(fd.get("notes") ?? ""),
+              clientNonce: nonce(),
+            },
+          });
+          if (Number(r.tonsDifference) === 0) toast.success(tr("pileMatches"));
+          else toast.success(`${tr("lossOrGain")}: ${displayMoney(r.valueDifference)}`);
+          if (r.warn) toast.warning(tr("bigDifference"));
+          onDone();
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : "Error");
+        }
+      }}
+    >
+      <p className="span-all text-sm text-ink-soft">{tr("countHint")}</p>
+      <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={todayISO()} /></Field>
+      <Field label={tr("woodType")}>
+        <Select value={typeId} onChange={(e) => setTypeId(e.target.value)}>
+          {types.map((t) => <option key={t.id} value={t.id}>{locName(lang, t)}</option>)}
+        </Select>
+      </Field>
+      <WeightInput label={tr("countedKg")} value={counted} onChange={setCounted} />
+      <WeightInput label={tr("toLoadKg")} value={toLoad} onChange={setToLoad} />
+      {type && Number(type.incoming_tons) === 0 ? (
+        <Field label={tr("firstPrice")}><Input name="pricePerTon" inputMode="decimal" /></Field>
+      ) : null}
+      <Field label={tr("notes")}><Input name="notes" /></Field>
+      <p className="span-all text-sm text-ink-soft">
+        {tr("booksSay")}: <WeightPair tons={type?.remaining_tons ?? "0"} kgLabel={tr("kg")} tonLabel={tr("ton")} />
+        {difference != null && difference !== 0n ? (
+          <>
+            {" · "}{difference < 0n ? tr("missingWood") : tr("foundWood")}:{" "}
+            <WeightPair tons={formatTons(difference < 0n ? -difference : difference)} kgLabel={tr("kg")} tonLabel={tr("ton")} />
+          </>
+        ) : null}
+      </p>
+      <div className="form-actions"><Button type="submit" disabled={!counted.trim()}>{tr("confirm")}</Button></div>
     </form>
   );
 }
@@ -344,7 +501,7 @@ function PayForm({ onDone }: { onDone: () => void }) {
               docDate,
               supplierId: Number(fd.get("supplierId")),
               amount: String(fd.get("amount")),
-              paymentMethod: String(fd.get("paymentMethod")) as "CashVault" | "Bank",
+              paymentMethod: String(fd.get("paymentMethod")) as CashMethod,
               notes: "",
               clientNonce: nonce(),
             },
@@ -363,8 +520,7 @@ function PayForm({ onDone }: { onDone: () => void }) {
       <Field label={tr("amount")}><Input name="amount" defaultValue="0.00" /></Field>
       <Field label={tr("paymentMethod")}>
         <Select name="paymentMethod">
-          <option value="CashVault">{tr("cashVault")}</option>
-          <option value="Bank">{tr("bank")}</option>
+          {methodOptions(tr)}
         </Select>
       </Field>
       <div className="form-actions"><Button type="submit">{tr("confirm")}</Button></div>

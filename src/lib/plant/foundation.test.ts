@@ -6,7 +6,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 import { makeTestDb } from "./test-db.ts";
-import { backupBooks, backupChecksum, MOVEMENT_TABLES, restoreBooks } from "./backup-tables.ts";
+import { backupBooks, backupChecksum, restoreBooks, VERSION_2_TABLES } from "./backup-tables.ts";
 import { companyPnl, monthlyMarkup, type CompanyPnl } from "./company-pnl.ts";
 import { PlantError } from "./errors.ts";
 import { runStructuralChecks } from "./invariants.ts";
@@ -43,20 +43,23 @@ describe("company profit from the ledger", () => {
     await post(q, "2026-04-05", [[A.SalesCOGS, 60_000n, 0n], [A.CharcoalInventory, 0n, 60_000n]]);
     await post(q, "2026-04-06", [[A.FactoryExpenses, 10_000n, 0n], [A.CashVault, 0n, 10_000n]]);
     await post(q, "2026-04-06", [[A.AdminExpenses, 5_000n, 0n], [A.CashVault, 0n, 5_000n]]);
-    await post(q, "2026-04-07", [[A.WoodVariance, 9_000n, 0n], [A.WoodInventory, 0n, 9_000n]]);
+    await post(q, "2026-04-07", [[A.WoodVariance, 4_000n, 0n], [A.WoodInventory, 0n, 4_000n]]);
+    await q(`insert into accounts (code, name, kind, report_class, cost_center)
+             values ('4199', 'Earlier months', 'expense', 'correction', 'Factory')`);
+    await post(q, "2026-04-07", [["4199", 9_000n, 0n], [A.CharcoalInventory, 0n, 9_000n]]);
     await post(q, "2026-04-08", [[A.RebatesReceivable, 7_000n, 0n], [A.ExportRebates, 0n, 7_000n]]);
     await post(q, "2026-04-30", [[A.IncomeTax, 2_000n, 0n], [A.IncomeTaxPayable, 0n, 2_000n]]);
     await post(q, "2026-05-01", [[A.FactoryExpenses, 99_999n, 0n], [A.CashVault, 0n, 99_999n]]);
     const pnl = await companyPnl(q, april);
-    assert.equal(pnl.operatingProfit, 25_000n);
-    assert.equal(pnl.totalCost, 75_000n);
+    assert.equal(pnl.operatingProfit, 21_000n);
+    assert.equal(pnl.totalCost, 79_000n);
     assert.equal(pnl.corrections, -9_000n);
     assert.equal(pnl.separate, 7_000n);
-    assert.equal(pnl.netProfit, 21_000n);
-    assert.deepEqual(pnl.expensesByCenter, { Factory: 10_000n, Trading: 0n, Admin: 5_000n });
+    assert.equal(pnl.netProfit, 17_000n);
+    assert.deepEqual(pnl.expensesByCenter, { Factory: 14_000n, Trading: 0n, Admin: 5_000n });
     const markup = monthlyMarkup(pnl);
-    assert.equal(markup.beforeTax, "33.33");
-    assert.equal(markup.afterTax, "30.66");
+    assert.equal(markup.beforeTax, "26.58");
+    assert.equal(markup.afterTax, "24.05");
   });
 
   it("does not count unsold stock, asset purchases or cash the owner takes", async () => {
@@ -201,14 +204,16 @@ describe("backup to another PC", () => {
   it("still restores a sealed backup made by the older version", async () => {
     const dump = await used();
     const old: Record<string, unknown> = { schemaVersion: 2 };
-    for (const table of MOVEMENT_TABLES) old[table] = dump[table];
+    for (const table of VERSION_2_TABLES) old[table] = dump[table];
+    for (const lot of old.wood_lots as Record<string, unknown>[]) delete lot.value_piastres;
     // The older program sealed only these tables, in this order.
     const body: Record<string, unknown> = {};
-    for (const table of MOVEMENT_TABLES) body[table] = old[table];
+    for (const table of VERSION_2_TABLES) body[table] = old[table];
     old.checksum = createHash("sha256").update(JSON.stringify(body)).digest("hex");
     const q = await makeDb();
     await restoreBooks(q, old);
-    assert.equal((await q<{ n: number }>(`select count(*)::int as n from wood_lots`))[0]!.n, 1);
+    const lots = await q<{ v: string }>(`select value_piastres::text as v from wood_lots`);
+    assert.deepEqual(lots, [{ v: "500000" }]);
     assert.ok((await q<{ n: number }>(`select count(*)::int as n from wood_types`))[0]!.n >= 4);
   });
 
@@ -243,7 +248,7 @@ describe("backup to another PC", () => {
     const q = await makeDb();
     await q(`update chambers set status = 'Loading' where id = 3`);
     const old: Record<string, unknown> = { schemaVersion: 2 };
-    for (const table of MOVEMENT_TABLES) old[table] = dump[table];
+    for (const table of VERSION_2_TABLES) old[table] = dump[table];
     old.checksum = backupChecksum(old);
     await restoreBooks(q, old);
     assert.equal((await q<{ status: string }>(`select status from chambers where id = 3`))[0]!.status, "Available");

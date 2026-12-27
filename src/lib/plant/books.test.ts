@@ -664,8 +664,6 @@ describe("payments the books cannot support", () => {
       attendance: "Full",
       bonus: "0",
       deduction: "0",
-      chamberId: null,
-      batchId: null,
       notes: "",
       createdBy: "test",
     });
@@ -675,8 +673,6 @@ describe("payments the books cannot support", () => {
       attendance: "Full",
       bonus: "0",
       deduction: "0",
-      chamberId: null,
-      batchId: null,
       notes: "",
       createdBy: "test",
     });
@@ -1001,8 +997,6 @@ describe("screen promise", () => {
       attendance: "Full",
       bonus: "10.00",
       deduction: "25.00",
-      chamberId: null,
-      batchId: null,
       notes: "",
       createdBy: "test",
     });
@@ -1015,8 +1009,6 @@ describe("screen promise", () => {
           attendance: "Full",
           bonus: "10.00",
           deduction: "200.00",
-          chamberId: null,
-          batchId: null,
           notes: "",
           createdBy: "test",
         }),
@@ -1034,8 +1026,6 @@ describe("screen promise", () => {
       attendance: "Full",
       bonus: "20.00",
       deduction: "25.00",
-      chamberId: null,
-      batchId: null,
       notes: "",
       createdBy: "test",
     });
@@ -1045,14 +1035,12 @@ describe("screen promise", () => {
       attendance: "Half",
       bonus: "0.00",
       deduction: "0.00",
-      chamberId: null,
-      batchId: null,
       notes: "",
       createdBy: "test",
     });
     const journals = await q<{ source_type: string; source_id: number }>(
-      `select source_type, source_id from journal_entries
-        where source_type in ('LaborAccrual', 'LaborAdjust')
+      `select source_type, revision as source_id from journal_entries
+        where source_type in ('LaborAccrual', 'LaborChange')
         order by id`,
     );
     assert.equal(journals.length, 3);
@@ -1068,7 +1056,7 @@ describe("screen promise", () => {
     assert.equal(await accountBalance(q, ACCOUNTS.WagesPayable), -5000n);
   });
 
-  it("rejects a labor edit after the linked batch is closed", async () => {
+  it("sends a wage typed after its kiln closed to Factory expense", async () => {
     const { q } = await makeDb();
     const { postLaborLog } = await import("./posting.ts");
     const worker = (
@@ -1085,40 +1073,22 @@ describe("screen promise", () => {
         [wood.id],
       )
     )[0]!;
-    const first = await postLaborLog(q, {
+    const logged = await postLaborLog(q, {
       docDate: "2026-04-03",
       workerId: worker.id,
       attendance: "Full",
-      bonus: "0",
-      deduction: "0",
-      chamberId: 1,
-      batchId: batch.id,
+      targets: [{ kind: "Kiln", id: batch.id }],
       notes: "",
       createdBy: "test",
     });
-    await assert.rejects(
-      () =>
-        postLaborLog(q, {
-          docDate: "2026-04-03",
-          workerId: worker.id,
-          attendance: "Half",
-          bonus: "0",
-          deduction: "0",
-          chamberId: 1,
-          batchId: batch.id,
-          notes: "late",
-          createdBy: "test",
-        }),
-      (e: unknown) => e instanceof PlantError && e.code === "IMMUTABLE",
-    );
-    const row = (
-      await q<{ pay: string; attendance: string }>(
-        `select computed_pay::text as pay, attendance from daily_labor_logs where id = $1`,
-        [first.id],
+    assert.deepEqual(logged.shares, [{ target: "General", id: null, amount: "40.00" }]);
+    const run = (
+      await q<{ direct: string }>(
+        `select total_direct_cost::text as direct from production_batches where id = $1`,
+        [batch.id],
       )
     )[0]!;
-    assert.equal(row.pay, "40.00");
-    assert.equal(row.attendance, "Full");
+    assert.equal(run.direct, "0.00");
   });
 
   it("keeps a container number unique unless the other row is void", async () => {
@@ -1429,7 +1399,9 @@ describe("screen promise", () => {
     const src = readFileSync(join(root, "src/lib/plant/api-write.ts"), "utf8");
     const fn = src.slice(src.indexOf("export const saveLabor"), src.indexOf("export const savePayroll"));
     assert.equal(fn.includes('deduction: "0"'), false);
-    assert.match(fn, /deduction: data\.deduction/);
+    // The input rules keep the field, and the whole input is passed on.
+    assert.match(fn, /deduction: z\.string\(\)/);
+    assert.match(fn, /postLaborLog\(q, \{ \.\.\.data,/);
   });
 });
 

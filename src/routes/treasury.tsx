@@ -1,7 +1,9 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, CardGrid, DateInput, Field, Input, Money, PageHead, PageStack, Select, todayISO } from "@/components/ui";
-import { listTreasury, saveReconcile } from "@/lib/plant/api";
+import { Button, Card, CardGrid, DateInput, Field, Input, Modal, Money, nonce, PageHead, PageStack, Select, todayISO } from "@/components/ui";
+import { walletName, walletOptions } from "@/components/wallet-options";
+import { listTreasury, saveOwnerMove, saveReconcile } from "@/lib/plant/api";
+import type { Wallet } from "@/lib/plant/types";
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -20,9 +22,10 @@ function Inner() {
   const { tr } = usePlant();
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
-  const [wallet, setWallet] = useState<"Vault" | "Bank">("Vault");
+  const [wallet, setWallet] = useState<Wallet>("Vault");
   const [countDate, setCountDate] = useState(todayISO());
-  const [countWallet, setCountWallet] = useState<"Vault" | "Bank">("Vault");
+  const [countWallet, setCountWallet] = useState<Wallet>("Vault");
+  const [ownerOpen, setOwnerOpen] = useState(false);
   const [data, setData] = useState<Awaited<ReturnType<typeof listTreasury>> | null>(null);
   async function load(f = from, t = to, w = wallet, bd = countDate, bw = countWallet) {
     setData(
@@ -37,16 +40,16 @@ function Inner() {
   }, []);
   return (
     <PageStack>
-      <PageHead title={tr("treasury")} />
+      <PageHead title={tr("treasury")}>
+        <Button onClick={() => setOwnerOpen(true)}>{tr("ownerMoney")}</Button>
+      </PageHead>
       <CardGrid>
-        <Card>
-          <p className="text-xs text-ink-faint">{tr("vault")}</p>
-          <p className="font-display text-3xl"><Money value={data?.vault} /></p>
-        </Card>
-        <Card>
-          <p className="text-xs text-ink-faint">{tr("bank")}</p>
-          <p className="font-display text-3xl"><Money value={data?.bank} /></p>
-        </Card>
+        {(data?.balances ?? []).map((b) => (
+          <Card key={b.wallet}>
+            <p className="text-xs text-ink-faint">{walletName(tr, b.wallet)}</p>
+            <p className="font-display text-3xl"><Money value={b.balance} /></p>
+          </Card>
+        ))}
       </CardGrid>
       <Card>
         <form
@@ -59,9 +62,8 @@ function Inner() {
           <Field label={tr("from")}><DateInput value={from} onChange={(e) => setFrom(e.target.value)} /></Field>
           <Field label={tr("to")}><DateInput value={to} onChange={(e) => setTo(e.target.value)} /></Field>
           <Field label={tr("wallet")}>
-            <Select value={wallet} onChange={(e) => setWallet(e.target.value as "Vault" | "Bank")}>
-              <option value="Vault">{tr("vault")}</option>
-              <option value="Bank">{tr("bank")}</option>
+            <Select value={wallet} onChange={(e) => setWallet(e.target.value as Wallet)}>
+              {walletOptions(tr)}
             </Select>
           </Field>
           <div className="form-align-end"><Button type="submit">{tr("filter")}</Button></div>
@@ -108,22 +110,21 @@ function Inner() {
               name="wallet"
               value={countWallet}
               onChange={(e) => {
-                const next = e.target.value as "Vault" | "Bank";
+                const next = e.target.value as Wallet;
                 setCountWallet(next);
                 void load(from, to, wallet, countDate, next).catch((err) =>
                   toast.error(String(err.message ?? err)),
                 );
               }}
             >
-              <option value="Vault">{tr("vault")}</option>
-              <option value="Bank">{tr("bank")}</option>
+              {walletOptions(tr)}
             </Select>
           </Field>
           <Field label={tr("counted")}><Input name="counted" /></Field>
           <div className="form-align-end"><Button type="submit">{tr("save")}</Button></div>
         </form>
         <p className="mt-2 text-xs text-ink-faint">
-          {tr("bookAtStart")} {countDate} ({countWallet === "Bank" ? tr("bank") : tr("vault")}):{" "}
+          {tr("bookAtStart")} {countDate} ({walletName(tr, countWallet)}):{" "}
           <Money value={data?.openingBook} />
         </p>
       </Card>
@@ -142,7 +143,7 @@ function Inner() {
               <tr key={r.id as number} className="border-t border-line">
                 <td>{String(r.doc_date).slice(0, 10)}</td>
                 <td className={r.direction === "Inflow" ? "flow-in" : "flow-out"}>
-                  {r.direction === "Inflow" ? tr("inflow") : tr("outflow")} {String(r.wallet)}
+                  {r.direction === "Inflow" ? tr("inflow") : tr("outflow")} {walletName(tr, r.wallet)}
                 </td>
                 <td><Money value={String(r.amount)} /></td>
                 <td>{String(r.description)}</td>
@@ -151,6 +152,47 @@ function Inner() {
           </tbody>
         </table>
       </Card>
+      <Modal open={ownerOpen} onOpenChange={setOwnerOpen} title={tr("ownerMoney")}>
+        <form
+          className="form-grid"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const fd = new FormData(e.currentTarget);
+            try {
+              await saveOwnerMove({
+                data: {
+                  docDate: String(fd.get("docDate")),
+                  direction: String(fd.get("direction")) as "Took" | "PutIn",
+                  wallet: String(fd.get("wallet")) as Wallet,
+                  amount: String(fd.get("amount")),
+                  notes: String(fd.get("notes") ?? ""),
+                  clientNonce: nonce(),
+                },
+              });
+              toast.success(tr("success"));
+              setOwnerOpen(false);
+              await load();
+            } catch (err) {
+              toast.error(err instanceof Error ? err.message : "Error");
+            }
+          }}
+        >
+          <p className="span-all text-sm text-ink-soft">{tr("ownerHint")}</p>
+          <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={todayISO()} /></Field>
+          <Field label={tr("movement")}>
+            <Select name="direction" defaultValue="Took">
+              <option value="Took">{tr("ownerTook")}</option>
+              <option value="PutIn">{tr("ownerPutIn")}</option>
+            </Select>
+          </Field>
+          <Field label={tr("wallet")}>
+            <Select name="wallet" defaultValue="Vault">{walletOptions(tr)}</Select>
+          </Field>
+          <Field label={tr("amount")}><Input name="amount" inputMode="decimal" required /></Field>
+          <Field label={tr("notes")}><Input name="notes" /></Field>
+          <div className="form-actions"><Button type="submit">{tr("confirm")}</Button></div>
+        </form>
+      </Modal>
     </PageStack>
   );
 }

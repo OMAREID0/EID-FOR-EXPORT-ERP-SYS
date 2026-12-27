@@ -33,6 +33,7 @@ import {
   audit,
   cashBankLines,
   kg,
+  lastWoodCount,
   money,
   one,
   postJournal,
@@ -42,28 +43,35 @@ import {
 
 /* ─────────────── production ─────────────── */
 
-async function loadWoodLots(q: Q, woodTypeId: number, lock = false) {
+/** Lots with wood left, oldest cut first. A kiln burns only Ready wood; a count sees every stage. */
+export async function loadWoodLots(
+  q: Q,
+  woodTypeId: number,
+  options: { lock?: boolean; everyStage?: boolean } = {},
+) {
   const rows = await q<{
     id: number;
     tons_remaining: string;
     unit_cost: string;
+    value_piastres: string;
     doc_date: string;
     cut_date: string;
     received_at: string;
   }>(
-    `select id, tons_remaining, unit_cost, doc_date,
+    `select id, tons_remaining, unit_cost, value_piastres::text as value_piastres, doc_date,
             coalesce(cut_date, doc_date)::text as cut_date,
             coalesce(received_at, doc_date::timestamptz)::text as received_at
        from wood_lots
-      where wood_type_id = $1 and tons_remaining > 0 and stage = 'Ready'
+      where wood_type_id = $1 and tons_remaining > 0 and (stage = 'Ready' or $2::boolean)
       order by cut_date, received_at, id
-      ${lock ? "for update" : ""}`,
-    [woodTypeId],
+      ${options.lock ? "for update" : ""}`,
+    [woodTypeId, options.everyStage ?? false],
   );
   return rows.map((r) => ({
     id: asInt(r.id),
     tonsRemaining: tons(r.tons_remaining),
     unitCostCents: money(r.unit_cost),
+    valueCents: BigInt(r.value_piastres),
     docDate: asStr(r.doc_date).slice(0, 10),
     cutDate: asStr(r.cut_date).slice(0, 10),
     receivedAt: asStr(r.received_at),
@@ -75,7 +83,7 @@ export async function previewWoodConsume(
   args: { woodTypeId: number; woodConsumedTons: string; asOfDate?: string },
 ) {
   const need = parseTons(args.woodConsumedTons);
-  const lots = await loadWoodLots(q, args.woodTypeId, false);
+  const lots = await loadWoodLots(q, args.woodTypeId);
   const snaps = lots.map((l) => ({ ...l }));
   const today = (args.asOfDate ?? new Date().toISOString().slice(0, 10)).slice(0, 10);
   try {
@@ -124,7 +132,7 @@ export async function startBatch(
     throw new PlantError("CHAMBER_BUSY", "Chamber is not available.");
   }
   const need = parseTons(args.woodConsumedTons);
-  const lots = await loadWoodLots(q, args.woodTypeId, true);
+  const lots = await loadWoodLots(q, args.woodTypeId, { lock: true });
   const { takes, fifoWoodCost } = consumeWoodFifo(lots, need);
 
   const batch = await one<{ id: number }>(
@@ -143,8 +151,11 @@ export async function startBatch(
   );
   for (const t of takes) {
     await q(
-      `update wood_lots set tons_remaining = tons_remaining - $2::numeric where id = $1`,
-      [t.lotId, formatTons(t.takeTons)],
+      `update wood_lots
+          set tons_remaining = tons_remaining - $2::numeric,
+              value_piastres = value_piastres - $3::bigint
+        where id = $1`,
+      [t.lotId, formatTons(t.takeTons), t.layerCostCents.toString()],
     );
     await q(
       `insert into batch_wood_layers (batch_id, wood_lot_id, take_tons, unit_cost, layer_cost)
@@ -175,7 +186,11 @@ export async function startBatch(
       { account: ACCOUNTS.WoodInventory, debit: 0n, credit: fifoWoodCost },
     ],
   });
-  return { id: batch.id, fifoWoodCost: formatCents(fifoWoodCost) };
+  const count = await lastWoodCount(q, args.woodTypeId);
+  const countAgain =
+    count != null &&
+    (count.docDate > args.startDocDate || (count.docDate === args.startDocDate && count.toLoad < need));
+  return { id: batch.id, fifoWoodCost: formatCents(fifoWoodCost), countAgain };
 }
 
 export async function setBatchStatus(

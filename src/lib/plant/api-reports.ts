@@ -474,9 +474,16 @@ export const getAttendanceMonth = createServerFn({ method: "GET" })
         name: string;
         job_title: string;
         base_daily_rate: string;
+        night_rate: string;
         default_bonus: string;
+        is_active: boolean;
       }>(
-        `select id, name, job_title, base_daily_rate, coalesce(default_bonus,0) as default_bonus from workers where is_active order by name`,
+        `select id, name, job_title, base_daily_rate, night_rate, coalesce(default_bonus,0) as default_bonus, is_active
+           from workers w
+          where is_active or exists (
+            select 1 from daily_labor_logs l where l.worker_id = w.id and l.doc_date between $1 and $2)
+          order by name`,
+        [from, to],
       );
       const logs = await q<{
         worker_id: number;
@@ -485,9 +492,11 @@ export const getAttendanceMonth = createServerFn({ method: "GET" })
         bonus: string;
         deduction: string;
         computed_pay: string;
+        night_shift: boolean;
+        targets: string;
         notes: string;
       }>(
-        `select worker_id, doc_date, attendance, bonus, deduction, computed_pay, notes
+        `select worker_id, doc_date, attendance, bonus, deduction, computed_pay, night_shift, targets, notes
          from daily_labor_logs
          where doc_date between $1 and $2
          order by doc_date, worker_id`,
@@ -501,8 +510,11 @@ export const getAttendanceMonth = createServerFn({ method: "GET" })
         amount: string;
         period_from: string;
         period_to: string;
+        payment_method: string;
+        is_advance: boolean;
       }>(
-        `select p.id, p.doc_date, w.name as worker, p.worker_id, p.amount, p.period_from, p.period_to
+        `select p.id, p.doc_date, w.name as worker, p.worker_id, p.amount, p.period_from, p.period_to,
+                p.payment_method, p.is_advance
          from payroll_payouts p
          join workers w on w.id = p.worker_id
          where p.doc_date between $1 and $2
@@ -516,8 +528,38 @@ export const getAttendanceMonth = createServerFn({ method: "GET" })
             + coalesce((select sum(computed_pay) from daily_labor_logs l where l.worker_id=w.id),0)
             - coalesce((select sum(amount) from payroll_payouts p where p.worker_id=w.id),0)
            )::text as balance
-         from workers w where w.is_active order by w.name`,
+         from workers w order by w.name`,
       );
+      // Work to choose from: runs open in this month and containers not shipped, plus what was chosen before.
+      const runs = await q<{
+        id: number;
+        chamber_id: number;
+        chamber: string;
+        chamber_ar: string;
+        start_date: string;
+        end_date: string | null;
+      }>(
+        `select b.id, b.chamber_id, ch.name_en as chamber, ch.name_ar as chamber_ar,
+                b.start_doc_date::text as start_date,
+                case when b.status = 'Closed' then b.end_doc_date::text end as end_date
+           from production_batches b join chambers ch on ch.id = b.chamber_id
+          where (b.start_doc_date <= $2::date and (b.status <> 'Closed' or b.end_doc_date >= $1::date))
+             or exists (select 1 from daily_labor_logs l
+                         where l.doc_date between $1 and $2
+                           and ('Kiln:' || b.id) = any(string_to_array(l.targets, ',')))
+          order by b.chamber_id, b.id`,
+        [from, to],
+      );
+      const containers = await q<{ id: number; container_number: string; status: string }>(
+        `select e.id, e.container_number, e.status from export_shipments e
+          where e.status = 'Preparing'
+             or exists (select 1 from daily_labor_logs l
+                         where l.doc_date between $1 and $2
+                           and ('Container:' || e.id) = any(string_to_array(l.targets, ',')))
+          order by e.id desc`,
+        [from, to],
+      );
+      const active = new Set(workers.filter((w) => w.is_active).map((w) => w.id));
       const hide = !can(s.role, "seeMoney");
       return {
         from,
@@ -525,6 +567,7 @@ export const getAttendanceMonth = createServerFn({ method: "GET" })
         workers: workers.map((w) => ({
           ...w,
           base_daily_rate: hide ? null : w.base_daily_rate,
+          night_rate: hide ? null : w.night_rate,
           default_bonus: hide ? null : w.default_bonus,
         })),
         logs: logs.map((l) => ({
@@ -535,11 +578,14 @@ export const getAttendanceMonth = createServerFn({ method: "GET" })
           computed_pay: hide ? null : l.computed_pay,
         })),
         payouts: hide ? [] : payouts.map((p) => ({ ...p, doc_date: String(p.doc_date).slice(0, 10) })),
-        balances: balances.map((b) => ({
+        // A worker who left is listed until his account is settled.
+        balances: balances.filter((b) => active.has(b.id) || Number(b.balance) !== 0).map((b) => ({
           ...b,
           balance: hide ? null : b.balance,
           rate: hide ? null : b.rate,
         })),
+        runs,
+        containers,
       };
     } catch (e) {
       fail(e);

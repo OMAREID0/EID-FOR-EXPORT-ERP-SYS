@@ -1,7 +1,11 @@
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, CardGrid, DateInput, Field, Input, Modal, Money, PageHead, PageStack, Select, confirmAction, nonce, todayISO } from "@/components/ui";
-import { getAttendanceMonth, saveLabor, savePayroll, createWorker } from "@/lib/plant/api";
+import { methodName, methodOptions } from "@/components/wallet-options";
+import { createWorker, getAttendanceMonth, saveLabor, savePayroll, updateWorker } from "@/lib/plant/api";
+import type { DictKey } from "@/lib/plant/i18n";
+import { formatLaborTargets, type LaborTarget, parseLaborTargets } from "@/lib/plant/labor-targets";
+import { ATTENDANCE, type Attendance, type CashMethod } from "@/lib/plant/types";
 import { cn } from "@/lib/utils";
 import { createFileRoute } from "@tanstack/react-router";
 import { ChevronLeft, ChevronRight } from "lucide-react";
@@ -13,6 +17,41 @@ export const Route = createFileRoute("/attendance")({ component: Page });
 type MonthData = Awaited<ReturnType<typeof getAttendanceMonth>>;
 type LogRow = MonthData["logs"][number];
 type WorkerRow = MonthData["workers"][number];
+type WorkLists = Pick<MonthData, "runs" | "containers">;
+type Tr = (key: DictKey) => string;
+
+const ATTENDANCE_NAME: Record<Attendance, DictKey> = { Full: "full", Half: "half", Absent: "absent" };
+
+function targetName(tr: Tr, t: LaborTarget, lists: WorkLists): string {
+  if (t.kind === "Line") return tr(t.id === 1 ? "lineOne" : "lineTwo");
+  if (t.kind === "Sorting") return tr("sortingWork");
+  if (t.kind === "Trading") return tr("deletedContainer");
+  if (t.kind === "Kiln") {
+    const run = lists.runs.find((x) => x.id === t.id);
+    return `${tr("kiln")} ${run?.chamber_id ?? "?"} · ${tr("kilnRun")} ${t.id}`;
+  }
+  if (t.kind === "Container") {
+    const box = lists.containers.find((x) => x.id === t.id);
+    return `${tr("container")} ${box?.container_number || `#${t.id}`}`;
+  }
+  return tr("generalWork");
+}
+
+/** Work that can be chosen on a day: runs open that day, and containers not shipped yet. */
+function workOn(iso: string, lists: WorkLists, chosen: LaborTarget[]): LaborTarget[] {
+  const list: LaborTarget[] = [
+    { kind: "General" },
+    { kind: "Line", id: 1 },
+    { kind: "Line", id: 2 },
+    ...lists.runs
+      .filter((x) => x.start_date.slice(0, 10) <= iso && (!x.end_date || x.end_date.slice(0, 10) >= iso))
+      .map((x) => ({ kind: "Kiln" as const, id: x.id })),
+    { kind: "Sorting" },
+    ...lists.containers.filter((x) => x.status === "Preparing").map((x) => ({ kind: "Container" as const, id: x.id })),
+  ];
+  const keys = new Set(list.map((t) => formatLaborTargets([t])));
+  return [...list, ...chosen.filter((t) => !keys.has(formatLaborTargets([t])))];
+}
 
 function Page() {
   return (
@@ -41,7 +80,7 @@ function LaborSheet() {
   const [picked, setPicked] = useState<{ worker: WorkerRow; iso: string; log?: LogRow } | null>(null);
   const [dayIso, setDayIso] = useState(todayISO());
   const [payOpen, setPayOpen] = useState(false);
-  const [addOpen, setAddOpen] = useState(false);
+  const [workersOpen, setWorkersOpen] = useState(false);
   const todayCol = useRef<HTMLTableCellElement | null>(null);
   const todayIso = todayISO();
 
@@ -101,8 +140,8 @@ function LaborSheet() {
           </Button>
           <Button type="button" variant="ghost" onClick={jumpToday}>{tr("today")}</Button>
           {allow("users") || allow("laborPayout") ? (
-            <Button type="button" variant="ghost" onClick={() => setAddOpen(true)}>
-              {tr("addWorker")}
+            <Button type="button" variant="ghost" onClick={() => setWorkersOpen(true)}>
+              {tr("workers")}
             </Button>
           ) : null}
           {allow("laborPayout") ? <Button onClick={() => setPayOpen(true)}>{tr("payWages")}</Button> : null}
@@ -113,7 +152,8 @@ function LaborSheet() {
           {data.balances.map((b) => (
             <Card key={b.id}>
               <p className="text-sm text-ink-soft">{b.name}</p>
-              <p className="font-display text-2xl"><Money value={b.balance} /></p>
+              <p className="text-xs text-ink-faint">{Number(b.balance) < 0 ? tr("advance") : tr("owed")}</p>
+              <p className="font-display text-2xl"><Money value={String(b.balance ?? "").replace("-", "")} /></p>
             </Card>
           ))}
         </CardGrid>
@@ -186,7 +226,7 @@ function LaborSheet() {
                             tone,
                           )}
                         >
-                          <span className="text-sm font-medium">{mark || "·"}</span>
+                          <span className="text-sm font-medium">{mark || "·"}{log?.night_shift ? "☾" : ""}</span>
                           {allow("seeMoney") && log?.computed_pay ? (
                             <span className="text-[10px] tabular text-ink-faint">{Number(log.computed_pay)}</span>
                           ) : null}
@@ -209,6 +249,7 @@ function LaborSheet() {
             <tr>
               <th>{tr("worker")}</th>
               <th>{tr("attendance")}</th>
+              <th>{tr("work")}</th>
               {allow("seeMoney") ? <th>{tr("amount")}</th> : null}
             </tr>
           </thead>
@@ -219,22 +260,45 @@ function LaborSheet() {
                 return (
                   <tr key={`${l.worker_id}-${l.doc_date}`} className="border-t border-line">
                     <td>{w?.name ?? l.worker_id}</td>
-                    <td>{l.attendance === "Full" ? tr("full") : l.attendance === "Half" ? tr("half") : tr("absent")}</td>
+                    <td>
+                      {tr(ATTENDANCE_NAME[l.attendance as Attendance])}
+                      {l.night_shift ? ` · ${tr("nightShift")}` : ""}
+                    </td>
+                    <td>{data ? parseLaborTargets(l.targets).map((t) => targetName(tr, t, data)).join(", ") : ""}</td>
                     {allow("seeMoney") ? <td><Money value={l.computed_pay} /></td> : null}
                   </tr>
                 );
               })
             ) : (
               <tr>
-                <td className="py-3 text-ink-faint" colSpan={3}>{tr("attendance")}</td>
+                <td className="py-3 text-ink-faint" colSpan={4}>{tr("attendance")}</td>
               </tr>
             )}
           </tbody>
         </table>
       </Card>
 
+      {allow("seeMoney") && data?.payouts.length ? (
+        <Card className="overflow-x-auto">
+          <h2 className="font-medium">{tr("payouts")}</h2>
+          <table className="mt-3 w-full text-sm">
+            <tbody>
+              {data.payouts.map((p) => (
+                <tr key={p.id} className="border-t border-line">
+                  <td>{p.doc_date}</td>
+                  <td>{p.worker}</td>
+                  <td>{methodName(tr, p.payment_method)}{p.is_advance ? ` · ${tr("advance")}` : ""}</td>
+                  <td><Money value={p.amount} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      ) : null}
+
       <CellEditor
         picked={picked}
+        lists={data ?? { runs: [], containers: [] }}
         onClose={() => setPicked(null)}
         onSaved={async () => {
           setPicked(null);
@@ -246,7 +310,7 @@ function LaborSheet() {
         <PayModal
           open={payOpen}
           onClose={() => setPayOpen(false)}
-          workers={data?.workers ?? []}
+          workers={(data?.balances ?? []).map((b) => ({ id: b.id, name: b.name }))}
           balances={(data?.balances ?? []) as { id: number; name: string; balance: string | null }[]}
           onSaved={async () => {
             setPayOpen(false);
@@ -256,11 +320,10 @@ function LaborSheet() {
       ) : null}
 
       {allow("users") || allow("laborPayout") ? (
-        <AddWorkerModal
-          open={addOpen}
-          onClose={() => setAddOpen(false)}
+        <WorkersModal
+          open={workersOpen}
+          onClose={() => setWorkersOpen(false)}
           onSaved={async () => {
-            setAddOpen(false);
             await reload();
             await load();
           }}
@@ -272,23 +335,16 @@ function LaborSheet() {
 
 function CellEditor({
   picked,
+  lists,
   onClose,
   onSaved,
 }: {
   picked: { worker: WorkerRow; iso: string; log?: LogRow } | null;
+  lists: WorkLists;
   onClose: () => void;
   onSaved: () => void;
 }) {
-  const { tr, allow } = usePlant();
-  const [attendance, setAttendance] = useState<"Full" | "Half" | "Absent">("Full");
-  const [bonus, setBonus] = useState("0");
-
-  useEffect(() => {
-    if (!picked) return;
-    setAttendance((picked.log?.attendance as "Full" | "Half" | "Absent") ?? "Full");
-    setBonus(picked.log?.bonus ?? picked.worker.default_bonus ?? "0");
-  }, [picked]);
-
+  const { tr } = usePlant();
   return (
     <Modal
       open={picked != null}
@@ -296,53 +352,127 @@ function CellEditor({
       title={picked ? `${picked.worker.name} · ${picked.iso}` : tr("attendance")}
     >
       {picked ? (
-        <form
-          className="form-grid"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            try {
-              await saveLabor({
-                data: {
-                  docDate: picked.iso,
-                  workerId: picked.worker.id,
-                  attendance,
-                  bonus: allow("seeMoney") ? bonus : undefined,
-                  chamberId: null,
-                  batchId: null,
-                  notes: "",
-                },
-              });
-              toast.success(tr("success"));
-              onSaved();
-            } catch (err) {
-              toast.error(err instanceof Error ? err.message : "Error");
-            }
-          }}
-        >
-          <Field label={tr("attendance")}>
-            <Select value={attendance} onChange={(e) => setAttendance(e.target.value as typeof attendance)}>
-              <option value="Full">{tr("full")}</option>
-              <option value="Half">{tr("half")}</option>
-              <option value="Absent">{tr("absent")}</option>
-            </Select>
-          </Field>
-          {allow("seeMoney") ? (
-            <>
-              <Field label={tr("dailySalary")}>
-                <Input value={picked.worker.base_daily_rate ?? ""} readOnly />
-              </Field>
-              <Field label={tr("bonus")}>
-                <Input value={bonus} onChange={(e) => setBonus(e.target.value)} inputMode="decimal" />
-              </Field>
-            </>
-          ) : null}
-          <div className="form-actions">
-            <Button type="button" variant="ghost" onClick={onClose}>{tr("cancel")}</Button>
-            <Button type="submit">{tr("save")}</Button>
-          </div>
-        </form>
+        <DayForm key={`${picked.worker.id}-${picked.iso}`} {...picked} lists={lists} onClose={onClose} onSaved={onSaved} />
       ) : null}
     </Modal>
+  );
+}
+
+function DayForm({
+  worker,
+  iso,
+  log,
+  lists,
+  onClose,
+  onSaved,
+}: {
+  worker: WorkerRow;
+  iso: string;
+  log?: LogRow;
+  lists: WorkLists;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const { tr, allow } = usePlant();
+  const [attendance, setAttendance] = useState<Attendance>((log?.attendance as Attendance) ?? "Full");
+  const [night, setNight] = useState(log?.night_shift ?? false);
+  const [bonus, setBonus] = useState(log?.bonus ?? worker.default_bonus ?? "0");
+  const [deduction, setDeduction] = useState(log?.deduction ?? "0");
+  const [work, setWork] = useState<LaborTarget[]>(() => {
+    const typed = parseLaborTargets(log?.targets ?? "");
+    return typed.length ? typed : [{ kind: "General" }];
+  });
+  const [busy, setBusy] = useState(false);
+  const choices = workOn(iso, lists, work);
+  const keyOf = (t: LaborTarget) => formatLaborTargets([t]);
+  const unused = choices.find((c) => !work.some((t) => keyOf(t) === keyOf(c)));
+
+  return (
+    <form
+      className="form-grid"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        try {
+          const saved = await saveLabor({
+            data: {
+              docDate: iso,
+              workerId: worker.id,
+              attendance,
+              nightShift: night,
+              bonus: allow("seeMoney") ? bonus : undefined,
+              deduction: allow("seeMoney") ? deduction : undefined,
+              targets: work,
+              notes: log?.notes ?? "",
+            },
+          });
+          toast.success(tr("success"));
+          const spill = saved.shares.find((x) => x.target === "General");
+          const asked = work.some((t) => t.kind === "General");
+          if (spill && !asked && allow("seeMoney")) toast.warning(`${tr("toFactory")} ${spill.amount}`);
+          onSaved();
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : "Error");
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <Field label={tr("attendance")}>
+        <Select value={attendance} onChange={(e) => setAttendance(e.target.value as Attendance)}>
+          {ATTENDANCE.map((a) => <option key={a} value={a}>{tr(ATTENDANCE_NAME[a])}</option>)}
+        </Select>
+      </Field>
+      <label className="flex items-center gap-2 self-end pb-3 text-sm">
+        <input type="checkbox" checked={night} onChange={(e) => setNight(e.target.checked)} />
+        {tr("nightShift")}
+        {allow("seeMoney") ? <span className="text-ink-faint">+ <Money value={worker.night_rate} /></span> : null}
+      </label>
+      {allow("seeMoney") ? (
+        <>
+          <Field label={tr("dailySalary")}>
+            <Input value={worker.base_daily_rate ?? ""} readOnly />
+          </Field>
+          <Field label={tr("bonus")}>
+            <Input value={bonus} onChange={(e) => setBonus(e.target.value)} inputMode="decimal" />
+          </Field>
+          <Field label={tr("deduction")}>
+            <Input value={deduction} onChange={(e) => setDeduction(e.target.value)} inputMode="decimal" />
+          </Field>
+        </>
+      ) : null}
+      {work.map((t, i) => (
+        <Field key={i} label={work.length > 1 ? `${tr("work")} ${i + 1}` : tr("work")}>
+          <div className="flex items-center gap-2">
+            <div className="grow">
+              <Select
+                value={keyOf(t)}
+                onChange={(e) => setWork((rows) => rows.map((x, n) => (n === i ? parseLaborTargets(e.target.value)[0]! : x)))}
+              >
+                {choices.map((c) => <option key={keyOf(c)} value={keyOf(c)}>{targetName(tr, c, lists)}</option>)}
+              </Select>
+            </div>
+            {work.length > 1 ? (
+              <Button type="button" variant="ghost" onClick={() => setWork((rows) => rows.filter((_, n) => n !== i))}>
+                {tr("removeRow")}
+              </Button>
+            ) : null}
+          </div>
+        </Field>
+      ))}
+      <div className="span-all">
+        {unused ? (
+          <Button type="button" variant="ghost" onClick={() => setWork((rows) => [...rows, unused])}>
+            {tr("addWork")}
+          </Button>
+        ) : null}
+        {work.length > 1 ? <p className="mt-2 text-sm text-ink-soft">{tr("workSplitHint")}</p> : null}
+      </div>
+      <div className="form-actions">
+        <Button type="button" variant="ghost" onClick={onClose}>{tr("cancel")}</Button>
+        <Button type="submit" disabled={busy}>{tr("save")}</Button>
+      </div>
+    </form>
   );
 }
 
@@ -355,7 +485,7 @@ function PayModal({
 }: {
   open: boolean;
   onClose: () => void;
-  workers: WorkerRow[];
+  workers: { id: number; name: string }[];
   balances: { id: number; name: string; balance: string | null }[];
   onSaved: () => void;
 }) {
@@ -379,7 +509,9 @@ function PayModal({
         onSubmit={async (e) => {
           e.preventDefault();
           const fd = new FormData(e.currentTarget);
-          if (!confirmAction(tr("confirmPayout"))) return;
+          const owed = Number(balances.find((b) => b.id === workerId)?.balance ?? 0);
+          const advance = Number(amount) > owed;
+          if (!confirmAction(tr(advance ? "payAdvance" : "confirmPayout"))) return;
           setBusy(true);
           try {
             await savePayroll({
@@ -388,9 +520,10 @@ function PayModal({
                 periodTo: String(fd.get("to")),
                 workerId,
                 amount,
-                paymentMethod: String(fd.get("paymentMethod")) as "CashVault" | "Bank",
+                paymentMethod: String(fd.get("paymentMethod")) as CashMethod,
                 docDate: String(fd.get("docDate")),
                 clientNonce: nonce(),
+                advance,
               },
             });
             toast.success(tr("success"));
@@ -421,8 +554,7 @@ function PayModal({
         <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={todayISO()} /></Field>
         <Field label={tr("paymentMethod")}>
           <Select name="paymentMethod">
-            <option value="CashVault">{tr("cashVault")}</option>
-            <option value="Bank">{tr("bank")}</option>
+            {methodOptions(tr)}
           </Select>
         </Field>
         <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
@@ -431,56 +563,111 @@ function PayModal({
   );
 }
 
-function AddWorkerModal({
-  open,
-  onClose,
+type StaffWorker = NonNullable<ReturnType<typeof usePlant>["boot"]>["workers"][number];
+
+function WorkersModal({ open, onClose, onSaved }: { open: boolean; onClose: () => void; onSaved: () => Promise<void> }) {
+  const { tr, boot } = usePlant();
+  const [editing, setEditing] = useState<StaffWorker | "new" | null>(null);
+  const current = editing === "new" ? null : editing;
+  return (
+    <Modal
+      open={open}
+      onOpenChange={(o) => {
+        if (o) return;
+        setEditing(null);
+        onClose();
+      }}
+      title={editing === "new" ? tr("addWorker") : current ? current.name : tr("workers")}
+    >
+      {editing == null ? (
+        <div className="grid gap-4">
+          <ul className="divide-y divide-line">
+            {(boot?.workers ?? []).map((w) => (
+              <li key={w.id} className="flex items-center justify-between gap-3 py-2">
+                <div className={w.is_active ? "" : "text-ink-faint line-through"}>
+                  <p>{w.name}</p>
+                  <p className="text-xs text-ink-faint">
+                    {w.job_title ? `${w.job_title} · ` : ""}<Money value={w.base_daily_rate} />
+                    {Number(w.night_rate) ? <> · {tr("nightRate")}: <Money value={w.night_rate} /></> : null}
+                  </p>
+                </div>
+                <Button type="button" variant="ghost" onClick={() => setEditing(w)}>{tr("edit")}</Button>
+              </li>
+            ))}
+          </ul>
+          <div className="form-actions"><Button type="button" onClick={() => setEditing("new")}>{tr("addWorker")}</Button></div>
+        </div>
+      ) : (
+        <WorkerForm
+          worker={current}
+          onCancel={() => setEditing(null)}
+          onSaved={async () => {
+            await onSaved();
+            setEditing(null);
+          }}
+        />
+      )}
+    </Modal>
+  );
+}
+
+function WorkerForm({
+  worker,
+  onCancel,
   onSaved,
 }: {
-  open: boolean;
-  onClose: () => void;
-  onSaved: () => void;
+  worker: StaffWorker | null;
+  onCancel: () => void;
+  onSaved: () => Promise<void>;
 }) {
   const { tr } = usePlant();
   return (
-    <Modal open={open} onOpenChange={(o) => !o && onClose()} title={tr("addWorker")}>
-      <form
-        className="form-grid"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          const fd = new FormData(e.currentTarget);
-          try {
-            await createWorker({
-              data: {
-                name: String(fd.get("name") ?? ""),
-                jobTitle: String(fd.get("jobTitle") ?? ""),
-                baseDailyRate: String(fd.get("baseDailyRate") ?? "0"),
-                defaultBonus: String(fd.get("defaultBonus") ?? "0"),
-              },
-            });
-            toast.success(tr("success"));
-            onSaved();
-          } catch (err) {
-            toast.error(err instanceof Error ? err.message : "Error");
-          }
-        }}
-      >
-        <Field label={tr("name")}>
-          <Input name="name" required />
-        </Field>
-        <Field label={tr("jobTitle")}>
-          <Input name="jobTitle" />
-        </Field>
-        <Field label={tr("dailySalary")}>
-          <Input name="baseDailyRate" defaultValue="0.00" inputMode="decimal" required />
-        </Field>
-        <Field label={tr("defaultBonus")}>
-          <Input name="defaultBonus" defaultValue="0.00" inputMode="decimal" />
-        </Field>
-        <div className="form-actions">
-          <Button type="button" variant="ghost" onClick={onClose}>{tr("cancel")}</Button>
-          <Button type="submit">{tr("save")}</Button>
-        </div>
-      </form>
-    </Modal>
+    <form
+      className="form-grid"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.currentTarget);
+        const data = {
+          name: String(fd.get("name") ?? ""),
+          jobTitle: String(fd.get("jobTitle") ?? ""),
+          baseDailyRate: String(fd.get("baseDailyRate") || "0"),
+          nightRate: String(fd.get("nightRate") || "0"),
+          defaultBonus: String(fd.get("defaultBonus") || "0"),
+        };
+        try {
+          if (worker) await updateWorker({ data: { ...data, id: worker.id, isActive: fd.get("isActive") === "on" } });
+          else await createWorker({ data });
+          toast.success(tr("success"));
+          await onSaved();
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : "Error");
+        }
+      }}
+    >
+      <Field label={tr("name")}><Input name="name" defaultValue={worker?.name} required /></Field>
+      <Field label={tr("jobTitle")}><Input name="jobTitle" defaultValue={worker?.job_title} /></Field>
+      <Field label={tr("dailySalary")}>
+        <Input name="baseDailyRate" defaultValue={worker?.base_daily_rate ?? "0.00"} inputMode="decimal" required />
+      </Field>
+      <Field label={tr("nightRate")}>
+        <Input name="nightRate" defaultValue={worker?.night_rate ?? "0.00"} inputMode="decimal" />
+      </Field>
+      <Field label={tr("defaultBonus")}>
+        <Input name="defaultBonus" defaultValue={worker?.default_bonus ?? "0.00"} inputMode="decimal" />
+      </Field>
+      {worker ? (
+        <>
+          <label className="flex items-center gap-2 self-end pb-3 text-sm">
+            <input type="checkbox" name="isActive" defaultChecked={worker.is_active} />
+            {tr("stillWorks")}
+          </label>
+          <p className="span-all text-sm text-ink-soft">{tr("rateNote")}</p>
+        </>
+      ) : null}
+      <div className="form-actions">
+        <Button type="button" variant="ghost" onClick={onCancel}>{tr("cancel")}</Button>
+        <Button type="submit">{tr("save")}</Button>
+      </div>
+    </form>
   );
 }
