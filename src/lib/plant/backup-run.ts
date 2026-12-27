@@ -7,8 +7,10 @@ import {
   type BackupState,
   backupState,
   listBackupFiles,
+  newestBooks,
   readBackupFile,
   saveBackup,
+  type SaveOptions,
   saveBeforeRestore,
 } from "./backup-file";
 import { backupBooks, restoreBooks } from "./backup-tables";
@@ -40,7 +42,7 @@ async function secondFolder(q: Q): Promise<string> {
   return rows[0]?.f.trim() ?? "";
 }
 
-export function runBackup(options: { onlyIfChanged?: boolean } = {}): Promise<BackupState> {
+export function runBackup(options: SaveOptions = {}): Promise<BackupState> {
   const next = last.then(async () => {
     const { dump, second } = await withTx(async (q) => ({ dump: await backupBooks(q), second: await secondFolder(q) }));
     const state = saveBackup(dump, { folder: plantBackupsDir(), second, scans: plantFilesDir() }, options);
@@ -84,7 +86,7 @@ export async function restoreFrom(dump: Record<string, unknown>, folder: string 
   });
   faults = null;
   const lost = bringScansBack(dump, [folder ?? "", second].filter(Boolean), place.scans);
-  await runBackup({ onlyIfChanged: true }).catch((e) => console.error("[plant] backup", e));
+  await runBackup({ onlyIfChanged: true, putBack: true }).catch((e) => console.error("[plant] backup", e));
   return lost;
 }
 
@@ -105,20 +107,20 @@ export async function emptyAfterBackup(userId: string): Promise<string> {
   return file;
 }
 
-/** The newest file with books in it. */
-export const lastBooks = (): BackupFile | null => listBackupFiles(plantBackupsDir()).find((file) => file.until !== null) ?? null;
+/** What can be put in the place of books that do not open. */
+export const lastBooks = (): BackupFile | null => newestBooks(plantBackupsDir());
 
-/** Books that a power cut damaged: the last backup, or the one before it when that is damaged too. */
-export async function putLastBack(): Promise<void> {
+/** Books that a power cut damaged: the last backup, or the one before it when that is refused. Returns the one it was. */
+export async function putLastBack(): Promise<BackupFile> {
   const { place } = await currentBackup();
   let why: unknown = new PlantError("NOT_FOUND", "There is no backup on this PC.", 404);
-  for (const { name, until } of listBackupFiles(place.folder)) {
-    if (until === null) continue;
+  for (const file of listBackupFiles(place.folder)) {
+    if (file.until === null) continue;
     try {
-      await restoreFrom(readBackupFile(place.folder, name), place.folder);
-      return;
+      await restoreFrom(readBackupFile(place.folder, file.name), place.folder);
+      return file;
     } catch (e) {
-      console.error(`[plant] backup ${name}:`, e);
+      console.error(`[plant] backup ${file.name}:`, e);
       why = e;
     }
   }

@@ -394,6 +394,27 @@ describe("starting the books", () => {
     await assertBooksSurviveBackup(b.q);
   });
 
+  it("gives wood that a count found the price of the piles, whatever comes, goes or is corrected after it", async () => {
+    const b = await books();
+    const pile = (kg: string, price: string, key: string): DayBody => ({ hadWood: page({ key, wood: b.lemon, kg, price, ageUnit: "WEEKS", age: "6" }) });
+    const count = (docDate: string, tonsCounted: string, more = {}) =>
+      settleWoodPile(b.q, { ...by, docDate, woodTypeId: Number(b.lemon), tonsCounted, ...more });
+    const found = async () => (await b.q(`select unit_cost::text as price, value_piastres::text as value from wood_lots where origin = 'Count' order by id`));
+    await b.post(pile("10000", "15", "a"));
+    await count("2026-03-04", "12");
+    // A price that he types himself for the wood he found stays.
+    await count("2026-03-05", "13", { pricePerTon: "700" });
+    const his = { price: "700.00", value: "70000" };
+    await b.post(pile("10000", "5", "b"));
+    assert.deepEqual(await found(), [{ price: "10000.00", value: "2000000" }, his]);
+    const [first, second] = (await openingItems(b.q)).filter((i) => i.section === "hadWood");
+    await correctFirstStock(b.q, { id: first!.id, quantity: "10000", price: "1.5", createdBy: "test" });
+    assert.deepEqual(await found(), [{ price: "3250.00", value: "650000" }, his]);
+    await cancelDocument(b.q, { kind: "OpeningStock", id: second!.id, createdBy: "test", reason: "" });
+    assert.deepEqual(await found(), [{ price: "1500.00", value: "300000" }, his]);
+    await assertBooksSurviveBackup(b.q);
+  });
+
   it("on books that have documents needs the first day of a month", async () => {
     const b = await books();
     await postWoodDelivery(b.q, {

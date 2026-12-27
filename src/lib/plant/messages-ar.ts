@@ -285,7 +285,7 @@ export const MESSAGES: readonly (readonly [en: string, ar: string])[] = [
   ["{} is not over yet.", "شهر {1} لم ينته بعد."],
   ["{} of these bags were already used.", "استُخدم {1} من هذه الأكياس بالفعل."],
   ["{} tons are missing. Type today's kiln loads first, then the count.", "ينقص {1} طن. اكتب تعبئة الغرف اليوم أولًا ثم الجرد."],
-  ["{} tons of it were already used by {}.", "استُخدم منه {1} طن بالفعل في: {2}."],
+  ["{} tons of it were already used by {}. When that is wrong too, cancel the load first.", "استُخدم منه {1} طن بالفعل في: {2}. إذا كان ذلك خطأ أيضًا فألغِ التحميل أولًا."],
   ["{} would end {} EGP below zero.", "{1} ستصبح أقل من صفر بمقدار {2} ج.م."],
   // The first day of the books.
   ["There is no worker named {}. Add him with his day rate first.", "لا يوجد عامل باسم {1}. أضفه بيوميته أولًا."],

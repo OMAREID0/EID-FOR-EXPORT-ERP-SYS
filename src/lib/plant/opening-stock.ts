@@ -52,6 +52,7 @@ import {
   postOpening,
   recostFirstCharcoal,
   recostFirstWood,
+  repriceLikeFirstDay,
   reverseEntries,
   savePackingItem,
   setBatchStatus,
@@ -91,6 +92,9 @@ async function postItem(
   return row.id;
 }
 
+/** Why wood that a count found gets another price: it costs like the wood of the first day. */
+const FORGOTTEN = "Wood of the first day was added";
+
 type WoodArgs = { woodTypeId: number; tons: string; pricePerTon: string; ageUnit: AgeInputUnit; ageValue: number };
 
 /** A pile without a truck. Wood that is in a kiln already gets its own pile, with nothing left on it. */
@@ -119,6 +123,7 @@ export async function hadWood(q: Q, args: By & WoodArgs) {
   const lot = await woodLot(q, args.docDate, args, false);
   const quantity = formatTons(lot.weight);
   const id = await postItem(q, args, { kind: "Wood", refId: lot.id, quantity, value: lot.value, account: ACCOUNTS.WoodInventory });
+  await repriceLikeFirstDay(q, { ...args, reason: FORGOTTEN });
   const count = await lastWoodCount(q, args.woodTypeId);
   return { id, said: count && count.docDate >= args.docDate ? ("countAgain" as const) : undefined };
 }
@@ -181,7 +186,9 @@ export async function hadKiln(q: Q, args: KilnArgs) {
   // Wages typed on its line since then are shared with this kiln too.
   await shareLineWages(q, { from: args.docDate, createdBy: args.createdBy });
   const quantity = formatTons(weight);
-  return { id: await postItem(q, args, { kind: "Kiln", refId: run.id, quantity, value: cost + spent, account: ACCOUNTS.WIP }) };
+  const id = await postItem(q, args, { kind: "Kiln", refId: run.id, quantity, value: cost + spent, account: ACCOUNTS.WIP });
+  await repriceLikeFirstDay(q, { ...args, reason: FORGOTTEN });
+  return { id };
 }
 
 export type CharcoalArgs = By & { gradeId: number; bagWeightKg: string; quantity: string; costEach: string };

@@ -160,7 +160,7 @@ export function BackupPanel() {
               {files.map((f) => (
                 <tr key={`${f.where}${f.name}`} className="border-t border-line">
                   <td dir="ltr" className="tabular text-start">{f.at.slice(0, 16)}</td>
-                  <td className="tabular">{f.until === null ? tr("emptyFile") : (f.until ?? "—")}</td>
+                  <td className="tabular">{f.until === null ? tr("emptyFile") : f.until === "" ? tr("nothingPosted") : (f.until ?? "—")}</td>
                   <td>{tr(f.where === "first" ? "onThisPc" : "secondFolder")}</td>
                   <td dir="ltr" className="tabular text-end">{(f.size / 1024).toFixed(0)} KB</td>
                   <td className="text-end">

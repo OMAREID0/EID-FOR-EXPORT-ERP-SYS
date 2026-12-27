@@ -5,18 +5,21 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { request } from "node:http";
 import { createConnection } from "node:net";
 import {
   closeSync,
   existsSync,
   mkdirSync,
+  readFileSync,
   renameSync,
+  rmSync,
   statfsSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { copyBeforeUpgrade, isOlderThanBooks, versionOfBooks } from "./books-version.mjs";
+import { copyBeforeUpgrade, isOlderThanBooks, stamp, versionOfBooks } from "./books-version.mjs";
 import { acquirePlantLock } from "./file-lock.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,15 +64,21 @@ const TOKEN = randomBytes(24).toString("hex");
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function ask(what, ms) {
-  const response = await fetch(`${serverUrl(PORT)}/api/window?ask=${what}`, {
-    method: "POST",
-    headers: { "x-window-token": TOKEN },
-    signal: AbortSignal.timeout(ms),
+/** Not with fetch, which gives up after five minutes. An old disk may need longer after a power cut. */
+function ask(what, ms) {
+  return new Promise((resolve, reject) => {
+    const options = { method: "POST", headers: { "x-window-token": TOKEN }, signal: AbortSignal.timeout(ms) };
+    const asked = request(`${serverUrl(PORT)}/api/window?ask=${what}`, options, (answer) => {
+      let text = "";
+      answer.on("data", (part) => (text += part));
+      answer.on("end", () => (answer.statusCode === 200 ? resolve(JSON.parse(text)) : reject(new Error(`Server answer ${answer.statusCode}`))));
+    });
+    asked.on("error", reject);
+    asked.end();
   });
-  if (!response.ok) throw new Error(`Server answer ${response.status}`);
-  return response.json();
 }
+
+const MINUTE = 60_000;
 
 function takeFileLock() {
   const fd = acquirePlantLock(paths.lock);
@@ -199,10 +208,15 @@ async function startServer(log) {
   child.stderr?.on("data", log);
   child.on("exit", (code) => {
     if (open && code && mainWindow && !mainWindow.isDestroyed()) {
-      dialog.showErrorBox(PRODUCT_NAME, both(
-        "توقف البرنامج. أغلقه وافتحه مرة أخرى. ما رحّلته محفوظ.",
-        `The program stopped (${code}). Close it and open it again. What was posted is kept.`,
-      ));
+      dialog.showErrorBox(PRODUCT_NAME, diskIsFull()
+        ? both(
+            "القرص ممتلئ، فتوقف البرنامج. وفّر مساحة عليه، ثم أغلق البرنامج وافتحه مرة أخرى. ما رحّلته محفوظ.",
+            "The disk is full, so the program stopped. Make some room on it, then close the program and open it again. What was posted is kept.",
+          )
+        : both(
+            "توقف البرنامج. أغلقه وافتحه مرة أخرى. ما رحّلته محفوظ. راجع آخر ما كتبته قبل أن تكتبه من جديد.",
+            `The program stopped (${code}). Close it and open it again. What was posted is kept. Look for the last thing you typed before you type it again.`,
+          ));
     }
   });
   await waitForServer();
@@ -225,6 +239,12 @@ function diskIsFull() {
   }
 }
 
+/** When a backup was made, and what is in it. */
+const about = ({ at, until }) => [
+  `${at.slice(0, 16)}${until ? `، وفيها الدفاتر حتى يوم ${until}` : until === "" ? "، وفيها ما كُتب قبل أول ترحيل" : ""}`,
+  `${at.slice(0, 16)}${until ? `, with the books until ${until}` : until === "" ? ", with what was typed before anything was posted" : ""}`,
+];
+
 /** What to do with books that do not open: "again", "back" or "close". */
 function askAboutBooks(error, backup) {
   const [ar, en] = backup === null
@@ -233,8 +253,8 @@ function askAboutBooks(error, backup) {
         "Try again first. There is no backup on this PC. You can start with empty books, then choose the folder of your backups in Settings and restore the last one.",
       ]
     : [
-        `حاول مرة أخرى أولًا. ${backup ? `آخر نسخة احتياطية: ${backup.at.slice(0, 16)}${backup.until ? `، وفيها الدفاتر حتى يوم ${backup.until}` : ""}. ` : ""}عند استرجاعها تبقى الدفاتر التالفة محفوظة في مجلد آخر، وتختار كلمة مرور من جديد.`,
-        `Try again first. ${backup ? `The last backup: ${backup.at.slice(0, 16)}${backup.until ? `, with the books until ${backup.until}` : ""}. ` : ""}When it is put back, the damaged books are kept in another folder, and you choose a password again.`,
+        `حاول مرة أخرى أولًا. ${backup ? `آخر نسخة احتياطية: ${about(backup)[0]}. ` : ""}عند استرجاعها تبقى الدفاتر التالفة محفوظة في مجلد آخر، وتختار كلمة مرور من جديد.`,
+        `Try again first. ${backup ? `The last backup: ${about(backup)[1]}. ` : ""}When it is put back, the damaged books are kept in another folder, and you choose a password again.`,
       ];
   const choice = dialog.showMessageBoxSync(mainWindow, {
     type: "error",
@@ -251,9 +271,33 @@ function askAboutBooks(error, backup) {
   return ["again", "back", "close"][choice];
 }
 
+/** There from the moment the damaged books are put aside, until the backup is in their place. It names the backup. */
+const PUTTING_BACK = join(paths.root, "putting-back.txt");
+
+async function putLastBack() {
+  const back = await ask("putBack", 60 * MINUTE).catch((err) => ({ ok: false, error: String(err) }));
+  // The window was closed in the middle. The next start goes on with it, also after a power cut.
+  if (!mainWindow) return;
+  const named = readFileSync(PUTTING_BACK, "utf8");
+  rmSync(PUTTING_BACK, { force: true });
+  if (back.ok) {
+    if (!named || named === back.backup.name) return;
+    const [ar, en] = about(back.backup);
+    dialog.showErrorBox(PRODUCT_NAME, both(
+      `هذه النسخة تالفة أيضًا، فرجعت نسخة أقدم: ${ar}. اكتب ما بعدها من جديد.`,
+      `That backup is damaged too, so an older one was put back: ${en}. Type again what came after it.`,
+    ));
+    return;
+  }
+  dialog.showErrorBox(PRODUCT_NAME, `${both(
+    "لم تُسترجع النسخة. الدفاتر الآن فارغة. اختر نسخة أخرى من الإعدادات.",
+    "The backup was not put back. The books are empty now. Choose another one in Settings.",
+  )}\n\n${back.error}`);
+}
+
 /** Windows can hold the files for a moment after the server is gone. */
 async function setBooksAside() {
-  const place = join(paths.root, `plant-damaged-${new Date().toISOString().replace(/\D/g, "").slice(0, 14)}`);
+  const place = join(paths.root, `plant-damaged-${stamp(new Date())}`);
   for (let tries = 1; ; tries += 1) {
     try {
       renameSync(paths.plant, place);
@@ -271,24 +315,23 @@ async function openBooks() {
   const log = openLog();
   await startServer(log);
   for (;;) {
-    // After a power cut the engine first reads what it wrote last, which can take a while.
-    const { ok, error, backup } = await ask("open", 600_000).catch((err) => ({ ok: false, error: String(err) }));
-    if (ok) return true;
+    // After a power cut the engine first goes through all its files, which can take minutes on an old disk.
+    const { ok, error, backup } = await ask("open", 60 * MINUTE).catch((err) => ({ ok: false, error: String(err) }));
+    if (!mainWindow) return false;
+    if (ok) {
+      if (existsSync(PUTTING_BACK)) await putLastBack();
+      return mainWindow != null;
+    }
     log(`[desktop] the books do not open: ${error}\n`);
     const choice = askAboutBooks(error, backup);
     child.kill("SIGKILL");
     await gone();
     if (choice === "close") return false;
-    if (choice === "back") await setBooksAside();
-    await startServer(log);
-    if (choice !== "back" || backup === null) continue;
-    const back = await ask("putBack", 600_000).catch((err) => ({ ok: false, error: String(err) }));
-    if (!back.ok) {
-      dialog.showErrorBox(PRODUCT_NAME, `${both(
-        "لم تُسترجع النسخة. الدفاتر الآن فارغة. اختر نسخة أخرى من الإعدادات.",
-        "The backup was not put back. The books are empty now. Choose another one in Settings.",
-      )}\n\n${back.error}`);
+    if (choice === "back") {
+      if (backup !== null) writeFileSync(PUTTING_BACK, backup?.name ?? "", { flush: true });
+      await setBooksAside();
     }
+    await startServer(log);
   }
 }
 
@@ -297,13 +340,13 @@ async function lastBackup() {
   // The day page keeps what was typed in the last moment.
   await mainWindow.webContents.executeJavaScript(`window.dispatchEvent(new Event("plant-closing"))`).catch(() => undefined);
   await wait(400);
-  return (await ask("backup", 180_000)).error;
+  return (await ask("backup", 3 * MINUTE)).error;
 }
 
 /** The server closes the books and ends by itself, so the next start has nothing to repair. */
 async function endServer() {
   const ended = gone();
-  await ask("end", 30_000).catch(() => undefined);
+  await ask("end", MINUTE / 2).catch(() => undefined);
   await Promise.race([ended, wait(5000)]);
 }
 

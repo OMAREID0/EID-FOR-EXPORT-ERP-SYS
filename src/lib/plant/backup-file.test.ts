@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { bringScansBack, backupState, listBackupFiles, newestFirst, readBackupFile, saveBackup, saveBeforeRestore } from "./backup-file.ts";
+import { bringScansBack, backupState, listBackupFiles, newestBooks, newestFirst, readBackupFile, saveBackup, saveBeforeRestore } from "./backup-file.ts";
 import { backupBooks, restoreBooks } from "./backup-tables.ts";
 import { postOpening } from "./posting.ts";
 import { makeTestDb } from "./test-db.ts";
@@ -81,6 +81,41 @@ describe("backup files", () => {
     assert.deepEqual([emptied.error, emptied.secondError], [null, null]);
     saveBackup(dump, here, { now: new Date(2026, 4, 20, 9, 0, 0) });
     assert.deepEqual(listBackupFiles(place.second).map((f) => f.at.slice(5, 10)), ["05-20", "03-11"]);
+  });
+
+  it("does not call books empty that somebody typed in, also before anything was posted", async () => {
+    const { place, root } = folders();
+    const { q } = await makeTestDb();
+    const at = (d: number) => ({ now: new Date(2026, 2, d, 20, 0, 0) });
+    const dump = async () => (await backupBooks(q)) as Record<string, unknown>;
+    saveBackup(await dump(), place, at(1));
+    // An evening of names and of the first page. Nothing is posted.
+    await q(`insert into workers (name, base_daily_rate) values ('Ali', 200)`);
+    const evening = await dump();
+    saveBackup(evening, place, at(2));
+    assert.deepEqual(listBackupFiles(place.folder).map((f) => f.until), ["", null]);
+    assert.equal(newestBooks(place.folder)!.name, "erp-20260302-200000-typed.json.gz");
+    for (const typed of [`update company_settings set opening_page = '{"draft": null}'`, `update dated_rates set from_date = '2026-03-01' where id = 1`]) {
+      const other = await makeTestDb();
+      await other.q(typed);
+      assert.match(saveBackup((await backupBooks(other.q)) as Record<string, unknown>, { ...place, folder: join(root, "b"), second: "" }).file!, /typed/);
+    }
+    // A new PC where he adds a name before he looks at the stick. His evening stays the newest file on it.
+    const here = { folder: join(root, "new", "backups"), second: place.second, scans: join(root, "new", "scans") };
+    for (const d of [3, 4]) assert.match(saveBackup(evening, here, at(d)).secondError!, /still empty/);
+    // The books come back from the stick, and go on there.
+    assert.equal(saveBackup(evening, here, { ...at(5), putBack: true }).secondError, null);
+    assert.equal(saveBackup(evening, here, at(6)).secondError, null);
+  });
+
+  it("finds the newest file that can be read", async () => {
+    const { place } = folders();
+    const { dump } = await books();
+    const [older, newer] = [20, 28].map((d) => saveBackup(dump, place, { now: new Date(2026, 2, d, 20, 0, 0) }).file!);
+    assert.equal(newestBooks(place.folder)!.name, newer);
+    const path = join(place.folder, newer!);
+    writeFileSync(path, readFileSync(path).subarray(0, 400));
+    assert.equal(newestBooks(place.folder)!.name, older);
   });
 
   it("does not take another file for the books", async () => {

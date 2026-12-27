@@ -17,7 +17,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { assertBackupChecksum } from "./backup-tables.ts";
+import { assertBackupChecksum, MOVEMENT_TABLES } from "./backup-tables.ts";
 import { PlantError } from "./errors.ts";
 
 type Dump = Record<string, unknown>;
@@ -39,7 +39,7 @@ const STATE_FILE = "last-backup.json";
 const SCANS = "container-files";
 /** erp-20260311-210000-to-20260310.json.gz: when it was saved, and the last day in the books. */
 const NAME =
-  /^erp-(\d{4})(\d{2})(\d{2})-?(\d{2})(\d{2})(\d{2})(-\d+)?(?:-to-(\d{4})(\d{2})(\d{2})|(-empty))?(-before-restore)?\.json(\.gz)?$/;
+  /^erp-(\d{4})(\d{2})(\d{2})-?(\d{2})(\d{2})(\d{2})(-\d+)?(?:-to-(\d{4})(\d{2})(\d{2})|(-typed)|(-empty))?(-before-restore)?\.json(\.gz)?$/;
 /** Every file of this many days is kept, and after that the last one of each month. */
 const KEEP_DAYS = 30;
 
@@ -104,13 +104,13 @@ export type BackupFile = {
   name: string;
   at: string;
   size: number;
-  /** The last day in the books. Null when nothing was posted yet, and left out by an older program. */
+  /** The last day in the books. "" when nothing was posted yet, null when nobody typed anything, and left out by an older program. */
   until?: string | null;
 };
 
 function readName(name: string): Omit<BackupFile, "size"> {
   const m = NAME.exec(name)!;
-  const until = m[11] ? null : m[8] ? `${m[8]}-${m[9]}-${m[10]}` : undefined;
+  const until = m[8] ? `${m[8]}-${m[9]}-${m[10]}` : m[11] ? "" : m[12] ? null : undefined;
   return { name, at: `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}`, until };
 }
 /** Files of the same second are numbered: none, 1, 2. */
@@ -133,7 +133,17 @@ export function listBackupFiles(folder: string): BackupFile[] {
   }
 }
 
-const holdsBooks = (folder: string) => listBackupFiles(folder).some((f) => f.until !== null);
+/** The newest file that somebody typed something in, and that can be read. */
+export function newestBooks(folder: string): BackupFile | null {
+  const isWhole = (file: BackupFile) => {
+    try {
+      return Boolean(readBackupFile(folder, file.name));
+    } catch {
+      return false;
+    }
+  };
+  return listBackupFiles(folder).find((file) => file.until !== null && isWhole(file)) ?? null;
+}
 
 /** Read a file of the backups folder and check its seal. */
 export function readBackupFile(folder: string, name: string): Dump {
@@ -209,11 +219,22 @@ function lastDay(dump: Dump): string {
   return last;
 }
 
+/** A name, a price, a page that waits. New books hold only what the program brings. */
+function isTyped(dump: Dump): boolean {
+  const rows = (table: string) => (dump[table] ?? []) as Record<string, unknown>[];
+  return (
+    rows("company_settings").some((row) => row.opening_page != null) ||
+    rows("dated_rates").some((row) => String(row.from_date) > "2000-01-01") ||
+    MOVEMENT_TABLES.some((table) => table !== "company_settings" && table !== "bag_types" && rows(table).some((row) => !row.walk_in))
+  );
+}
+
 /** Write the books into a folder, and read the file back. Returns its name. */
 function writeBooks(dump: Dump, folder: string, stamp: string, ending = ""): string {
   const day = lastDay(dump);
   const turn = readdirSync(folder).filter((name) => NAME.test(name) && name.startsWith(`erp-${stamp}`)).length;
-  const name = `erp-${stamp}${turn ? `-${turn}` : ""}${day ? `-to-${day.replaceAll("-", "")}` : "-empty"}${ending}.json.gz`;
+  const holds = day ? `-to-${day.replaceAll("-", "")}` : isTyped(dump) ? "-typed" : "-empty";
+  const name = `erp-${stamp}${turn ? `-${turn}` : ""}${holds}${ending}.json.gz`;
   writeWhole(join(folder, name), gzipSync(JSON.stringify(dump)));
   if (readBackupFile(folder, name).checksum !== dump.checksum) {
     throw new PlantError("BACKUP_COPY", `The backup in ${folder} is not the same as the books.`);
@@ -241,6 +262,13 @@ function holds(folder: string, file: string | null, dump: Dump): boolean {
   }
 }
 
+export type SaveOptions = {
+  now?: Date;
+  onlyIfChanged?: boolean;
+  /** They were put back from a file a moment ago. */
+  putBack?: boolean;
+};
+
 /**
  * Save the books on this PC, and then in the second folder. Each one is tried whatever happens
  * to the other. The answer says how it went, and Home shows it. When the books did not change
@@ -249,7 +277,7 @@ function holds(folder: string, file: string | null, dump: Dump): boolean {
 export function saveBackup(
   dump: Dump,
   place: BackupPlace,
-  options: { now?: Date; onlyIfChanged?: boolean } = {},
+  options: SaveOptions = {},
 ): BackupState {
   const now = options.now ?? new Date();
   const old = backupState(place.folder);
@@ -268,8 +296,8 @@ export function saveBackup(
   if (place.second) {
     try {
       if (!existsSync(place.second)) throw new PlantError("BACKUP_FOLDER", `The second backup folder is not there: ${place.second}`);
-      // A new PC: the books of the factory are in that folder, and the ones here are still empty.
-      if (!lastDay(dump) && holdsBooks(place.second) && !holdsBooks(place.folder)) {
+      // A new PC: the books of the factory are in that folder, and nothing is posted here yet.
+      if (!options.putBack && !old.secondAt && !lastDay(dump) && listBackupFiles(place.second).some((f) => f.until !== null)) {
         throw new PlantError("BACKUP_EMPTY", `The books here are still empty, so the files in ${place.second} were left as they are. To go on with them, restore one from the list.`);
       }
       saveIn(place.second);

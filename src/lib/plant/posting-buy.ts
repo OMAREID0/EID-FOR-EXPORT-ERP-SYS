@@ -268,6 +268,9 @@ async function deliveryLots(q: Q, deliveryId: number): Promise<WoodLot[]> {
   );
 }
 
+const moreWasUsed = (used: bigint, users: string) =>
+  `${Number(formatTons(used))} tons of it were already used by ${users}. When that is wrong too, cancel the load first.`;
+
 /** "kiln run 12 (3.2 tons), count of 2026-03-05 (1 ton)" */
 async function usersOfWood(q: Q, lotIds: number[]): Promise<string> {
   const rows = await q<{ who: string; tons: string }>(
@@ -421,7 +424,7 @@ export async function correctUsedDelivery(
   for (const [i, lot] of lots.entries()) {
     const used = tons(lot.tons_original) - tons(lot.tons_remaining);
     if (d.parts[i]!.tons < used) {
-      throw new PlantError("STOCK_USED", `${Number(formatTons(used))} tons of it were already used by ${users}.`);
+      throw new PlantError("STOCK_USED", moreWasUsed(used, users));
     }
   }
 
@@ -537,9 +540,8 @@ export async function recostFirstWood(
   );
   const used = tons(lot.made) - tons(lot.left);
   if (to.tons < used) {
-    throw new PlantError("STOCK_USED", `${Number(formatTons(used))} tons of it were already used by ${await usersOfWood(q, [lotId])}.`);
+    throw new PlantError("STOCK_USED", moreWasUsed(used, await usersOfWood(q, [lotId])));
   }
-  const was = (await woodOfFirstDay(q, lot.wood_type_id))?.price;
   const { source, reason } = entry;
   const done = await recostWood(q, source, { id: lotId, woodTypeId: lot.wood_type_id }, {
     left: to.tons - used, cost: to.value, price: to.price, ofTons: (found) => divAway(to.value * found, to.tons),
@@ -548,17 +550,19 @@ export async function recostFirstWood(
     lotId, formatCents(to.price), formatTons(to.tons), formatTons(to.tons - used), done.here.toString(),
   ]);
   await postCostChange(q, { source, lines: done.lines, from: ACCOUNTS.WoodInventory, moved: done.moved, memo: reason });
-  const now = (await woodOfFirstDay(q, lot.wood_type_id))?.price;
-  if (!was || !now || was === now) return;
-  // A price that he typed himself for the wood he found stays.
-  const found = await q<{ id: number; wood_type_id: number; left: string }>(
-    `select id, wood_type_id, tons_remaining::text as left from wood_lots
-      where wood_type_id = $1 and origin = 'Count' and priced_from is null and cancelled_on is null and unit_cost = $2::numeric
-      order by id for update`,
-    [lot.wood_type_id, was],
+  await repriceLikeFirstDay(q, { ...source, reason });
+}
+
+/** The wood that was found before the first truck, after a pile of the first day came, went or got another price. */
+export async function repriceLikeFirstDay(q: Q, entry: { docDate: string; createdBy: string; reason: string }) {
+  const found = await q<{ id: number; wood_type_id: number; left: string; was: string }>(
+    `select id, wood_type_id, tons_remaining::text as left, unit_cost::text as was
+       from wood_lots where like_first_day and cancelled_on is null order by id for update`,
   );
-  for (const row of found) {
-    await recostFound(q, row, { ...source, reason }, { price: money(now), ofTons: (part) => tonsTimesPrice(part, money(now)) });
+  for (const lot of found) {
+    const now = (await woodOfFirstDay(q, lot.wood_type_id))?.price;
+    if (!now || money(now) === money(lot.was)) continue;
+    await recostFound(q, lot, entry, { price: money(now), ofTons: (part) => tonsTimesPrice(part, money(now)) });
   }
 }
 

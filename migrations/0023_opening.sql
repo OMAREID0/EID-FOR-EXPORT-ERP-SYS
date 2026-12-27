@@ -28,6 +28,9 @@ alter table charcoal_lots drop constraint if exists charcoal_lots_origin_chk;
 alter table charcoal_lots add constraint charcoal_lots_origin_chk
   check (origin in ('Kiln', 'Purchase', 'Preparation', 'Sift', 'Opening'));
 
+-- Wood that a count found before the first truck costs like the piles of the first day, and follows them.
+alter table wood_lots add column if not exists like_first_day boolean not null default false;
+
 -- The page is kept as it was typed, also after it is posted.
 alter table company_settings add column if not exists opening_page jsonb;
 

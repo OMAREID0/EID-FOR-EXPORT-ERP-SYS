@@ -22,6 +22,7 @@ import {
   postWoodDelivery,
   purchaseIsUsed,
   repriceFoundWood,
+  repriceLikeFirstDay,
   reverseCharcoalPurchase,
   reverseWoodDelivery,
   takeBackPurchaseCost,
@@ -239,6 +240,7 @@ async function takeBackOpeningItem(q: Q, args: TakeBack) {
     await takeBackOpeningBags(q, { ...args, documentId: args.id, itemId: item.ref_id, quantity: Number(item.quantity), value });
   }
   await reverseEntries(q, { ...args, sourceType: "OpeningStock", sourceId: args.id });
+  await repriceLikeFirstDay(q, args);
 }
 
 type Posted = { id: number };

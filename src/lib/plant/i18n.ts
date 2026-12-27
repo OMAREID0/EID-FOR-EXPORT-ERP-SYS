@@ -867,6 +867,7 @@ export const DICT = {
     boxIsWrong: "This is not right.",
     howOldNow: "How old is it now",
     booksFault: "A check of the books failed: {list}. See the checks in Settings. The last backup from before it may be needed.",
+    nothingPosted: "Nothing posted yet",
   },
   ar: {
     app: "eid erp",
@@ -1734,6 +1735,7 @@ export const DICT = {
     boxIsWrong: "هذه القيمة غير صحيحة.",
     howOldNow: "عمره الآن",
     booksFault: "فشل فحص من فحوص الدفاتر: {list}. راجع الفحوص في الإعدادات. قد تحتاج إلى استرجاع آخر نسخة قبل ذلك.",
+    nothingPosted: "لم يُرحّل شيء بعد",
   },
 } as const;
 

@@ -179,8 +179,8 @@ export async function settleWoodPile(
       q,
       `insert into wood_lots
         (wood_type_id, unit_cost, tons_original, tons_remaining, doc_date, cut_date, stage, ready_on,
-         value_piastres, origin, priced_from)
-       values ($1,$2,$3,$3,$4,$5,'Ready',$4,$6,'Count',$7) returning id`,
+         value_piastres, origin, priced_from, like_first_day)
+       values ($1,$2,$3,$3,$4,$5,'Ready',$4,$6,'Count',$7,$8) returning id`,
       [
         args.woodTypeId,
         formatCents(price),
@@ -189,6 +189,7 @@ export async function settleWoodPile(
         (last?.cut_date ?? had?.cut)?.slice(0, 10) ?? args.docDate,
         value.toString(),
         last?.id ?? null,
+        !last && !args.pricePerTon?.trim(),
       ],
     );
     lines.push({ lotId: lot.id, tons: rest, value });

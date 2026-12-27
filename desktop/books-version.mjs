@@ -54,7 +54,8 @@ function copyFolder(from, to) {
   }
 }
 
-function stamp(now) {
+/** 20261227-200000, in the time of this PC. */
+export function stamp(now) {
   const z = (n) => String(n).padStart(2, "0");
   return `${now.getFullYear()}${z(now.getMonth() + 1)}${z(now.getDate())}-${z(now.getHours())}${z(now.getMinutes())}${z(now.getSeconds())}`;
 }

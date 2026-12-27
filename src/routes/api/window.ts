@@ -16,7 +16,7 @@ const ANSWERS: Record<string, () => Promise<object>> = {
     return { ok: true };
   },
   /** The last backup in the place of books that did not open. */
-  putBack: () => putLastBack().then(() => ({ ok: true }), (e) => ({ ok: false, error: reason(e) })),
+  putBack: () => putLastBack().then((backup) => ({ ok: true, backup }), (e) => ({ ok: false, error: reason(e) })),
 };
 
 /**

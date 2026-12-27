@@ -1,5 +1,6 @@
-/** A power cut: only the files that the engine asked for are on the disk, and nothing else it wrote. */
+/** A power cut: only the files that the engine asked for are on the disk, and nothing else it wrote. And a disk that fails. */
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs, { copyFileSync, cpSync, mkdtempSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -41,5 +42,32 @@ describe("books on the disk", () => {
     assert.deepEqual(rows, [{ lines: 800, changed: 500 }]);
     await after.close();
     await books.close();
+  });
+
+  it("end the program when the disk refuses, and are whole at the next start", async () => {
+    const folder = join(mkdtempSync(join(tmpdir(), "plant-disk-")), "books");
+    const books = await openBooks(folder);
+    await books.exec("create table lines (n int)");
+    await books.close();
+    // An engine that goes on after this turns in a circle for ever.
+    const program = `
+      import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+      const { fsyncSync } = fs; let broken = false;
+      fs.fsyncSync = (file) => { if (broken) throw Object.assign(new Error("i/o error"), { code: "EIO" }); fsyncSync(file); };
+      syncBuiltinESMExports();
+      const { openBooks } = await import(${JSON.stringify(new URL("./open-books.ts", import.meta.url).href)});
+      const books = await openBooks(${JSON.stringify(folder)});
+      await books.exec("insert into lines values (1)");
+      broken = true;
+      await books.exec("insert into lines values (2)").catch(() => undefined);
+      await books.query("select 1");
+      process.exit(0);`;
+    const ran = spawnSync(process.execPath, ["--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", program], { encoding: "utf8", timeout: 60_000 });
+    assert.equal(ran.status, 1, ran.stderr);
+    assert.match(ran.stderr, /the disk refused .*pg_wal/);
+    const again = await openBooks(folder);
+    const { rows } = await again.query<{ n: number }>("select min(n) as n from lines");
+    assert.deepEqual(rows, [{ n: 1 }]);
+    await again.close();
   });
 });
