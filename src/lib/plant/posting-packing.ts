@@ -8,6 +8,7 @@ import { assertDocumentDate } from "./dates.ts";
 import { PlantError } from "./errors.ts";
 import { type CountedOn, addSharedCostToRun, matchDay, signedLine } from "./late-cost.ts";
 import { postSupplierPayment } from "./posting-buy.ts";
+import { storeWasCounted } from "./posting-ops.ts";
 import {
   type JournalLine,
   type Q,
@@ -164,7 +165,7 @@ export async function buyPacking(q: Q, args: PackingPurchaseArgs) {
   const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
   if (nonce) {
     const replay = await findNonceId(q, "packing_purchases", nonce);
-    if (replay != null) return { id: replay };
+    if (replay != null) return { id: replay, countAgain: false };
   }
   assertDocumentDate(args.docDate);
   const { quantity, total, supplierId } = readPurchase(args);
@@ -211,7 +212,7 @@ export async function buyPacking(q: Q, args: PackingPurchaseArgs) {
       packingPurchaseId: row.id,
     });
   }
-  return { id: row.id };
+  return { id: row.id, countAgain: await storeWasCounted(q, args.docDate, { itemId: item.id }) };
 }
 
 type PurchaseEntry = { docDate: string; createdBy: string; reason: string };
@@ -269,7 +270,10 @@ export async function correctPackingPurchase(
   }
   const item = await loadItem(q, p.itemId);
   if (item.quantity + next.quantity < p.quantity) {
-    throw new PlantError("STOCK_USED", `${p.quantity - item.quantity} of these bags were already used.`);
+    throw new PlantError(
+      "STOCK_USED",
+      `${p.quantity - item.quantity} of these bags were already used. Keep the number ${p.quantity} and correct the amount instead: the cost is right then.`,
+    );
   }
   await reversePurchaseEntries(q, id, back);
   // The new bags come in first, so the stock never passes below zero.
@@ -278,12 +282,7 @@ export async function correctPackingPurchase(
   await moveItem(q, source, { itemId: item.id, kind: "Reversal", quantity: -p.quantity, value: -p.total });
   await revalueItem(q, item.id, back);
   // A count since then found the difference already. With the right number typed it would be there twice.
-  const [counted] = await q(
-    `select 1 from packing_moves c join packing_purchases p on p.id = $2
-      where c.item_id = $1 and c.kind = 'Count' and c.doc_date >= p.doc_date limit 1`,
-    [item.id, id],
-  );
-  return { ...made, countAgain: next.quantity !== p.quantity && counted !== undefined };
+  return { ...made, countAgain: made.countAgain && next.quantity !== p.quantity };
 }
 
 async function loadPurchase(q: Q, id: number) {

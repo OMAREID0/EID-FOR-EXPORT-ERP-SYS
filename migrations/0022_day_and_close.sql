@@ -93,6 +93,11 @@ begin
 end;
 $$;
 
+-- "25.000 kg" is a bag of 25 kg.
+update bag_types
+   set name_en = regexp_replace(regexp_replace(name_en, '^(\d+)\.0+ kg$', '\1 kg'), '^(\d+\.\d*[1-9])0+ kg$', '\1 kg'),
+       name_ar = regexp_replace(regexp_replace(name_ar, '^(\d+)\.0+ كجم$', '\1 كجم'), '^(\d+\.\d*[1-9])0+ كجم$', '\1 كجم');
+
 -- The owner's income tax payment sits with his other money moves.
 alter table owner_moves drop constraint if exists owner_moves_direction_check;
 alter table owner_moves add constraint owner_moves_direction_check check (direction in ('Took', 'PutIn', 'Tax'));

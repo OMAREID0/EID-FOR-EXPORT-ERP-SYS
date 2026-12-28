@@ -3,7 +3,6 @@
  * the file and the scanned papers are copied there too, then read back and checked. A cloud
  * program can watch that folder, or it can be a USB disk.
  */
-import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -42,8 +41,6 @@ const NAME =
   /^erp-(\d{4})(\d{2})(\d{2})-?(\d{2})(\d{2})(\d{2})(-\d+)?(?:-to-(\d{4})(\d{2})(\d{2})|(-typed)|(-empty))?(-before-restore)?\.json(\.gz)?$/;
 /** Every file of this many days is kept, and after that the last one of each month. */
 const KEEP_DAYS = 30;
-
-const hashOf = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
 export function backupState(folder: string): BackupState {
   try {
@@ -170,15 +167,24 @@ function removeOldFiles(folder: string, now: Date) {
   }
 }
 
-/** Copy one file and make sure the copy is the same. Another file under that name is kept aside. */
+const holdsPaper = (file: string, paper: Buffer) => {
+  try {
+    return readFileSync(file).equals(paper);
+  } catch {
+    return false;
+  }
+};
+
+/** Copy one paper and make sure the copy is the same. Another file under that name is kept aside. */
 function copyScan(from: string, to: string, stamp: string) {
+  const paper = readFileSync(from);
   if (existsSync(to)) {
-    if (statSync(to).size === statSync(from).size && hashOf(to) === hashOf(from)) return;
+    if (holdsPaper(to, paper)) return;
     renameWhenFree(to, `${to}.${stamp}`);
   }
   mkdirSync(dirname(to), { recursive: true });
-  writeFileSync(to, readFileSync(from), { flush: true });
-  if (hashOf(to) !== hashOf(from)) throw new PlantError("BACKUP_COPY", `The copy of ${from} is not the same as the paper.`);
+  writeWhole(to, paper);
+  if (!holdsPaper(to, paper)) throw new PlantError("BACKUP_COPY", `The copy of ${from} is not the same as the paper.`);
 }
 
 type ScanRow = { shipment_id: number; stored_name: string };
@@ -188,20 +194,28 @@ const scansOf = (dump: Dump) => (dump.export_container_files ?? []) as ScanRow[]
  * Scans are never changed after they are saved, so the ones already copied are only looked at. One
  * that is only in the second folder comes back: the books were put back on a new PC without it.
  */
-function copyNewScans(dump: Dump, from: string, to: string, stamp: string): string[] {
+function copyNewScans(dump: Dump, from: string, to: string, stamp: string) {
   const lost: string[] = [];
+  const failed: string[] = [];
   for (const row of scansOf(dump)) {
     const place = [String(row.shipment_id), row.stored_name] as const;
     const source = join(from, ...place);
     const target = join(to, ...place);
-    if (!existsSync(source)) {
-      if (existsSync(target)) copyScan(target, source, stamp);
-      else lost.push(place.join("/"));
-    } else if (!existsSync(target) || statSync(target).size !== statSync(source).size) {
-      copyScan(source, target, stamp);
+    try {
+      if (!existsSync(source)) {
+        if (existsSync(target)) copyScan(target, source, stamp);
+        else lost.push(place.join("/"));
+      } else if (!existsSync(target) || statSync(target).size !== statSync(source).size) {
+        copyScan(source, target, stamp);
+      }
+    } catch (e) {
+      // Without room the next one fails too.
+      if ((e as NodeJS.ErrnoException).code === "ENOSPC") throw e;
+      console.error("[plant] scanned paper:", e);
+      failed.push(place.join("/"));
     }
   }
-  return lost;
+  return { lost, failed };
 }
 
 export type BackupPlace = {
@@ -301,9 +315,10 @@ export function saveBackup(
         throw new PlantError("BACKUP_EMPTY", `The books here are still empty, so the files in ${place.second} were left as they are. To go on with them, restore one from the list.`);
       }
       saveIn(place.second);
-      const lost = copyNewScans(dump, place.scans, join(place.second, SCANS), stampOf(now));
+      const { lost, failed } = copyNewScans(dump, place.scans, join(place.second, SCANS), stampOf(now));
       // The books are there. A paper that is lost for good must not look like a backup that never works.
       state.secondAt = now.toISOString();
+      if (failed.length) throw new PlantError("BACKUP_SCANS", `Scanned papers could not be copied: ${failed.join(", ")}`);
       if (lost.length) throw new PlantError("BACKUP_SCANS", `Scanned papers are missing on this PC: ${lost.join(", ")}`);
     } catch (e) {
       state.secondError = whyNot(e, place.second);
@@ -318,14 +333,24 @@ export function saveBeforeRestore(dump: Dump, folder: string, now = new Date()):
   return writeBooks(dump, folder, stampOf(now), "-before-restore");
 }
 
-/** The scans of a restored file, from the folders that may have them. Returns the ones that are nowhere. */
+/**
+ * The scans of a restored file, from the folders that may have them. Returns the ones that are
+ * nowhere. The books are back already, so a paper that cannot be read never stops this.
+ */
 export function bringScansBack(dump: Dump, folders: string[], scans: string, now = new Date()): string[] {
   const lost: string[] = [];
   for (const row of scansOf(dump)) {
     const place = [String(row.shipment_id), row.stored_name] as const;
-    const source = folders.map((folder) => join(folder, SCANS, ...place)).find((file) => existsSync(file));
-    if (source) copyScan(source, join(scans, ...place), stampOf(now));
-    else if (!existsSync(join(scans, ...place))) lost.push(place.join("/"));
+    const target = join(scans, ...place);
+    for (const source of folders.map((folder) => join(folder, SCANS, ...place)).filter((file) => existsSync(file))) {
+      try {
+        copyScan(source, target, stampOf(now));
+        break;
+      } catch (e) {
+        console.error("[plant] scanned paper:", e);
+      }
+    }
+    if (!existsSync(target)) lost.push(place.join("/"));
   }
   return lost;
 }

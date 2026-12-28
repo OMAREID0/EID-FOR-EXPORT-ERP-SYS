@@ -304,6 +304,26 @@ describe("correcting a truck of wood after it was burned", () => {
     await assertBooksSurviveBackup(b.q);
   });
 
+  it("knows that wood a count missed never came, also after that month was closed", async () => {
+    const b = await books();
+    const { id } = await postWoodDelivery(b.q, truck(b, { weightTons: "12" }));
+    await run(b, "9");
+    const count = (docDate: string, tonsCounted: string) => settleWoodPile(b.q, { ...by, docDate, woodTypeId: b.lemon, tonsCounted });
+    await count("2026-03-20", "0.5");
+    const fixed = await correctWoodDelivery(b.q, id, truck(b, { weightTons: "11" }));
+    // 11 came, 9 are burned, and he saw half a ton.
+    assert.equal(fixed.countAgain, false);
+    assert.deepEqual([await accountBalance(b.q, A.WoodVariance), await accountBalance(b.q, A.WoodInventory)], [1_500_00n, 500_00n]);
+    await b.closeMarch();
+    const before = await b.net(march);
+    const again = await correctWoodDelivery(b.q, fixed.id, truck(b, { weightTons: "10" }));
+    assert.equal(again.countAgain, false);
+    assert.deepEqual([await accountBalance(b.q, A.WoodVariance), await accountBalance(b.q, A.WoodInventory)], [500_00n, 500_00n]);
+    assert.deepEqual([await b.net(march), await b.net(april)], [before, 1_000_00n]);
+    await assertRefused(b.q, () => correctWoodDelivery(b.q, again.id, truck(b, { weightTons: "8" })), "STOCK_USED", "Keep the 10000 kg and type the price 0.80 instead");
+    await assertBooksSurviveBackup(b.q);
+  });
+
   it("asks for a new count when the pile was counted after the truck came", async () => {
     const b = await books();
     const { id } = await postWoodDelivery(b.q, truck(b));
@@ -376,13 +396,36 @@ describe("a purchase that was counted and then corrected", () => {
     const { id } = await postCharcoalPurchase(b.q, buy(90));
     await count();
     const priced = await correctCharcoalPurchase(b.q, id, buy(90, "110"));
-    assert.equal("countAgain" in priced && priced.countAgain, false);
+    assert.equal(priced.countAgain, false);
     const made = await correctCharcoalPurchase(b.q, priced.id, buy(100));
-    assert.equal("countAgain" in made && made.countAgain, true);
+    assert.equal(made.countAgain, true);
     await count();
     const [store] = await b.q(`select sum(bags_remaining)::float8 as bags, sum(value_piastres)::text as value from charcoal_lots`);
     assert.deepEqual(store, { bags: 100, value: "1000000" });
     assert.equal(await b.net(), 0n);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("knows that bags a count missed never came, also after that month was closed", async () => {
+    const b = await books();
+    const buy = (bags: number) => ({
+      ...by, docDate: "2026-03-05", supplierId: b.s1, gradeId: b.grade, bagWeightKg: "20", bags, pricePerBag: "100", paymentMethod: "CreditOnAccount" as const,
+    });
+    const { id } = await postCharcoalPurchase(b.q, buy(120));
+    await postSale(b.q, sale(b, { quantityBags: 90 }));
+    await countCharcoal(b.q, { docDate: "2026-03-20", gradeId: b.grade, bagWeightKg: "20", counted: "8", userId: "test", role: "Admin" });
+    // A price that came right later lies on the counted bags too, and goes back with them.
+    const priced = await correctCharcoalPurchase(b.q, id, { ...buy(120), pricePerBag: "90" });
+    const fixed = await correctCharcoalPurchase(b.q, priced.id, buy(110));
+    assert.equal(fixed.countAgain, false);
+    assert.deepEqual([await accountBalance(b.q, A.StockCount), await accountBalance(b.q, A.CharcoalInventory)], [1_200_00n, 800_00n]);
+    await b.closeMarch();
+    const before = await b.net(march);
+    const again = await correctCharcoalPurchase(b.q, fixed.id, buy(100));
+    assert.equal(again.countAgain, false);
+    assert.deepEqual([await accountBalance(b.q, A.StockCount), await accountBalance(b.q, A.CharcoalInventory)], [200_00n, 800_00n]);
+    assert.deepEqual([await b.net(march), await b.net(april)], [before, 1_000_00n]);
+    await assertRefused(b.q, () => correctCharcoalPurchase(b.q, again.id, buy(80)), "STOCK_USED", "Keep the number 100 and type the price 80 instead");
     await assertBooksSurviveBackup(b.q);
   });
 
@@ -396,9 +439,9 @@ describe("a purchase that was counted and then corrected", () => {
     const { id } = await buyPacking(b.q, buy(500));
     await count();
     const priced = await correctPacking(b.q, id, buy(500, "3000"));
-    assert.equal("countAgain" in priced && priced.countAgain, false);
+    assert.equal(priced.countAgain, false);
     const made = await correctPacking(b.q, priced.id, buy(400));
-    assert.equal("countAgain" in made && made.countAgain, true);
+    assert.equal(made.countAgain, true);
     await count();
     assert.deepEqual(await b.q(`select quantity, value_piastres::text as value from packing_items`), [{ quantity: 400, value: "400000" }]);
     assert.equal(await b.net(), 0n);

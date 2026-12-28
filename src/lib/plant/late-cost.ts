@@ -425,14 +425,15 @@ export async function addSharedCostToRun(
 export async function returnLateCosts(
   q: Q,
   source: CostSource & { reason: string },
-  taker: { saleId?: number; shipmentId?: number; countsOfLots?: number[] },
+  taker: { saleId?: number; shipmentId?: number; countsOfLots?: number[]; countedOn?: string },
 ): Promise<Cents> {
   const rows = await q<{ id: number; lot_id: number; amount: string; internal: string; account: string }>(
     `update late_costs set returned = true, expensed = false
       where not returned
-        and (sale_id = $1 or shipment_id = $2 or (adjustment_id is not null and lot_id = any($3::int[])))
+        and (sale_id = $1 or shipment_id = $2
+             or adjustment_id in (select id from inventory_adjustments where lot_id = any($3::int[]) and ($4::date is null or doc_date = $4)))
       returning id, lot_id, amount_piastres::text as amount, internal_piastres::text as internal, asset_account as account`,
-    [taker.saleId ?? null, taker.shipmentId ?? null, taker.countsOfLots ?? []],
+    [taker.saleId ?? null, taker.shipmentId ?? null, taker.countsOfLots ?? [], taker.countedOn ?? null],
   );
   let waited = 0n;
   for (const row of rows) {
@@ -451,17 +452,18 @@ export async function returnLateCosts(
   return waited;
 }
 
-/** Bags that a count missed or found come back to their lots, each on the day of its count. */
-export async function undoCounts(q: Q, lotIds: number[], source: CostSource & { reason: string }) {
-  await returnLateCosts(q, source, { countsOfLots: lotIds });
+/** Bags that a count missed or found come back to their lots, each on the day of its count. `day` picks one count. */
+export async function undoCounts(q: Q, lotIds: number[], source: CostSource & { reason: string }, day?: string) {
+  await returnLateCosts(q, source, { countsOfLots: lotIds, countedOn: day });
   const counts = await q<{ id: number; lot_id: number; day: string; bags: string; cost: string; internal: string }>(
     `select a.id, a.lot_id, a.doc_date::text as day, m.bags::text as bags, m.cost::text as cost, m.internal::text as internal
        from inventory_adjustments a
        cross join lateral (select coalesce(sum(bags), 0) as bags, coalesce(sum(cost_piastres), 0) as cost,
                                   coalesce(sum(internal_piastres), 0) as internal
                              from internal_moves where source_type = 'Adjustment' and source_id = a.id) m
-      where a.lot_id = any($1::int[]) and a.reversed_on is null and m.bags = a.bags_delta order by a.id`,
-    [lotIds],
+      where a.lot_id = any($1::int[]) and a.reversed_on is null and m.bags = a.bags_delta
+        and ($2::date is null or a.doc_date = $2) order by a.id`,
+    [lotIds, day ?? null],
   );
   for (const count of counts) {
     const on = await correctionDay(q, count.day.slice(0, 10));

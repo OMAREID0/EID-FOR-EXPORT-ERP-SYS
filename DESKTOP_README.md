@@ -21,6 +21,8 @@ It needs a 64-bit Windows 10 or later. **Settings, System, About** of Windows sa
 
 This page is there until the first month is closed. Until then something you forgot can be added, and a wrong amount, weight or price can be corrected (تصحيح) although some of it was used since.
 
+**A container that was open on that day** has no line there. Add what was spent on it to the money of the vault, and its charcoal to the charcoal of the store. After the books are started, make it on the **Export** page (التصدير) and type its costs from the vault on that same day. The vault is right again, and so is the profit of the container.
+
 ## Every evening
 
 Open the **Day page** (اليومية), type the notebooks, **Check the day** (مراجعة اليوم), then **Post the day** (ترحيل اليوم). All lines go into the books, or none does and the program says which line is wrong. A page that is not posted is kept. Mark a day without work with **No work on this day** (لا عمل في هذا اليوم).

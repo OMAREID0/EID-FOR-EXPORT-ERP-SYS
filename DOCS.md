@@ -83,6 +83,8 @@ Everything a container costs waits in 1420 until its invoice, so the profit fall
 
 **Correct** takes the document back in full and posts a new one in its place. The new one keeps the number, the day and the notebook page. A price that was put right follows the goods: from the wood into the kilns, the store, sorting, sales, containers and counts, each in its own month.
 
+When less wood or fewer bags came than was typed, a count has missed what never was there. That goes first, so the pile stays as it was counted. What was burned or sold cannot get less. When the right weight is below that, the program names the price that gives the right cost on the weight that was typed.
+
 A document of a closed month is taken back and posted again on the first day of the oldest open month. Its profit is shown apart as a correction, with its tax, and does not change the markup of that month.
 
 ## Closing a month

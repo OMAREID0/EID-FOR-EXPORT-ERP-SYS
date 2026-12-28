@@ -522,9 +522,9 @@ export async function correctFirstBalance(q: Q, args: { id: number; amount: stri
  */
 export async function correctFirstStock(q: Q, args: { id: number; quantity: string; price: string; createdBy: string }) {
   await assertFirstMonthOpen(q);
-  const item = await one<{ kind: ItemKind; ref: number; value: string; quantity: string; type: number; grade: number; kg: string }>(
+  const item = await one<{ kind: ItemKind; ref: number; value: string; day: string; type: number; grade: number; kg: string }>(
     q,
-    `select i.kind, i.ref_id as ref, i.value::text as value, i.quantity::text as quantity, w.wood_type_id as type,
+    `select i.kind, i.ref_id as ref, i.value::text as value, i.doc_date::text as day, w.wood_type_id as type,
             c.grade_id as grade, c.bag_weight_kg::text as kg
        from opening_items i
        left join wood_lots w on i.kind = 'Wood' and w.id = i.ref_id
@@ -533,21 +533,25 @@ export async function correctFirstStock(q: Q, args: { id: number; quantity: stri
     [args.id],
   );
   if (item.kind !== "Wood" && item.kind !== "Charcoal") throw new PlantError("VALIDATION", "Cancel this line, and type it again.");
-  const { id } = await correctOpeningItem(q, args, async (t, entry) => {
+  const wood = item.kind === "Wood";
+  const day = item.day.slice(0, 10);
+  const counted = wood
+    ? ((await lastWoodCount(q, item.type))?.docDate ?? "") >= day
+    : await storeWasCounted(q, day, { gradeId: item.grade, bagWeightKg: item.kg });
+  const { id, moved } = await correctOpeningItem(q, args, async (t, entry) => {
     await reverseEntries(t, { ...entry, sourceType: "OpeningStock", sourceId: args.id });
     const by = { docDate: entry.docDate, createdBy: args.createdBy };
     const write = async (quantity: string, value: Cents, account: string) => {
       const id = await postItem(t, by, { kind: item.kind, refId: item.ref, quantity, value, account });
       return { id, source: { ...by, sourceType: "OpeningCorrection", sourceId: id }, reason: entry.reason };
     };
-    if (item.kind === "Wood") {
+    if (wood) {
       const [weight, price] = [parseTons(kgInputToTons(args.quantity)), parseCents(kgPriceToPerTon(args.price))];
       if (weight <= 0n) throw new PlantError("INVALID_QTY", "Weight must be greater than zero.");
       if (price < 0n) throw new PlantError("INVALID_AMOUNT", "Price cannot be negative.");
       const value = tonsTimesPrice(weight, price);
       const made = await write(formatTons(weight), value, ACCOUNTS.WoodInventory);
-      await recostFirstWood(t, item.ref, { tons: weight, price, value }, made);
-      return { id: made.id };
+      return { id: made.id, moved: await recostFirstWood(t, item.ref, { tons: weight, price, value }, made) };
     }
     const bags = parseBags3(args.quantity);
     if (bags <= 0n) throw new PlantError("INVALID_QTY", "Bags must be greater than zero.");
@@ -555,20 +559,11 @@ export async function correctFirstStock(q: Q, args: { id: number; quantity: stri
     const value = timesPrice(Number(quantity), parsePrice(args.price));
     if (value < 0n) throw new PlantError("INVALID_AMOUNT", "Price cannot be negative.");
     const made = await write(quantity, value, ACCOUNTS.CharcoalInventory);
-    await recostFirstCharcoal(t, item.ref, { bags, value }, { ...made, was: parseCents(item.value) });
-    return { id: made.id };
+    return { id: made.id, moved: await recostFirstCharcoal(t, item.ref, { bags, value }, { ...made, was: parseCents(item.value) }) };
   });
-  const field = item.kind === "Wood" ? "kg" : "quantity";
+  const field = wood ? "kg" : "quantity";
   await keepCorrected(q, `OpeningStock:${args.id}`, { doc: `OpeningStock:${id}`, [field]: args.quantity, price: args.price });
-  const [now] = await q<{ day: string; other: boolean }>(
-    `select doc_date::text as day, quantity <> $2::numeric as other from opening_items where id = $1`,
-    [id, item.quantity],
-  );
-  const day = now!.day.slice(0, 10);
-  const counted = item.kind === "Wood"
-    ? ((await lastWoodCount(q, item.type))?.docDate ?? "") >= day
-    : await storeWasCounted(q, day, { gradeId: item.grade, bagWeightKg: item.kg });
-  return { id, said: now!.other && counted ? (item.kind === "Wood" ? ("countAgain" as const) : ("countStoreAgain" as const)) : null };
+  return { id, said: moved && counted ? (wood ? ("countAgain" as const) : ("countStoreAgain" as const)) : null };
 }
 
 type Side = { code: string; ar: string; amount: string };

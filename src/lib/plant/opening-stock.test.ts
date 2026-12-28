@@ -394,6 +394,66 @@ describe("starting the books", () => {
     await assertBooksSurviveBackup(b.q);
   });
 
+  it("knows that wood and bags a count missed were never there, when he typed too much of them", async () => {
+    /** 8 tons are burned and 70 bags sold. Half a ton and 2 bags really went missing, and half a ton and 1 bag after that. */
+    const month = async (kg: string, bags: string) => {
+      const b = await books();
+      const lemon = Number(b.lemon);
+      const store = { gradeId: Number(b.raw), bagWeightKg: "20" };
+      await b.post({
+        hadDebts: page({ what: "customer", name: "Nour", side: "owesUs", amount: "9000" }),
+        hadWood: page({ wood: b.lemon, kg, price: "1.5", ageUnit: "NOW", age: "" }),
+        hadCharcoal: page({ grade: b.raw, bag: b.bag, quantity: bags, price: "90" }),
+      });
+      await startLine(b.q, { chamberIds: [1], species: [{ woodTypeId: lemon, tons: "8" }], startDocDate: "2026-03-03", createdBy: "test" });
+      await postSale(b.q, {
+        ...by, ...store, docDate: "2026-03-10", customerId: 1, quantityBags: 70, unitPrice: "200", amountPaid: "0", paymentMethod: "CreditOnAccount",
+      });
+      for (const [docDate, tonsCounted, counted] of [["2026-03-20", "1.5", "28"], ["2026-03-31", "1", "27"]] as const) {
+        await settleWoodPile(b.q, { ...by, docDate, woodTypeId: lemon, tonsCounted });
+        await countCharcoal(b.q, { ...store, docDate, counted, userId: "test", role: "Admin" });
+      }
+      const correct = async (section: string, quantity: string, price: string) => {
+        const { id } = (await openingItems(b.q)).find((i) => i.section === section)!;
+        return (await correctFirstStock(b.q, { id, quantity, price, createdBy: "test" })).said;
+      };
+      const figures = async () => {
+        const [stock] = await b.q(
+          `select (select string_agg(tons_remaining || ' ' || value_piastres, ',' order by id) from wood_lots) as wood,
+                  (select string_agg(bags_remaining || ' ' || value_piastres, ',' order by id) from charcoal_lots) as charcoal,
+                  (select string_agg(tons_expected || ' ' || value_difference, ',' order by id) from wood_settlements) as counts,
+                  (select sum(bags)::text || ' ' || sum(cost_piastres) from internal_moves where kind = 'Count') as store`,
+        );
+        return { ...stock, runs: await settledCostPerBag(b.q), profit: (await companyPnl(b.q, { from: null, to: null })).netProfit };
+      };
+      return { ...b, correct, figures };
+    };
+    const right = await (await month("10000", "100")).figures();
+    assert.equal(right.profit, 70n * 110_00n - 3n * 90_00n - 1_500_00n);
+    const b = await month("12000", "120");
+    assert.notDeepEqual(await b.figures(), right);
+    // What he counted is still what is there, so there is nothing to count again. The bags go in two steps.
+    assert.equal(await b.correct("hadWood", "10000", "1.5"), null);
+    assert.equal(await b.correct("hadCharcoal", "110", "90"), null);
+    assert.equal(await b.correct("hadCharcoal", "100", "90"), null);
+    assert.deepEqual(await b.figures(), right);
+    await assertBooksSurviveBackup(b.q);
+
+    // Less than was burned and sold cannot be. The price he is told to type leaves the same cost.
+    await assertRefused(b.q, () => b.correct("hadWood", "7000", "1.5"), "STOCK_USED", "8 tons of it were already used by kiln run 1 (8 tons). Keep the 10000 kg and type the price 1.05 instead");
+    await assertRefused(b.q, () => b.correct("hadCharcoal", "60", "90"), "STOCK_USED", "70 bags were already used by sale 1 (70). Keep the number 100 and type the price 54 instead");
+    await b.correct("hadWood", "10000", "1.05");
+    await b.correct("hadCharcoal", "100", "54");
+    assert.deepEqual((await openingItems(b.q)).slice(1).map((i) => i.value), ["10500.00", "5400.00"]);
+    // Less than what the counts missed: the rest is taken from the pile, and he counts it again.
+    assert.equal(await b.correct("hadWood", "8500", "1.5"), "countAgain");
+    assert.equal(await b.correct("hadCharcoal", "90", "90"), "countStoreAgain");
+    assert.deepEqual(await b.q(`select (select sum(tons_remaining)::text from wood_lots) as tons, (select sum(bags_remaining)::float8 from charcoal_lots) as bags`), [
+      { tons: "0.5000", bags: 20 },
+    ]);
+    await assertBooksSurviveBackup(b.q);
+  });
+
   it("gives wood that a count found the price of the piles, whatever comes, goes or is corrected after it", async () => {
     const b = await books();
     const pile = (kg: string, price: string, key: string): DayBody => ({ hadWood: page({ key, wood: b.lemon, kg, price, ageUnit: "WEEKS", age: "6" }) });

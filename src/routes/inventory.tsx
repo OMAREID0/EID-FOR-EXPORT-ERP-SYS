@@ -472,7 +472,7 @@ function BuyCharcoalForm({ correct, onDone }: { correct?: Purchase; onDone: () =
             },
           });
           toast.success(tr("success"));
-          if ("countAgain" in saved && saved.countAgain) toast.warning(tr("countStoreAgain"));
+          if (saved.countAgain) toast.warning(tr("countStoreAgain"));
           onDone();
         });
       }}

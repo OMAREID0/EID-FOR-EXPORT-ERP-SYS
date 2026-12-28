@@ -30,6 +30,7 @@ import {
   stockLines,
 } from "./late-cost.ts";
 import { assertPeriodOpen } from "./periods.ts";
+import { bagsNeverCame, storeWasCounted } from "./posting-ops.ts";
 import { movedToPacking, repriceMovedLot } from "./posting-packing.ts";
 import {
   type JournalLine,
@@ -49,6 +50,7 @@ import {
   withSetting,
 } from "./posting-core.ts";
 import { ACCOUNTS, type PaymentMethod, isCashMethod, paymentWallet } from "./types.ts";
+import { perTonToKgPrice, tonsToKg, trimTrailingZeros } from "./units.ts";
 import { type AgeInputUnit, normalizeCutAge } from "./wood-age.ts";
 
 /* ─────────────── wood deliveries ─────────────── */
@@ -268,8 +270,15 @@ async function deliveryLots(q: Q, deliveryId: number): Promise<WoodLot[]> {
   );
 }
 
-const moreWasUsed = (used: bigint, users: string) =>
-  `${Number(formatTons(used))} tons of it were already used by ${users}. When that is wrong too, cancel the load first.`;
+/** What was used cannot get less. The right cost on the weight in the books leaves the same profit. */
+const moreWasUsed = (used: bigint, users: string, keep: { tons: bigint; cost: Cents }) => {
+  const price = perTonToKgPrice(formatCents(divAway(keep.cost * 10_000n, keep.tons)));
+  return `${Number(formatTons(used))} tons of it were already used by ${users}. Keep the ${Number(formatKg(tonsToKg(keep.tons)))} kg and type the price ${price} instead: the cost is right then. When a load is wrong too, cancel that load first.`;
+};
+const moreBagsWereUsed = (used: bigint, users: string, keep: { bags: bigint; cost: Cents }) => {
+  const price = trimTrailingZeros(formatPrice(divAway(keep.cost * 1_000_000n, keep.bags)));
+  return `${Number(formatScaled(used, 3))} bags were already used by ${users}. Keep the number ${Number(formatScaled(keep.bags, 3))} and type the price ${price} instead: the cost is right then.`;
+};
 
 /** "kiln run 12 (3.2 tons), count of 2026-03-05 (1 ton)" */
 async function usersOfWood(q: Q, lotIds: number[]): Promise<string> {
@@ -320,6 +329,33 @@ async function assertCameBefore(q: Q, day: { was: string; now: string }, firstUs
 }
 
 /**
+ * Less wood came than was typed, so a count missed wood that never was there. It goes first, the
+ * earliest count first, and the pile stays as he counted it. Returns how much it was.
+ */
+async function neverCame(q: Q, lotId: number, less: bigint): Promise<bigint> {
+  if (less <= 0n) return 0n;
+  const missed = await q<{ id: number; settlement_id: number; tons: string }>(
+    `select l.id, l.settlement_id, (-l.tons)::text as tons
+       from wood_settlement_lines l join wood_settlements s on s.id = l.settlement_id
+      where l.wood_lot_id = $1 and l.tons < 0 order by s.doc_date, l.id`,
+    [lotId],
+  );
+  let need = less;
+  for (const line of missed) {
+    const size = tons(line.tons);
+    const part = size < need ? size : need;
+    await q(`update wood_settlement_lines set tons = tons + $2::numeric where id = $1`, [line.id, formatTons(part)]);
+    await q(`update wood_settlements set tons_expected = tons_expected - $2::numeric where id = $1`, [
+      line.settlement_id,
+      formatTons(part),
+    ]);
+    need -= part;
+    if (need === 0n) break;
+  }
+  return less - need;
+}
+
+/**
  * Give a lot of wood its new cost. What left it follows, each at its part: kiln runs, and counts
  * that missed or found some. Returns what stays in the lot, and the entry lines of the rest.
  */
@@ -340,7 +376,8 @@ async function recostWood(
       where l.wood_lot_id = $1 order by l.id`,
     [lot.id],
   );
-  const missed = counts.filter((c) => tons(c.tons) < 0n);
+  // None is left of what never came. Its value goes back below.
+  const missed = counts.filter((c) => tons(c.tons) <= 0n);
   const found = counts.filter((c) => tons(c.tons) > 0n);
   const foundTons = found.map((c) => tons(c.tons));
   const foundCost = to.ofTons(foundTons.reduce((sum, t) => sum + t, 0n));
@@ -421,10 +458,13 @@ export async function correctUsedDelivery(
        from batch_wood_layers l join production_batches b on b.id = l.batch_id where l.wood_lot_id = any($1::int[])`,
     ids,
   );
+  const made = lots.reduce((sum, lot) => sum + tons(lot.tons_original), 0n);
+  const used: bigint[] = [];
   for (const [i, lot] of lots.entries()) {
-    const used = tons(lot.tons_original) - tons(lot.tons_remaining);
-    if (d.parts[i]!.tons < used) {
-      throw new PlantError("STOCK_USED", moreWasUsed(used, users));
+    const [came, was] = [d.parts[i]!.tons, tons(lot.tons_original)];
+    used.push(was - tons(lot.tons_remaining) - (await neverCame(q, lot.id, was - came)));
+    if (came < used[i]!) {
+      throw new PlantError("STOCK_USED", moreWasUsed(used[i]!, await usersOfWood(q, ids), { tons: made, cost: d.wood }));
     }
   }
 
@@ -438,7 +478,7 @@ export async function correctUsedDelivery(
   let moved = 0n;
   for (const [i, lot] of lots.entries()) {
     const part = d.parts[i]!;
-    const left = part.tons - (tons(lot.tons_original) - tons(lot.tons_remaining));
+    const left = part.tons - used[i]!;
     const done = await recostWood(q, source, { id: lot.id, woodTypeId: args.woodTypeId }, {
       left,
       cost: costs[i]!,
@@ -467,12 +507,13 @@ export async function correctUsedDelivery(
   }
   await postCostChange(q, { source, lines, from: ACCOUNTS.WoodInventory, moved, memo: entry.reason });
   const count = await lastWoodCount(q, args.woodTypeId);
-  const before = lots.reduce((sum, lot) => sum + tons(lot.tons_original), 0n);
+  const was = lots.reduce((sum, lot) => sum + tons(lot.tons_remaining), 0n);
+  const now = d.weight - used.reduce((sum, part) => sum + part, 0n);
   return {
     id: newId,
     totalAmount: formatCents(d.wood),
     unloading: formatCents(d.unloading),
-    countAgain: before !== d.weight && count != null && count.docDate >= received,
+    countAgain: was !== now && count != null && count.docDate >= received,
   };
 }
 
@@ -526,31 +567,37 @@ export async function woodOfFirstDay(q: Q, woodTypeId: number): Promise<{ price:
   return had;
 }
 
-/** A pile of the first day gets its right weight and price. What was used of it since follows. */
+/**
+ * A pile of the first day gets its right weight and price. What was used of it since follows.
+ * Returns whether another weight is left of it now.
+ */
 export async function recostFirstWood(
   q: Q,
   lotId: number,
   to: { tons: bigint; price: Cents; value: Cents },
   entry: { source: CostSource; reason: string },
-) {
+): Promise<boolean> {
   const lot = await one<{ wood_type_id: number; made: string; left: string }>(
     q,
     `select wood_type_id, tons_original::text as made, tons_remaining::text as left from wood_lots where id = $1 for update`,
     [lotId],
   );
-  const used = tons(lot.made) - tons(lot.left);
+  const made = tons(lot.made);
+  const used = made - tons(lot.left) - (await neverCame(q, lotId, made - to.tons));
   if (to.tons < used) {
-    throw new PlantError("STOCK_USED", moreWasUsed(used, await usersOfWood(q, [lotId])));
+    throw new PlantError("STOCK_USED", moreWasUsed(used, await usersOfWood(q, [lotId]), { tons: made, cost: to.value }));
   }
+  const left = to.tons - used;
   const { source, reason } = entry;
   const done = await recostWood(q, source, { id: lotId, woodTypeId: lot.wood_type_id }, {
-    left: to.tons - used, cost: to.value, price: to.price, ofTons: (found) => divAway(to.value * found, to.tons),
+    left, cost: to.value, price: to.price, ofTons: (found) => divAway(to.value * found, to.tons),
   });
   await q(`update wood_lots set unit_cost = $2, tons_original = $3, tons_remaining = $4, value_piastres = $5 where id = $1`, [
-    lotId, formatCents(to.price), formatTons(to.tons), formatTons(to.tons - used), done.here.toString(),
+    lotId, formatCents(to.price), formatTons(to.tons), formatTons(left), done.here.toString(),
   ]);
   await postCostChange(q, { source, lines: done.lines, from: ACCOUNTS.WoodInventory, moved: done.moved, memo: reason });
   await repriceLikeFirstDay(q, { ...source, reason });
+  return left !== tons(lot.left);
 }
 
 /** The wood that was found before the first truck, after a pile of the first day came, went or got another price. */
@@ -566,25 +613,26 @@ export async function repriceLikeFirstDay(q: Q, entry: { docDate: string; create
   }
 }
 
-/** Charcoal of the first day gets its right number and cost. What was used of it since follows. */
+/** The same for charcoal of the first day: its right number and cost. */
 export async function recostFirstCharcoal(
   q: Q,
   lotId: number,
   to: { bags: bigint; value: Cents },
   entry: { source: CostSource; was: Cents; reason: string },
-) {
+): Promise<boolean> {
   const lot = await one<{ made: string; left: string; tons: string }>(
     q,
     `select bags_original::text as made, bags_remaining::text as left, tons_original::text as tons from charcoal_lots where id = $1 for update`,
     [lotId],
   );
-  const made = parseScaled(lot.made, 3);
-  const used = made - parseScaled(lot.left, 3);
+  const [made, left] = [parseScaled(lot.made, 3), parseScaled(lot.left, 3)];
+  const used = made - left - (await bagsNeverCame(q, lotId, made - to.bags, { ...entry.source, reason: entry.reason }));
   if (to.bags < used) {
-    throw new PlantError("STOCK_USED", `${Number(formatScaled(used, 3))} bags were already used by ${await usersOfCharcoal(q, [lotId])}.`);
+    throw new PlantError("STOCK_USED", moreBagsWereUsed(used, await usersOfCharcoal(q, [lotId]), { bags: made, cost: to.value }));
   }
   await resizeLot(q, lotId, { made, tons: tons(lot.tons), used, bags: to.bags });
   await recostBags(q, entry.source, { lotId, was: { cost: entry.was, bags: made }, now: { cost: to.value, bags: to.bags }, memo: entry.reason });
+  return to.bags - used !== left;
 }
 
 /** The last delivery of this species up to a day, and what it cost with its unloading. */
@@ -782,7 +830,7 @@ export async function postCharcoalPurchase(q: Q, args: PurchaseArgs) {
   const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
   if (nonce) {
     const replay = await findNonceId(q, "charcoal_purchases", nonce);
-    if (replay != null) return { id: replay };
+    if (replay != null) return { id: replay, countAgain: false };
   }
   assertDocumentDate(args.docDate);
   await assertPeriodOpen(q, args.docDate);
@@ -807,7 +855,8 @@ export async function postCharcoalPurchase(q: Q, args: PurchaseArgs) {
       p.total.toString(),
     ],
   );
-  return { id, totalAmount: formatCents(p.total) };
+  const countAgain = await storeWasCounted(q, args.receivedOn ?? args.docDate, args);
+  return { id, totalAmount: formatCents(p.total), countAgain };
 }
 
 type PurchaseLot = {
@@ -876,8 +925,9 @@ export async function usersOfCharcoal(q: Q, lotIds: number[], show = { counts: t
        from preparation_inputs i join preparation_batches p on p.id = i.batch_id
       where i.lot_id = any($1::int[]) and p.status = 'Closed' group by i.batch_id
      union all
-     select 'the count of ' || a.doc_date, (-a.bags_delta)::text
-       from inventory_adjustments a where a.lot_id = any($1::int[]) and $2::boolean`,
+     select 'the count of ' || a.doc_date, (-sum(a.bags_delta))::text
+       from inventory_adjustments a where a.lot_id = any($1::int[]) and a.reversed_on is null and $2::boolean
+      group by a.doc_date having sum(a.bags_delta) <> 0`,
     [lotIds, show.counts],
   );
   return rows.map((r) => `${r.who} (${Number(r.bags)})`).join(", ");
@@ -933,11 +983,6 @@ export async function correctUsedPurchase(
   if (lot.grade_id !== args.gradeId || parseKg(lot.kg) !== p.bagKg) {
     throw new PlantError("STOCK_USED", `The kind and size of bag cannot change, because some were already used by ${users}.`);
   }
-  const made = parseScaled(lot.original, 3);
-  const used = made - parseScaled(lot.remaining, 3);
-  if (p.bags < used) {
-    throw new PlantError("STOCK_USED", `${Number(formatScaled(used, 3))} bags were already used by ${users}.`);
-  }
   const received = args.receivedOn ?? args.docDate;
   await assertCameBefore(
     q,
@@ -961,25 +1006,29 @@ export async function correctUsedPurchase(
   const newId = await writePurchase(q, args, p, args.clientNonce);
   await q(`update purchase_costs set purchase_id = $2 where purchase_id = $1`, [id, newId]);
   await q(`update charcoal_lots set purchase_id = $2, closed_doc_date = $3 where id = $1`, [lot.id, newId, received]);
-  await resizeLot(q, lot.id, { made, tons: tons(lot.tons), used, bags: p.bags });
   const source: CostSource = {
     sourceType: "PurchaseCorrection", sourceId: newId, docDate: entry.docDate, createdBy: args.createdBy,
   };
   // A count found the difference already. With the right number typed it would be there twice.
-  const [counted] = await q(`select 1 from inventory_adjustments where lot_id = $1 and reversed_on is null limit 1`, [lot.id]);
-  const result = { id: newId, totalAmount: formatCents(p.total), countAgain: p.bags !== made && counted !== undefined };
+  const counted = await storeWasCounted(q, received, args);
+  const [made, left] = [parseScaled(lot.original, 3), parseScaled(lot.remaining, 3)];
   // Bags that were empty ones all along went to the stock of empty bags.
   if (await movedToPacking(q, lot.id)) {
     if (p.bags !== made) {
       throw new PlantError("STOCK_USED", "These bags are in the empty bags now. Put their number right with a count there.");
     }
     if (change !== 0n) await repriceMovedLot(q, lot.id, change, { ...entry, createdBy: args.createdBy });
-    return result;
+    return { id: newId, totalAmount: formatCents(p.total), countAgain: false };
   }
+  const used = made - left - (await bagsNeverCame(q, lot.id, made - p.bags, { ...source, reason: entry.reason }));
+  if (p.bags < used) {
+    throw new PlantError("STOCK_USED", moreBagsWereUsed(used, await usersOfCharcoal(q, [lot.id]), { bags: made, cost: p.total }));
+  }
+  await resizeLot(q, lot.id, { made, tons: tons(lot.tons), used, bags: p.bags });
   await recostBags(q, source, {
     lotId: lot.id, was: { cost: oldTotal + extra, bags: made }, now: { cost: p.total + extra, bags: p.bags }, memo: entry.reason,
   });
-  return result;
+  return { id: newId, totalAmount: formatCents(p.total), countAgain: counted && p.bags - used !== left };
 }
 
 /** The lot holds another number of bags than was typed. The ones that were used stay used. */

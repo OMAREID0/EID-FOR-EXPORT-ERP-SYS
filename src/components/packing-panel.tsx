@@ -135,7 +135,7 @@ function BuyForm({ items, correct, onDone }: { items: Item[]; correct?: Purchase
             },
           });
           toast.success(tr("success"));
-          if ("countAgain" in saved && saved.countAgain) toast.warning(tr("countStoreAgain"));
+          if (saved.countAgain) toast.warning(tr("countStoreAgain"));
           await onDone();
         });
       }}

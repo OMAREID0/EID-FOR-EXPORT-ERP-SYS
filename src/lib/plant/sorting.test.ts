@@ -8,6 +8,7 @@ import {
   accountBalance,
   buyPacking,
   cancelDocument,
+  correctCharcoalPurchase,
   correctPacking,
   countCharcoal,
   countPacking,
@@ -418,6 +419,16 @@ describe("empty bags", () => {
     assert.deepEqual(await b.held(), { quantity: 500, value: "100000" });
     assert.equal((await b.lots())[0]!.kg, 0);
     assert.equal((await companyPnl(b.q, all)).netProfit, 0n);
+    // Their number is counted with the empty bags. Their price can still be put right.
+    const gradeId = await b.grade("lemon");
+    const bought = (bags: number, pricePerBag: string) => ({
+      ...by, docDate: "2026-03-02", supplierId: b.supplier, gradeId, bagWeightKg: "20", bags, pricePerBag,
+      paymentMethod: "CreditOnAccount" as const,
+    });
+    const id = await b.id(`select id from charcoal_purchases`);
+    await assertRefused(b.q, () => correctCharcoalPurchase(b.q, id, bought(400, "2")), "STOCK_USED", "in the empty bags now");
+    await correctCharcoalPurchase(b.q, id, bought(500, "3"));
+    assert.deepEqual(await b.held(), { quantity: 500, value: "150000" });
     await assertBooksSurviveBackup(b.q);
   });
 });

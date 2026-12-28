@@ -230,6 +230,36 @@ describe("backup files", () => {
     assert.equal(readFileSync(join(place.second, "container-files", "7", kept[1]!), "utf8"), "another paper");
   });
 
+  it("goes on with the books and the other papers when one paper cannot be read", async () => {
+    const { place, root } = folders();
+    const { withScan } = await books();
+    writeFileSync(join(place.scans, "7", "4"), "a packing list");
+    const dump = await seal({ ...withScan, export_container_files: [{ shipment_id: 7, stored_name: "3" }, { shipment_id: 7, stored_name: "4" }] });
+    // A folder stands where the paper should be: it is there, and cannot be read.
+    const bad = join(place.second, "container-files", "7", "3");
+    mkdirSync(bad, { recursive: true });
+    const state = saveBackup(dump, place, { now: new Date(2026, 2, 10, 20, 0, 0) });
+    // It could be put aside here, so the stick holds both papers now.
+    assert.equal(state.secondError, null);
+    rmSync(bad);
+    mkdirSync(bad);
+    assert.deepEqual(bringScansBack(dump, [place.second], place.scans), []);
+    assert.equal(readFileSync(join(place.scans, "7", "3"), "utf8"), "a scanned invoice");
+    // On a new PC that paper is named, and the other one comes.
+    const scans = join(root, "new-pc");
+    assert.deepEqual(bringScansBack(dump, [place.second], scans), ["7/3"]);
+    assert.equal(readFileSync(join(scans, "7", "4"), "utf8"), "a packing list");
+    // The paper on this PC cannot be read: the books and the other paper are saved all the same.
+    rmSync(place.second, { recursive: true });
+    mkdirSync(place.second);
+    rmSync(join(place.scans, "7", "3"));
+    mkdirSync(join(place.scans, "7", "3"));
+    const next = saveBackup(dump, place, { now: new Date(2026, 2, 11, 20, 0, 0) });
+    assert.match(next.secondError!, /could not be copied: 7\/3$/);
+    assert.equal(next.secondAt, next.goodAt);
+    assert.ok(existsSync(join(place.second, "container-files", "7", "4")));
+  });
+
   it("refuses a damaged file and a file that is not a backup", async () => {
     const { place } = folders();
     const { dump } = await books();

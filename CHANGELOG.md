@@ -50,6 +50,15 @@ Found by the review of this step and fixed:
 - The first page asked for the age of the wood when it came, and used it as its age now.
 - Wages paid in a closed month left the list of that month when they were corrected.
 - What the browser says about an empty box was in English.
+- "Put the last backup back", stopped in the middle, left new and empty books without a word. The next start goes on with it.
+- A backup of an evening that was typed and not posted was called empty, and not offered.
+- When the newest backup is damaged, the one before it is put back, and the program names it.
+- One scanned paper that could not be read led the program to an older backup. A paper never decides about the books now.
+- New books are on the disk before the first line is typed. When the disk fails, the program ends at once instead of standing still.
+- A slow start after a power cut was taken for damaged books after five minutes.
+- Wood that a count found before the first truck lost the price of the piles when one of them was added, cancelled or corrected.
+- Too much wood or charcoal typed, and a count that showed it: the program refused to correct it. What the count missed never was there, and goes first now.
+- Bought charcoal corrected after a count of other bags of its kind: nothing said to count the store again.
 
 ---
 

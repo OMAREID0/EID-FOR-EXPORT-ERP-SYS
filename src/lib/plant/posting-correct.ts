@@ -382,8 +382,8 @@ export async function correctWoodDelivery(q: Q, id: number, args: DeliveryArgs) 
   }))!;
   const [pile] = await q<{ same: boolean }>(
     `select was.weight_tons = now.weight_tons and was.wood_type_id = now.wood_type_id as same
-       from wood_deliveries was join wood_deliveries now on now.replaces_id = was.id where was.id = $1`,
-    [id],
+       from wood_deliveries was join wood_deliveries now on now.id = $2 where was.id = $1`,
+    [id, made.id],
   );
   // Another price leaves the pile as it was counted.
   return { ...made, countAgain: made.countAgain === true && !pile?.same };
@@ -392,11 +392,17 @@ export async function correctWoodDelivery(q: Q, id: number, args: DeliveryArgs) 
 export async function correctCharcoalPurchase(q: Q, id: number, args: PurchaseArgs) {
   const typed = { ...args, receivedOn: await cameOn(q, "CharcoalPurchase", id, args.docDate) };
   const own = (await purchaseIsUsed(q, id)) || (await hasExtraCosts(q, id));
-  return (await replace(q, { kind: "CharcoalPurchase", id, createdBy: args.createdBy }, {
+  const made = (await replace(q, { kind: "CharcoalPurchase", id, createdBy: args.createdBy }, {
     args: typed,
     ownUndo: own,
     post: (_, a, entry) => (own ? correctUsedPurchase(q, id, a, entry) : postCharcoalPurchase(q, a)),
   }))!;
+  const [store] = await q<{ same: boolean }>(
+    `select was.bags = now.bags and was.grade_id = now.grade_id and was.bag_weight_kg = now.bag_weight_kg as same
+       from charcoal_purchases was join charcoal_purchases now on now.id = $2 where was.id = $1`,
+    [id, made.id],
+  );
+  return { ...made, countAgain: made.countAgain && !store?.same };
 }
 
 async function hasExtraCosts(q: Q, purchaseId: number): Promise<boolean> {

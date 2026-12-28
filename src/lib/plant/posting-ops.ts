@@ -19,7 +19,8 @@ import {
 import { assertDocumentDate } from "./dates.ts";
 import { PlantError } from "./errors.ts";
 import { consumeCharcoalFifo } from "./fifo.ts";
-import { signedLine } from "./late-cost.ts";
+import { type CostSource, signedLine, undoCounts } from "./late-cost.ts";
+import { correctionDay } from "./periods.ts";
 import {
   type JournalLine,
   type Q,
@@ -32,6 +33,7 @@ import {
   postTreasury,
   rate6,
   requireNonce,
+  withSetting,
 } from "./posting-core.ts";
 import {
   ACCOUNTS,
@@ -260,6 +262,42 @@ async function foundIn(q: Q, lotId: number, bags: bigint): Promise<LotChange> {
     cost: bagsTimesCostPerBag(count, rate6(lot.rate)),
     internal: await internalOfFoundBags(q, lotId, count),
   };
+}
+
+/**
+ * Fewer bags came than were typed, so a count missed bags that never were there. They go first,
+ * the earliest count first, and the store stays as he counted it. Returns how many. For wood it
+ * is neverCame.
+ */
+export async function bagsNeverCame(
+  q: Q,
+  lotId: number,
+  less: bigint,
+  source: CostSource & { reason: string },
+): Promise<bigint> {
+  if (less <= 0n) return 0n;
+  const days = await q<{ day: string }>(
+    `select doc_date::text as day from inventory_adjustments where lot_id = $1 and reversed_on is null
+      group by doc_date having sum(bags_delta) < 0 order by doc_date`,
+    [lotId],
+  );
+  const inStore = async () => parseScaled((await loadHeld(q, lotId)).remaining, 3);
+  let need = less;
+  for (const { day } of days) {
+    const before = await inStore();
+    await undoCounts(q, [lotId], source, day);
+    need -= (await inStore()) - before;
+    if (need < 0n) {
+      // The rest of them is still missing on that day.
+      const on = await correctionDay(q, day.slice(0, 10));
+      const doc = { docDate: on.date, reason: "Recount", userId: source.createdBy };
+      const rest = await missingFrom(q, lotId, -need);
+      await withSetting(q, "app.corrects_on", on.correctsOn ?? "", () => adjustLot(q, doc, rest));
+      need = 0n;
+    }
+    if (need === 0n) break;
+  }
+  return less - need;
 }
 
 /** What the last count of this charcoal still holds in each lot, at its cost of today. See undoLastCount for wood. */
