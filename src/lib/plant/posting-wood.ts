@@ -2,14 +2,12 @@ import {
   type Cents,
   allocateSigned,
   costPerBag6,
-  divAway,
   formatCents,
   formatRate6,
   formatTons,
   parseCents,
   parseTons,
   shareOfValue,
-  tonsTimesPrice,
 } from "./decimal.ts";
 import { assertDocumentDate } from "./dates.ts";
 import { PlantError } from "./errors.ts";
@@ -25,8 +23,8 @@ import {
   requireNonce,
   tons,
 } from "./posting-core.ts";
-import { lastDelivery, woodOfFirstDay } from "./posting-buy.ts";
 import { loadWoodLots } from "./posting-prod.ts";
+import { foundPrice } from "./wood-piles.ts";
 
 /** Above this part of the tons used since the last count, the screen warns. */
 export const WOOD_WARN_PERCENT = 5n;
@@ -167,14 +165,10 @@ export async function settleWoodPile(
     }
   }
   if (rest > 0n) {
-    const last = await lastDelivery(q, args.woodTypeId, args.docDate);
-    const had = last ? undefined : await woodOfFirstDay(q, args.woodTypeId);
-    const typed = last?.price ?? (args.pricePerTon?.trim() || had?.price);
-    if (!typed) throw new PlantError("PRICE_NEEDED", "This wood never had a delivery. Type its price per ton.");
-    const price = parseCents(typed);
-    const value = last
-      ? divAway(money(last.cost) * rest, tons(last.tons))
-      : tonsTimesPrice(rest, price);
+    const typed = args.pricePerTon?.trim();
+    const like = await foundPrice(q, args.woodTypeId, args.docDate, typed ? parseCents(typed) : undefined);
+    if (!like) throw new PlantError("PRICE_NEEDED", "This wood never had a delivery. Type its price per ton.");
+    const value = like.valueOf(rest);
     const lot = await one<{ id: number }>(
       q,
       `insert into wood_lots
@@ -183,13 +177,13 @@ export async function settleWoodPile(
        values ($1,$2,$3,$3,$4,$5,'Ready',$4,$6,'Count',$7,$8) returning id`,
       [
         args.woodTypeId,
-        formatCents(price),
+        formatCents(like.price),
         formatTons(rest),
         args.docDate,
-        (last?.cut_date ?? had?.cut)?.slice(0, 10) ?? args.docDate,
+        like.cut,
         value.toString(),
-        last?.id ?? null,
-        !last && !args.pricePerTon?.trim(),
+        like.pricedFrom,
+        like.likeFirstDay,
       ],
     );
     lines.push({ lotId: lot.id, tons: rest, value });
@@ -199,8 +193,8 @@ export async function settleWoodPile(
   const row = await one<{ id: number }>(
     q,
     `insert into wood_settlements
-      (doc_date, wood_type_id, tons_expected, tons_counted, tons_to_load, value_difference, notes, client_nonce, created_by)
-     values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id`,
+      (doc_date, wood_type_id, tons_expected, tons_counted, tons_to_load, tons_waiting, value_difference, notes, client_nonce, created_by)
+     values ($1,$2,$3,$4,$5,$5,$6,$7,$8,$9) returning id`,
     [
       args.docDate,
       args.woodTypeId,

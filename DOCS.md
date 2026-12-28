@@ -83,13 +83,15 @@ Everything a container costs waits in 1420 until its invoice, so the profit fall
 
 **Correct** takes the document back in full and posts a new one in its place. The new one keeps the number, the day and the notebook page. A price that was put right follows the goods: from the wood into the kilns, the store, sorting, sales, containers and counts, each in its own month.
 
-**A count stands.** It says what was there on the evening of its day. So when goods from before a count are put right, the pile stays as it was counted, and what the counts missed or found gets less, the first count first. That is the same for a wrong number, a wrong day, a wrong kind, something typed twice, and something typed late.
-
-A kiln that took more wood from a truck than came with it gets the rest from the next truck. A correction or a cancel is refused only when more wood was burned and counted than all trucks brought. Bags of charcoal that were sold or sorted stay with their own purchase: it cannot get fewer bags than that, or another kind. A refusal names the price that gives the right cost on the number that was typed.
+**A count stands.** It says what was there on the evening of its day. When something from before it is put right, cancelled or typed late, the books held more or less on that evening than they said. The first count since then takes the whole difference: it missed or found that much more or less, in its own month. The stock of today and the counts after it stay as they are. It is the same for wood, charcoal and empty bags, and for what came, was loaded, sorted or sold.
 
 **Example.** Three trucks of 10 tons are in the books, and one of them was typed twice. 16 tons were burned, and he counted 4. The books held 14, so the count missed 10. He cancels the truck that never came: the count missed nothing now, and 4 tons are on the pile.
 
-When the counts missed or found too little to explain a change, the last count does not fit the books any more. Home, the page of the day and the list for closing the month then ask to count that wood or those bags again.
+Something that was used before a count and is typed after it can be posted, also when nothing is left. The count missed it, so it gives it back.
+
+Rarely the stock of today is too small for the difference. The count does not fit the books any more then. Home, the page of the day and the list for closing the month ask to count again.
+
+**What was used stays used.** A kiln keeps the trucks that it took its wood from, also when an older truck is typed late. When a truck brought less, came later or was another kind, the kiln gets the rest from the next truck. Bags of charcoal that were sold or sorted stay with their own purchase. So these are refused: less wood than was burned before the first count, and fewer bags, another kind, or a later day than what was sold of a purchase. The refusal names the price that gives the right cost on the number that was typed.
 
 A document of a closed month is taken back and posted again on the first day of the oldest open month. Its profit is shown apart as a correction, with its tax, and does not change the markup of that month.
 

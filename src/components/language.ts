@@ -1,8 +1,8 @@
 /** The language of the screens: Arabic, unless the owner chose English on this PC. */
 import * as plain from "@/lib/plant/decimal";
-import type { Lang } from "@/lib/plant/i18n";
+import type { CountName, CountNews } from "@/lib/plant/counts";
+import { type Lang, t } from "@/lib/plant/i18n";
 import { inArabic } from "@/lib/plant/messages-ar";
-import type { OldCount } from "@/lib/plant/old-counts";
 import { useSyncExternalStore } from "react";
 
 /** The page reads the same key before it is drawn, in __root.tsx. */
@@ -23,11 +23,23 @@ export function chooseLang(lang: Lang) {
 
 export const useLang = (): Lang => useSyncExternalStore(never, currentLang, () => "ar");
 
-/** Keeps a number in one piece inside Arabic text, with its minus in front. */
-export const isolate = (number: string) => (currentLang() === "ar" && number !== "—" ? `\u2066${number}\u2069` : number);
+/** Keeps a number or a date in one piece inside Arabic text: with its minus in front, and on one line. */
+export const isolate = (number: string) =>
+  currentLang() === "ar" && number !== "—" ? `\u2066${number.replace(/(\d)-(?=\d)/g, "$1-\u2060")}\u2069` : number;
 
 /** "Wood · Lemon (2026-03-31)" */
-export const countName = (count: OldCount) => `${count[currentLang()]} (${isolate(count.day)})`;
+export const countName = (count: CountName) => `${count[currentLang()]} (${isolate(count.day)})`;
+export const countNames = (counts: CountName[]) => counts.map(countName).join(currentLang() === "ar" ? "، " : ", ");
+
+/** "Your count stays … Wood · Lemon (2026-03-31): 1,000 kg missing. Before: 3,000 kg missing." */
+export function countMovedText(count: CountNews): string {
+  const lang = currentLang();
+  const said = (n: string) => {
+    const size = `${isolate(plain.groupThousands(n.replace("-", "")))} ${t(lang, count.unit).toLowerCase()}`;
+    return Number(n) === 0 ? t(lang, "countFits") : t(lang, Number(n) < 0 ? "countShort" : "countOver").replace("{n}", size);
+  };
+  return t(lang, "countMoved").replace("{what}", countName(count)).replace("{now}", said(count.now)).replace("{was}", said(count.was));
+}
 
 /** "1,250.00 EGP" is "1,250.00 ج.م" in Arabic. */
 function localMoney(text: string): string {
@@ -56,5 +68,5 @@ export function learnNames(rows: { name_en?: string | null; name_ar?: string | n
 export function errorText(error: unknown): string {
   const message = typeof error === "string" ? error : error instanceof Error ? error.message : "";
   if (currentLang() === "en") return message || "This did not work. Try again.";
-  return message ? inArabic(message, names) : "لم ينجح ذلك. حاول مرة أخرى.";
+  return message ? inArabic(message, names).replace(/\d{4}-\d\d-\d\d/g, isolate) : "لم ينجح ذلك. حاول مرة أخرى.";
 }

@@ -1,5 +1,5 @@
 /** The money of a container: what it cost, its invoice, what the customer paid, rebates, and its profit. */
-import { CorrectNote, PackingPicker, type PackingRow, PayField, RowActions, SupplierField, packingUses, useSave } from "@/components/form-kit";
+import { CorrectNote, PackingPicker, type PackingRow, PayField, RowActions, SupplierField, packingUses, sayCounts, useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, DateInput, Field, Input, Money, Select, nonce, todayISO } from "@/components/ui";
 import { type PayMethod, methodName, walletName, walletOptions } from "@/components/wallet-options";
@@ -189,8 +189,9 @@ function BagsForm({ shipmentId, onDone }: { shipmentId: number; onDone: Reload }
         e.preventDefault();
         const docDate = String(new FormData(e.currentTarget).get("docDate"));
         void save(async () => {
-          await saveContainerPacking({ data: { shipmentId, docDate, uses: packingUses(rows) } });
+          const { counts } = await saveContainerPacking({ data: { shipmentId, docDate, uses: packingUses(rows) } });
           toast.success(tr("success"));
+          sayCounts(tr, counts);
           setRows([]);
           await onDone();
         });

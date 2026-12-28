@@ -5,7 +5,7 @@
 import { type DayBody, type DayProblem, type DayRow, type DaySection, type DayWarning, DAY_FIELDS } from "./day-rows.ts";
 import { parseScaled, plainNumber } from "./decimal.ts";
 import { runStructuralChecks } from "./invariants.ts";
-import { type OldCount, namingOldCounts } from "./old-counts.ts";
+import { type CountNews, letCountsStand } from "./counts.ts";
 import { type Q, assertNoWalletBelowZero, withSetting } from "./posting.ts";
 
 export type Said = DayWarning["what"] | { what: DayWarning["what"]; text: string };
@@ -99,6 +99,7 @@ function noteOf(body: DayBody, section: DaySection): string {
 
 type Read = { jobs: Job[]; problems: DayProblem[]; body: DayBody };
 type Posted = { problems: DayProblem[]; warnings: DayWarning[] };
+type Counted = Posted & { counts: CountNews[] };
 
 /** Posts every line. A line the books refuse leaves nothing behind, and the next one is still tried. */
 async function postLines(q: Q, { jobs, problems, body }: Read): Promise<Posted> {
@@ -132,25 +133,33 @@ const failingChecks = async (q: Q) => (await runStructuralChecks(q)).filter((c) 
 /**
  * Posts the lines and runs the book checks once at the end. A check that failed before these lines
  * does not stop them. When there are problems the caller rolls back. `at` is the table of the page
- * where a count stands that does not fit any more.
+ * where a count stands that these lines changed.
  */
-export async function postAndCheck(q: Q, read: () => Read, at: (what: OldCount["what"]) => DaySection): Promise<Posted> {
-  const { problems, warnings, countAgain } = await namingOldCounts(q, () => postChecked(q, read));
+export async function postAndCheck(
+  q: Q,
+  createdBy: string,
+  read: () => Read,
+  at: (what: CountNews["what"]) => DaySection,
+): Promise<Posted> {
+  const post = () => letCountsStand(q, createdBy, () => postLines(q, read()), (done) => done.problems.length > 0);
+  const { problems, warnings, counts } = await postChecked(q, post);
   if (problems.length) return { problems, warnings };
-  const old = countAgain.map((count) => ({ section: at(count.what), key: "", what: "countAgain" as const, count }));
-  return { problems, warnings: [...warnings, ...old] };
+  const told = counts.map((count) => ({
+    section: at(count.what), key: "", what: count.again ? ("countAgain" as const) : ("countMoved" as const), count,
+  }));
+  return { problems, warnings: [...warnings, ...told] };
 }
 
-async function postChecked(q: Q, read: () => Read): Promise<Posted> {
+async function postChecked(q: Q, post: () => Promise<Counted>): Promise<Counted> {
   await q("savepoint page");
-  const done = await postLines(q, read());
+  const done = await post();
   if (done.problems.length) return done;
   const failing = await failingChecks(q);
   if (!failing.length) return done;
   await q("rollback to savepoint page");
   const before = await failingChecks(q);
   const broken = failing.filter((id) => !before.includes(id));
-  if (!broken.length) return postLines(q, read());
+  if (!broken.length) return post();
   const text = `The book check ${broken.join(", ")} would fail after this day. Nothing was posted.`;
-  return { problems: [{ section: "counts", key: "", what: "refused", text }], warnings: [] };
+  return { problems: [{ section: "counts", key: "", what: "refused", text }], warnings: [], counts: [] };
 }

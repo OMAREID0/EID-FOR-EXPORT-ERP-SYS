@@ -24,13 +24,13 @@ import {
   applyCharcoalGives,
   applyCharcoalTakes,
   leftTooEarly,
-  loadCharcoalLots,
   logCharcoalMoves,
   movesOf,
 } from "./charcoal-stock.ts";
 import { consumeCharcoalFifo } from "./fifo.ts";
 import { refreshLotRate, returnLateCosts, signedLine } from "./late-cost.ts";
 import { customerBalanceCents } from "./party-balance.ts";
+import { lotsFor } from "./posting-ops.ts";
 import { type PackingUse, returnPacking, takePacking } from "./posting-packing.ts";
 import {
   ACCOUNTS,
@@ -304,7 +304,9 @@ export async function postSale(q: Q, args: SaleArgs) {
   }
   const paidWallet = paymentWallet(args.paymentMethod) ?? args.paidWallet ?? "Vault";
   const weight = bagsToTons(invoiced, bagKg);
-  const lots = await loadCharcoalLots(q, args.gradeId, formatKg(bagKg));
+  const { lots } = await lotsFor(q, {
+    docDate: args.docDate, createdBy: args.createdBy, gradeId: args.gradeId, bagKg: formatKg(bagKg), need: String(taken),
+  });
   const fifo = consumeCharcoalFifo(lots, taken);
   const consumedValue = fifo.totalCogs;
 
@@ -375,7 +377,7 @@ export async function postSale(q: Q, args: SaleArgs) {
       internalCents: -t.internalCents,
     })),
   );
-  const packing = await takePacking(q, source, "Sale", args.packing ?? []);
+  const packing = await takePacking(q, { ...source, createdBy: args.createdBy }, "Sale", args.packing ?? []);
 
   const onAccount = revenue - paid;
   const j: JournalLine[] = [];

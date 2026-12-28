@@ -3,7 +3,7 @@ import { authMiddleware } from "@/lib/auth/middleware";
 import { z } from "zod";
 import { actor, actorAny, fail, monthZ } from "./api-shared";
 import { inMonth, newestOnly, paperDay } from "./month-list";
-import { namingOldCounts } from "./old-counts";
+import { letCountsStand } from "./counts";
 import {
   CORRECT_KINDS,
   addPurchaseCost,
@@ -33,7 +33,7 @@ export const saveCancelDocument = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "reopen");
-        return namingOldCounts(q, () => cancelDocument(q, { ...data, createdBy: s.userId }));
+        return letCountsStand(q, s.userId, () => cancelDocument(q, { ...data, createdBy: s.userId }));
       });
     } catch (e) {
       fail(e);
@@ -84,7 +84,7 @@ export const saveSortingOrder = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         const s = await actorAny(q, context.userId, ["chambers", "wood"]);
-        return postSortingOrder(q, { ...data, notes: data.notes ?? "", createdBy: s.userId });
+        return letCountsStand(q, s.userId, () => postSortingOrder(q, { ...data, notes: data.notes ?? "", createdBy: s.userId }));
       });
     } catch (e) {
       fail(e);
@@ -273,7 +273,7 @@ export const savePackingPurchase = createServerFn({ method: "POST" })
         const s = await actorAny(q, context.userId, ["wood", "sales"]);
         const { corrects, ...typed } = data;
         const args = { ...typed, notes: data.notes ?? "", createdBy: s.userId };
-        return namingOldCounts(q, () => (corrects ? correctPacking(q, corrects, args) : buyPacking(q, args)));
+        return letCountsStand(q, s.userId, () => (corrects ? correctPacking(q, corrects, args) : buyPacking(q, args)));
       });
     } catch (e) {
       fail(e);
@@ -302,7 +302,7 @@ export const saveLotToPacking = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "reopen");
-        return moveLotToPacking(q, { ...data, createdBy: s.userId });
+        return letCountsStand(q, s.userId, () => moveLotToPacking(q, { ...data, createdBy: s.userId }));
       });
     } catch (e) {
       fail(e);
@@ -316,8 +316,9 @@ export const saveContainerPacking = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         const s = await actorAny(q, context.userId, ["export", "chambers"]);
-        const r = await packContainerBags(q, { ...data, notes: data.notes ?? "", createdBy: s.userId });
-        return can(s.role, "seeCost") ? r : { id: r.id, amount: null };
+        const args = { ...data, notes: data.notes ?? "", createdBy: s.userId };
+        const r = await letCountsStand(q, s.userId, () => packContainerBags(q, args));
+        return can(s.role, "seeCost") ? r : { ...r, amount: null };
       });
     } catch (e) {
       fail(e);

@@ -1,5 +1,5 @@
 import { displayMoney, errorText, isolate } from "@/components/language";
-import { PackingPicker, type PackingRow, PayField, RowActions, SupplierField, packingRows, packingUses, sayCountAgain, useSave } from "@/components/form-kit";
+import { PackingPicker, type PackingRow, PayField, RowActions, SupplierField, packingRows, packingUses, sayCounts, useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import {
   Button,
@@ -96,7 +96,7 @@ function StartForm({ kilns, onClose, onSaved }: { kilns: number[]; onClose: () =
             },
           });
           toast.success(tr("success"));
-          sayCountAgain(tr, started.countAgain);
+          sayCounts(tr, started.counts);
           if (started.tooEarly) toast.warning(tr("tooEarly"));
           onSaved();
         } catch (err) {
@@ -348,7 +348,7 @@ function OpenRun({
               void save(async () => {
                 const r = await saveCancelLoad({ data: { batchId } });
                 toast.success(tr("success"));
-                sayCountAgain(tr, r.countAgain);
+                sayCounts(tr, r.counts);
                 onSaved();
               });
             }}
@@ -521,7 +521,7 @@ function FinishForm({
         if (!confirmAction(tr("confirmFinish"))) return;
         setBusy(true);
         try {
-          await saveFinishBatch({
+          const { counts } = await saveFinishBatch({
             data: {
               batchId,
               totalBags: Number(bags),
@@ -534,6 +534,7 @@ function FinishForm({
             },
           });
           toast.success(tr("success"));
+          sayCounts(tr, counts);
           onSaved();
         } catch (err) {
           toast.error(errorText(err));
@@ -767,8 +768,9 @@ function RunCost({ run, onReopened }: { run: KilnRun; onReopened: () => void }) 
             e.preventDefault();
             if (!confirmAction(tr("confirmReopenRun"))) return;
             try {
-              await saveReopenBatch({ data: { batchId: run.batchId, reason } });
+              const { counts } = await saveReopenBatch({ data: { batchId: run.batchId, reason } });
               toast.success(tr("success"));
+              sayCounts(tr, counts);
               onReopened();
             } catch (err) {
               toast.error(errorText(err));

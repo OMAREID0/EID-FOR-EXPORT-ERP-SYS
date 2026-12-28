@@ -1,5 +1,5 @@
 import { displayMoney, errorText } from "@/components/language";
-import { CorrectNote, PayField, RowActions, SupplierField, sayCountAgain, useSave } from "@/components/form-kit";
+import { CorrectNote, PayField, RowActions, SupplierField, sayCounts, useSave } from "@/components/form-kit";
 import { stepName } from "@/components/kiln-forms";
 import { ListHead } from "@/components/month-choice";
 import { PackingPanel } from "@/components/packing-panel";
@@ -472,7 +472,7 @@ function BuyCharcoalForm({ correct, onDone }: { correct?: Purchase; onDone: () =
             },
           });
           toast.success(tr("success"));
-          sayCountAgain(tr, saved.countAgain);
+          sayCounts(tr, saved.counts);
           onDone();
         });
       }}
@@ -672,8 +672,9 @@ function EmptiedForm({ lot, onDone }: { lot: Lot; onDone: () => Promise<void> })
         e.preventDefault();
         const fd = new FormData(e.currentTarget);
         void save(async () => {
-          await saveLotToPacking({ data: { lotId: lot.id, itemId: Number(fd.get("itemId")), docDate: String(fd.get("docDate")) } });
+          const { counts } = await saveLotToPacking({ data: { lotId: lot.id, itemId: Number(fd.get("itemId")), docDate: String(fd.get("docDate")) } });
           toast.success(tr("success"));
+          sayCounts(tr, counts);
           await onDone();
         });
       }}

@@ -9,9 +9,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { centerPnl } from "./center-pnl.ts";
 import { containerFigures } from "./container-books.ts";
+import { countDays, letCountsStand } from "./counts.ts";
 import { PlantError } from "./errors.ts";
 import { runStructuralChecks } from "./invariants.ts";
-import { lastCounts } from "./old-counts.ts";
 import type { LaborTarget } from "./labor-targets.ts";
 import { correctFirstStock, postOpeningPage } from "./opening-stock.ts";
 import { closePeriod } from "./periods.ts";
@@ -595,18 +595,29 @@ async function assertExact(w: World, step: string) {
 /** What the store holds of everything that was counted, and by how much the last count of it is off. */
 async function countsNow(w: World) {
   const stock = new Map((await w.q<{ key: string; held: number }>(
-    `select 'wood:' || wood_type_id || ':' as key, sum(tons_remaining)::float8 as held from wood_lots group by wood_type_id
+    `select 'wood:' || wood_type_id || ':0' as key, sum(tons_remaining)::float8 as held from wood_lots group by wood_type_id
      union all select 'charcoal:' || grade_id || ':' || bag_weight_kg, sum(bags_remaining)::float8 from charcoal_lots group by grade_id, bag_weight_kg
-     union all select 'bags:' || id || ':', quantity::float8 from packing_items`,
+     union all select 'bags:' || id || ':0', quantity::float8 from packing_items`,
   )).map((s) => [s.key, s.held]));
-  return new Map((await lastCounts(w.q)).map((c) => [c.key, { day: c.day, gap: Number(c.gap), held: stock.get(c.key) ?? 0 }]));
+  const last = new Map<string, { day: string; gap: number; held: number; open: boolean }>();
+  for (const c of await countDays(w.q)) {
+    const key = `${c.what}:${c.id}:${c.kg}`;
+    last.set(key, { day: c.day, gap: Number(c.gap) / 10_000, held: stock.get(key) ?? 0, open: c.runOpen });
+  }
+  return last;
 }
 
-/** What was typed for a day up to a count changes what that count should have found, and nothing else does. */
-async function assertCountsFollow(w: World, before: Awaited<ReturnType<typeof countsNow>>, action: string, docDate: string, step: string) {
+/**
+ * What was typed for a day up to a count does not change what is in the store: the count takes it.
+ * Only what the store does not hold any more cannot be taken, and then the count does not fit.
+ */
+async function assertCountsFollow(
+  w: World, before: Awaited<ReturnType<typeof countsNow>>, action: string, docDate: string, step: string, note: (action: string, how: string) => void,
+) {
   const oneDay = ["deliver", "load", "finish", "sort", "sell", "buyCharcoal", "buyBags", "ship", "boxBags"].includes(action);
   for (const [key, now] of await countsNow(w)) {
     const was = before.get(key);
+    if (now.gap !== 0 && now.gap !== was?.gap) note("a count", now.open ? "waits for its run" : "does not fit");
     if (action.startsWith("count")) {
       if (was?.day !== now.day || was.held !== now.held) assert.equal(now.gap, 0, `${step}: ${key} was counted just now`);
       continue;
@@ -614,6 +625,8 @@ async function assertCountsFollow(w: World, before: Awaited<ReturnType<typeof co
     if (!was || (!oneDay && now.day !== LAST_DAY)) continue;
     const moved = !oneDay || docDate <= now.day ? now.held - was.held : 0;
     assert.equal((now.gap - was.gap).toFixed(4), moved.toFixed(4), `${step} on ${docDate}: ${key}, counted on ${now.day}`);
+    // More was used since the count than he saw then.
+    if (now.gap > 0 && now.gap !== was.gap && !now.open) assert.ok(now.held <= was.held, `${step}: ${key} did not fit, and there is enough in the store`);
   }
 }
 
@@ -639,7 +652,10 @@ describe("random months", () => {
         const counts = await countsNow(w);
         await w.q("begin");
         try {
-          await ACTIONS[action]!(w, r, docDate);
+          await letCountsStand(w.q, "test", async () => {
+            await ACTIONS[action]!(w, r, docDate);
+            return {};
+          });
           await w.q("commit");
           posted += 1;
           note(action, "posted");
@@ -650,7 +666,7 @@ describe("random months", () => {
           continue;
         }
         await assertExact(w, `step ${step} ${action}`);
-        await assertCountsFollow(w, counts, action, docDate, `step ${step} ${action}`);
+        await assertCountsFollow(w, counts, action, docDate, `step ${step} ${action}`, note);
         if (closed) assert.deepEqual(await centerPnl(w.q, march), closed, `step ${step} ${action}: a closed month moved`);
       }
       if (process.env.RANDOM_BOOKS_TELL) console.log(JSON.stringify([...tally].sort(), null, 1));

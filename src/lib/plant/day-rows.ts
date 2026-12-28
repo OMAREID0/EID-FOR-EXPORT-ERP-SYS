@@ -3,7 +3,7 @@
  * and the program behind it. Nothing here touches the books.
  */
 import type { DictKey } from "./i18n.ts";
-import type { OldCount } from "./old-counts.ts";
+import type { CountNews } from "./counts.ts";
 import type { Wallet } from "./types.ts";
 
 export const DAY_SECTIONS = [
@@ -155,11 +155,11 @@ export type DayProblem = {
 export type DayWarning = {
   section: DaySection;
   key: string;
-  what: "countAgain" | "yieldOutside" | "sortGap" | "woodGap" | "advance" | "cashGap" | "tooEarly" | "newName" | "boxBelowZero";
+  what: "countAgain" | "countMoved" | "yieldOutside" | "sortGap" | "woodGap" | "advance" | "cashGap" | "tooEarly" | "newName" | "boxBelowZero";
   /** The size of it, when it has one. */
   text?: string;
-  /** What has to be counted again. */
-  count?: OldCount;
+  /** The count that these lines changed, or that has to be done again. */
+  count?: CountNews;
   /** The cash box or bank it is about. */
   box?: Wallet;
 };

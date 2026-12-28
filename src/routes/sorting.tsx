@@ -1,5 +1,5 @@
 import { errorText } from "@/components/language";
-import { RowActions, useSave } from "@/components/form-kit";
+import { RowActions, sayCounts, useSave } from "@/components/form-kit";
 import { ListHead } from "@/components/month-choice";
 import { usePlant } from "@/components/plant-state";
 import { AppShell } from "@/components/shell";
@@ -136,7 +136,7 @@ function SortForm({ lots, onDone }: { lots: Lot[]; onDone: () => void }) {
         e.preventDefault();
         if (off && !confirmAction(tr("sortGap"))) return;
         void save(async () => {
-          await saveSortingOrder({
+          const { counts } = await saveSortingOrder({
             data: {
               docDate,
               inputs: lots.map((l) => ({ lotId: l.id, bags: savedNumber(taken[l.id] ?? "") })).filter((l) => l.bags > 0),
@@ -146,6 +146,7 @@ function SortForm({ lots, onDone }: { lots: Lot[]; onDone: () => void }) {
             },
           });
           toast.success(tr("success"));
+          sayCounts(tr, counts);
           onDone();
         });
       }}

@@ -1,6 +1,6 @@
 /** What each list of the day page offers, and what a new line starts with. */
 import { COST_NAME } from "@/components/container-money";
-import { countName, errorText, isolate } from "@/components/language";
+import { countMovedText, countName, errorText, isolate } from "@/components/language";
 import type { PlantBoot } from "@/components/plant-state";
 import { nonce } from "@/components/ui";
 import { methodName, walletName } from "@/components/wallet-options";
@@ -368,7 +368,7 @@ export function lineTotal(c: DayContext, section: DaySection, row: DayRow): Cent
 }
 
 const WARNING: Record<DayWarning["what"], DictKey> = {
-  countAgain: "countAgain", yieldOutside: "warnYield", sortGap: "sortGap", woodGap: "warnWood", advance: "warnAdvance", cashGap: "warnCash",
+  countAgain: "countAgain", countMoved: "countMoved", yieldOutside: "warnYield", sortGap: "sortGap", woodGap: "warnWood", advance: "warnAdvance", cashGap: "warnCash",
   tooEarly: "tooEarly", newName: "newName", boxBelowZero: "boxBelowZero",
 };
 const FAULT = { missing: "isMissing", notNumber: "isNoNumber", notWhole: "isNotWhole" } as const;
@@ -380,7 +380,7 @@ export function problemText(tr: (key: DictKey) => string, p: DayProblem): string
 }
 
 export const warningText = (tr: (key: DictKey) => string, w: DayWarning) =>
-  tr(WARNING[w.what])
+  w.what === "countMoved" ? countMovedText(w.count!) : tr(WARNING[w.what])
     .replace("{text}", isolate(w.text ?? ""))
     .replace("{box}", w.box ? walletName(tr, w.box) : "")
     .replace("{what}", w.count ? countName(w.count) : "");

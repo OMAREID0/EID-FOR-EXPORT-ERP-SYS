@@ -16,7 +16,7 @@ import { PlantError } from "./errors.ts";
 import type { DictKey } from "./i18n.ts";
 import { CHECK_NAMES, runStructuralChecks } from "./invariants.ts";
 import { signedLine } from "./late-cost.ts";
-import { oldCounts } from "./old-counts.ts";
+import { oldCounts } from "./counts.ts";
 import { closePeriod } from "./periods.ts";
 import { audit, money, one, postJournal, type Q, walletBalance, withSetting } from "./posting-core.ts";
 import { percentOf, rateOn } from "./rates.ts";
@@ -111,7 +111,7 @@ export async function closeChecks(q: Q, month: Month): Promise<CloseCheck[]> {
     days: days.filter((d) => d.status === "Empty").map((d) => ({ day: d.day })),
     drafts: days.filter((d) => d.status === "Draft").map((d) => ({ day: d.day })),
     wood: await uncountedWood(q, month),
-    counts: (await oldCounts(q)).filter((c) => c.day <= month.to).map(({ en, ar, day }) => ({ name: { en, ar }, day })),
+    counts: (await oldCounts(q, month.to)).map(({ name, day }) => ({ name, day })),
     rates: await missingRates(q, month),
     assets: seen!.assets ? [] : [{ word: "noAssetsYet" }],
     // Once, before the first month: the program has to agree with his own notebooks.

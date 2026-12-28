@@ -44,7 +44,7 @@ import {
 } from "./types";
 import { parseCents } from "./decimal";
 import { actor, actorAny, fail } from "./api-shared";
-import { namingOldCounts } from "./old-counts";
+import { letCountsStand } from "./counts";
 import { assertBagName, assertBagWeightKg } from "./validate";
 
 const cashMethodZ = z.enum(CASH_METHODS);
@@ -87,7 +87,7 @@ export const saveWoodDelivery = createServerFn({ method: "POST" })
         const s = await actor(q, context.userId, "wood");
         const { corrects, ...typed } = data;
         const args = { ...typed, notes: data.notes ?? "", createdBy: s.userId };
-        return namingOldCounts(q, () => (corrects ? correctWoodDelivery(q, corrects, args) : postWoodDelivery(q, args)));
+        return letCountsStand(q, s.userId, () => (corrects ? correctWoodDelivery(q, corrects, args) : postWoodDelivery(q, args)));
       });
     } catch (e) {
       fail(e);
@@ -224,7 +224,7 @@ export const saveStartBatch = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "startBatch");
-        return namingOldCounts(q, () => startLine(q, { ...data, createdBy: s.userId }));
+        return letCountsStand(q, s.userId, () => startLine(q, { ...data, createdBy: s.userId }));
       });
     } catch (e) {
       fail(e);
@@ -349,7 +349,7 @@ export const saveFinishBatch = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "closeBatch");
-        const r = await finishBatch(q, { ...data, closedBy: s.userId });
+        const r = await letCountsStand(q, s.userId, () => finishBatch(q, { ...data, closedBy: s.userId }));
         if (!can(s.role, "seeCost")) {
           return { ...r, totalBatchCost: null, costPerBag: null, yieldPercent: null };
         }
@@ -447,7 +447,7 @@ export const saveCancelLoad = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "startBatch");
-        return namingOldCounts(q, () => cancelLoad(q, { ...data, userId: s.userId }));
+        return letCountsStand(q, s.userId, () => cancelLoad(q, { ...data, userId: s.userId }));
       });
     } catch (e) {
       fail(e);
@@ -461,8 +461,10 @@ export const saveReopenBatch = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "reopen");
-        await reopenBatch(q, { ...data, userId: s.userId });
-        return { ok: true };
+        return letCountsStand(q, s.userId, async () => {
+          await reopenBatch(q, { ...data, userId: s.userId });
+          return { ok: true };
+        });
       });
     } catch (e) {
       fail(e);
@@ -508,7 +510,7 @@ export const saveSale = createServerFn({ method: "POST" })
         const s = await actor(q, context.userId, "sales");
         const { corrects, ...typed } = data;
         const args = { ...typed, notes: data.notes ?? "", createdBy: s.userId };
-        const r = corrects ? await correctSale(q, corrects, args) : await postSale(q, args);
+        const r = await letCountsStand(q, s.userId, () => (corrects ? correctSale(q, corrects, args) : postSale(q, args)));
         return can(s.role, "seeCost") ? r : { ...r, cogs: null };
       });
     } catch (e) {
@@ -703,7 +705,7 @@ export const saveCharcoalPurchase = createServerFn({ method: "POST" })
         const s = await actorAny(q, context.userId, ["wood", "sales"]);
         const { corrects, ...typed } = data;
         const args = { ...typed, notes: data.notes ?? "", createdBy: s.userId };
-        return namingOldCounts(q, () => (corrects ? correctCharcoalPurchase(q, corrects, args) : postCharcoalPurchase(q, args)));
+        return letCountsStand(q, s.userId, () => (corrects ? correctCharcoalPurchase(q, corrects, args) : postCharcoalPurchase(q, args)));
       });
     } catch (e) {
       fail(e);

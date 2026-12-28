@@ -36,6 +36,7 @@ import {
   countPacking,
   finishBatch,
   loadSiftPercent,
+  lotsFor,
   money,
   OF_THE_FIRST_DAY,
   one,
@@ -125,12 +126,13 @@ async function workOf(q: Q, typed: string, docDate: string): Promise<LaborTarget
 }
 
 /** Raw bags for a sorting order, oldest first. */
-async function rawBags(q: Q, gradeId: number, kg: string, bags: string, docDate: string) {
+async function rawBags(q: Q, gradeId: number, kg: string, bags: string, by: { docDate: string; createdBy: string }) {
+  await lotsFor(q, { ...by, gradeId, bagKg: kg, need: bags });
   const lots = await q<{ id: number; left: string }>(
     `select id, bags_remaining::text as left from charcoal_lots
       where grade_id = $1 and bag_weight_kg = $2::numeric and bags_remaining > 0 and closed_doc_date <= $3::date
       order by closed_doc_date, id`,
-    [gradeId, kg, docDate],
+    [gradeId, kg, by.docDate],
   );
   let need = parseScaled(bags, 3);
   const inputs: { lotId: number; bags: number }[] = [];
@@ -290,7 +292,7 @@ function readDay(day: Day): { jobs: Job[]; problems: DayProblem[]; body: DayBody
     const bags = line.number("bags");
     const kilos = Object.fromEntries(SORTED_GRADES.map((g) => [g, line.zeroOrMore(g)])) as Record<(typeof SORTED_GRADES)[number], string>;
     add(line, 50, async (q) => {
-      const inputs = await rawBags(q, Number(gradeId), kg ?? "0", bags, docDate);
+      const inputs = await rawBags(q, Number(gradeId), kg ?? "0", bags, by);
       const done = await postSortingOrder(q, { ...by, inputs, kilos });
       return done.warn ? ["sortGap"] : [];
     });
@@ -440,7 +442,7 @@ export async function postDay(q: Q, args: { docDate: string; createdBy: string; 
   await assertPeriodOpen(q, args.docDate);
   const day: Day = { ...args, lists: await loadLists(q) };
   const empty = DAY_SECTIONS.filter((s) => !typedRows(args.body, s).length);
-  const done = await postAndCheck(q, () => readDay(day), () => "counts");
+  const done = await postAndCheck(q, args.createdBy, () => readDay(day), () => "counts");
   if (done.problems.length) return { ...done, figures: null, empty };
   const figures = await dayFigures(q, args.docDate);
   // The box holds enough today, or the day was refused. A day that is typed late can still be short.

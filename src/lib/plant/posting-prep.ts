@@ -1,6 +1,6 @@
 import { formatCents } from "./decimal.ts";
 import { localTodayISO } from "./dates.ts";
-import { oldCounts } from "./old-counts.ts";
+import { toCountAgain } from "./counts.ts";
 import { type Q, money, one } from "./posting-core.ts";
 
 export async function plantAlerts(q: Q) {
@@ -49,7 +49,7 @@ export async function plantAlerts(q: Q) {
     uninvested: formatCents(cashTotal),
     idleCash: idleLimit > 0n && cashTotal > idleLimit,
     lowWood,
-    countAgain: (await oldCounts(q)).filter((c) => !c.waits),
+    countAgain: await toCountAgain(q),
     wood,
     lowYield: yields,
     suppliers,

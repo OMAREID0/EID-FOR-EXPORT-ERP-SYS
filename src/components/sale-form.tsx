@@ -1,15 +1,5 @@
 import { displayMoney } from "@/components/language";
-import {
-  CorrectNote,
-  PackingPicker,
-  PaidFields,
-  PayField,
-  SupplierField,
-  packingRows,
-  packingUses,
-  usePaid,
-  useSave,
-} from "@/components/form-kit";
+import { CorrectNote, PackingPicker, PaidFields, PayField, SupplierField, packingRows, packingUses, sayCounts, usePaid, useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import { Button, DateInput, Field, Input, Select, nonce, onEnterNext, todayISO } from "@/components/ui";
 import type { PayMethod } from "@/components/wallet-options";
@@ -149,6 +139,7 @@ export function SaleForm({ correct, onDone }: { correct?: SaleRow; onDone: () =>
           });
           toast.success(`${tr("success")} ${displayMoney(r.revenue)}`);
           if (r.tooEarly) toast.warning(tr("tooEarly"));
+          sayCounts(tr, r.counts);
           onDone();
         });
       }}

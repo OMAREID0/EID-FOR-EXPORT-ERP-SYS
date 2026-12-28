@@ -3,6 +3,7 @@ import { authMiddleware } from "@/lib/auth/middleware";
 import { z } from "zod";
 import { actor, actorAny, fail } from "./api-shared";
 import { containerFigures, type ContainerFigures } from "./container-books";
+import { letCountsStand } from "./counts";
 import { formatCents, parseCents } from "./decimal";
 import { PlantError } from "./errors";
 import {
@@ -155,8 +156,8 @@ export const saveShipContainer = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         const s = await moneyActor(q, context.userId);
-        const r = await shipContainer(q, { ...data, createdBy: s.userId });
-        return { id: r.id, netKg: r.netKg, tooEarly: r.tooEarly };
+        const r = await letCountsStand(q, s.userId, () => shipContainer(q, { ...data, createdBy: s.userId }));
+        return { id: r.id, netKg: r.netKg, tooEarly: r.tooEarly, counts: r.counts };
       });
     } catch (e) {
       fail(e);
@@ -250,7 +251,7 @@ export const saveUnshipContainer = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "reopen");
-        return unshipContainer(q, { ...data, createdBy: s.userId });
+        return letCountsStand(q, s.userId, () => unshipContainer(q, { ...data, createdBy: s.userId }));
       });
     } catch (e) {
       fail(e);
@@ -266,7 +267,7 @@ export const saveVoidContainer = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "reopen");
-        return voidContainer(q, { ...data, createdBy: s.userId });
+        return letCountsStand(q, s.userId, () => voidContainer(q, { ...data, createdBy: s.userId }));
       });
     } catch (e) {
       fail(e);

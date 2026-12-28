@@ -68,6 +68,7 @@ import {
   withSetting,
 } from "./posting-core.ts";
 import { releaseContainerWages } from "./posting-labor.ts";
+import { lotsFor } from "./posting-ops.ts";
 import { type PackingUse, returnPacking, takePacking } from "./posting-packing.ts";
 import {
   ACCOUNTS,
@@ -388,7 +389,7 @@ export async function packContainerBags(
   if (box.status === "Void") throw new PlantError("IMMUTABLE", "This container was cancelled.");
   const next = await one<{ id: number }>(q, `select nextval('export_container_costs_id_seq')::int as id`);
   const source = { docDate: args.docDate, sourceType: "ContainerCost", sourceId: next.id };
-  const cost = await takePacking(q, source, "Container", args.uses);
+  const cost = await takePacking(q, { ...source, createdBy: args.createdBy }, "Container", args.uses);
   if (cost <= 0n) throw new PlantError("PRICE_NEEDED", "These empty bags have no cost yet. Type their purchase first.");
   await q(
     `insert into export_container_costs
@@ -448,7 +449,7 @@ export async function takeBackContainerCost(q: Q, args: TakeBack) {
 /* ─────────────── shipping ─────────────── */
 
 /** Oldest lots first, inside each chosen grade. */
-async function takeForContainer(q: Q, shipmentId: number) {
+async function takeForContainer(q: Q, shipmentId: number, by: { docDate: string; createdBy: string }) {
   const packs = await q<{ pack_size_kg: string; bags: number; grade_id: number | null }>(
     `select pack_size_kg::text as pack_size_kg, bags, grade_id from export_pack_lines where shipment_id = $1 order by id`,
     [shipmentId],
@@ -458,8 +459,7 @@ async function takeForContainer(q: Q, shipmentId: number) {
   const plan = planContainer(lines.map((l) => ({ ...l, gradeId: gradeOf(l, grades) })));
   const takes: LotTake[] = [];
   for (const need of plan.byGrade) {
-    const lots = await loadCharcoalLots(q, need.gradeId, KILO_BAG);
-    const onHand = lots.reduce((sum, l) => sum + parseKg(String(l.bagsRemaining)), 0n);
+    const { lots, have: onHand } = await lotsFor(q, { ...by, gradeId: need.gradeId, bagKg: KILO_BAG, need: formatKg(need.kg) });
     if (onHand < need.kg) {
       const name = grades.find((g) => g.id === need.gradeId)!.name_en;
       throw new PlantError(
@@ -528,7 +528,9 @@ export async function shipContainer(
     throw new PlantError("IMMUTABLE", box.status === "Void" ? "This container was cancelled." : "Container is already shipped.");
   }
   const day = await stepDay(q, box, args.shipDate);
-  const { netKg, taken } = await takeForContainer(q, box.id);
+  const { netKg, taken } = await withSetting(q, "app.corrects_on", day.correctsOn ?? "", () =>
+    takeForContainer(q, box.id, { docDate: day.date, createdBy: args.createdBy }),
+  );
   const cost = taken.reduce((sum, t) => sum + t.cogsCents, 0n);
   const source = { docDate: day.date, sourceType: "Shipment", sourceId: box.id };
   await withSetting(q, "app.corrects_on", day.correctsOn ?? "", async () => {

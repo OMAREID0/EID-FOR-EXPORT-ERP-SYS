@@ -3,12 +3,13 @@
  * charcoal. Bags leave at their average cost, and the last ones take all that is left.
  */
 import { changeCost } from "./container-books.ts";
+import { firstCountSince, giveBackMissed, sacksOf } from "./counts.ts";
 import { type Cents, divAway, formatCents, parseCents, parseScaled, shareOfValue } from "./decimal.ts";
 import { assertDocumentDate } from "./dates.ts";
 import { PlantError } from "./errors.ts";
 import { type CountedOn, addSharedCostToRun, matchDay, signedLine } from "./late-cost.ts";
 import { correctionDay } from "./periods.ts";
-import { postSupplierPayment } from "./posting-buy.ts";
+import { type InPlaceOf, postSupplierPayment } from "./posting-buy.ts";
 import {
   type JournalLine,
   type Q,
@@ -51,29 +52,48 @@ async function moveItem(
 }
 
 /**
- * The counts since a day saw the bags as they were. When the books hold more or less on that day,
- * they found or missed as much less, the first count first. The caller works out the values again.
- * See letCountsStand for wood. Returns whether a count changed.
+ * The books hold `change` more on the evening of a count than he counted, so the count misses as
+ * much more, or finds as much less. Below zero it is the other way. Returns what the count took:
+ * bags that are not on the shelf any more cannot be missed. See bagsAtCount for charcoal.
  */
-async function letBagCountsStand(q: Q, itemId: number, since: string, change: number): Promise<boolean> {
-  const counts = await q<{ id: number; day: string; off: number }>(
-    `select * from (select source_id as id, min(coalesce(corrects_on, doc_date))::text as day, sum(quantity)::int as off, min(id) as first
-                      from packing_moves where item_id = $1 and source_type = 'PackingCount' group by source_id) c
-      where off <> 0 and day >= $2 order by first`,
-    [itemId, since.slice(0, 10)],
+export async function sacksAtCount(
+  q: Q,
+  at: { itemId: number; day: string },
+  change: bigint,
+  entry: PurchaseEntry,
+): Promise<bigint> {
+  const shelf = BigInt((await loadItem(q, at.itemId)).quantity);
+  const took = change > shelf ? shelf : change;
+  if (took === 0n) return 0n;
+  const [count] = await q<{ id: number }>(
+    `select source_id as id from packing_moves
+      where item_id = $1 and source_type = 'PackingCount' and coalesce(corrects_on, doc_date) = $2::date order by id desc limit 1`,
+    [at.itemId, at.day],
   );
-  let need = change;
-  for (const { id, day, off } of counts) {
-    if (need === 0) break;
-    if (off < 0 !== need < 0) continue;
-    const part = need < 0 ? Math.min(-need, -off) : -Math.min(need, off);
-    const on = await correctionDay(q, day);
-    await withSetting(q, "app.corrects_on", on.correctsOn ?? "", () =>
-      moveItem(q, { docDate: on.date, sourceType: "PackingCount", sourceId: id }, { itemId, kind: "Count", quantity: part, value: 0n }),
-    );
-    need += part;
-  }
-  return need !== change;
+  const id = count?.id ?? (await nextCountId(q));
+  const on = await correctionDay(q, at.day);
+  await withSetting(q, "app.corrects_on", on.correctsOn ?? "", () =>
+    moveItem(q, { docDate: on.date, sourceType: "PackingCount", sourceId: id }, { itemId: at.itemId, kind: "Count", quantity: Number(-took), value: 0n }),
+  );
+  await revalueItem(q, at.itemId, entry);
+  return took;
+}
+
+const nextCountId = async (q: Q) => (await one<{ id: number }>(q, `select nextval('packing_moves_id_seq')::int as id`)).id;
+
+/**
+ * Bags leave the shelf that never came, and more of them were used. A count since then saw bags
+ * that the books would not hold: he had them all the same, so that count finds them. What was used
+ * before it has to be there without them. Returns false when it was not.
+ */
+async function roomOnShelf(q: Q, p: { itemId: number; day: string }, gone: number, entry: PurchaseEntry): Promise<boolean> {
+  const item = await loadItem(q, p.itemId);
+  if (item.quantity >= gone) return true;
+  const count = await firstCountSince(q, sacksOf(p.itemId), p.day);
+  // What the books held before that count. Its amounts have four decimals.
+  if (!count || count.counted + count.gap - count.off < BigInt(gone) * 10_000n) return false;
+  await sacksAtCount(q, { itemId: p.itemId, day: count.day }, BigInt(item.quantity - gone), entry);
+  return true;
 }
 
 export async function savePackingItem(
@@ -129,12 +149,14 @@ export async function quotePacking(q: Q, uses: PackingUse[]): Promise<Cents> {
 /** Take empty bags out. Returns what they cost. The caller posts it. */
 export async function takePacking(
   q: Q,
-  source: MoveSource,
+  { createdBy, ...source }: MoveSource & { createdBy: string },
   kind: "Kiln" | "Sale" | "Container",
   uses: PackingUse[],
 ): Promise<Cents> {
   let cost = 0n;
   for (const use of uses) {
+    const have = String((await loadItem(q, use.itemId)).quantity);
+    await giveBackMissed(q, sacksOf(use.itemId), { docDate: source.docDate, need: String(wholeBags(use.quantity)), have, createdBy });
     const { item, quantity, value } = await priceOf(q, use);
     await moveItem(q, source, { itemId: item.id, kind, quantity: -quantity, value: -value });
     cost += value;
@@ -174,8 +196,6 @@ export type PackingPurchaseArgs = {
   notes: string;
   createdBy: string;
   clientNonce?: string;
-  /** It takes the place of another purchase, which looks after the counts. */
-  instead?: boolean;
 };
 
 function readPurchase(args: PackingPurchaseArgs) {
@@ -240,10 +260,6 @@ export async function buyPacking(q: Q, args: PackingPurchaseArgs) {
       packingPurchaseId: row.id,
     });
   }
-  // They were there when the shelf was counted, so the count did not find these bags.
-  if (!args.instead && (await letBagCountsStand(q, item.id, args.docDate, quantity))) {
-    await revalueItem(q, item.id, { docDate: args.docDate, createdBy: args.createdBy, reason: "Typed after the count" });
-  }
   return { id: row.id };
 }
 
@@ -265,14 +281,14 @@ async function reversePurchaseEntries(q: Q, id: number, entry: PurchaseEntry) {
  */
 export async function reversePackingPurchase(q: Q, args: { id: number } & PurchaseEntry) {
   const p = await loadPurchase(q, args.id);
-  await letBagCountsStand(q, p.itemId, p.day, -p.quantity);
-  const item = await loadItem(q, p.itemId);
-  if (item.quantity < p.quantity) {
+  if (!(await roomOnShelf(q, p, p.quantity, args))) {
+    const item = await loadItem(q, p.itemId);
     throw new PlantError(
       "STOCK_USED",
       `${p.quantity} bags were bought and only ${item.quantity} of ${item.name} are left. You can still correct the price, supplier and count.`,
     );
   }
+  const item = await loadItem(q, p.itemId);
   await reversePurchaseEntries(q, args.id, args);
   const source = { docDate: args.docDate, sourceType: "PackingPurchase", sourceId: args.id };
   await moveItem(q, source, { itemId: item.id, kind: "Reversal", quantity: -p.quantity, value: -p.total });
@@ -284,13 +300,13 @@ export async function correctPackingPurchase(
   q: Q,
   id: number,
   args: PackingPurchaseArgs,
-  entry: { docDate: string; reason: string },
+  entry: InPlaceOf,
 ) {
   const p = await loadPurchase(q, id);
   const next = readPurchase(args);
   const back = { ...entry, createdBy: args.createdBy };
   const replace = async () => {
-    const made = await buyPacking(q, { ...args, instead: args.itemId === p.itemId });
+    const made = await entry.asNew(() => buyPacking(q, args));
     // The bags take the place of the first ones, so uses since then get their price.
     await q(`update packing_purchases set replaces_id = $2 where id = $1`, [made.id, id]);
     return made;
@@ -301,9 +317,8 @@ export async function correctPackingPurchase(
     await revalueItem(q, args.itemId, back);
     return made;
   }
-  await letBagCountsStand(q, p.itemId, p.day, next.quantity - p.quantity);
-  const item = await loadItem(q, p.itemId);
-  if (item.quantity + next.quantity < p.quantity) {
+  if (!(await roomOnShelf(q, p, p.quantity - next.quantity, back))) {
+    const item = await loadItem(q, p.itemId);
     throw new PlantError(
       "STOCK_USED",
       `${p.quantity - item.quantity} of these bags were already used. Keep the number ${p.quantity} and correct the amount instead: the cost is right then.`,
@@ -313,8 +328,8 @@ export async function correctPackingPurchase(
   // The new bags come in first, so the stock never passes below zero.
   const made = await replace();
   const source = { docDate: entry.docDate, sourceType: "PackingPurchase", sourceId: id };
-  await moveItem(q, source, { itemId: item.id, kind: "Reversal", quantity: -p.quantity, value: -p.total });
-  await revalueItem(q, item.id, back);
+  await moveItem(q, source, { itemId: p.itemId, kind: "Reversal", quantity: -p.quantity, value: -p.total });
+  await revalueItem(q, p.itemId, back);
   return made;
 }
 
@@ -340,20 +355,17 @@ export async function addOpeningBags(
   const item = await loadItem(q, args.itemId);
   const source = { docDate: args.docDate, sourceType: "OpeningStock", sourceId: args.documentId };
   await moveItem(q, source, { itemId: item.id, kind: "Bought", quantity: args.quantity, value: args.value });
-  if (await letBagCountsStand(q, item.id, args.docDate, args.quantity)) {
-    await revalueItem(q, item.id, { docDate: args.docDate, createdBy: args.createdBy, reason: "Bags of the first day were added" });
-  }
 }
 
 export async function takeBackOpeningBags(
   q: Q,
   args: { docDate: string; documentId: number; itemId: number; quantity: number; value: Cents; createdBy: string; reason: string },
 ) {
-  await letBagCountsStand(q, args.itemId, args.docDate, -args.quantity);
-  const item = await loadItem(q, args.itemId);
-  if (item.quantity < args.quantity) {
-    throw new PlantError("STOCK_USED", `${args.quantity - item.quantity} of these bags were already used.`);
+  if (!(await roomOnShelf(q, { itemId: args.itemId, day: args.docDate }, args.quantity, args))) {
+    const left = (await loadItem(q, args.itemId)).quantity;
+    throw new PlantError("STOCK_USED", `${args.quantity - left} of these bags were already used.`);
   }
+  const item = await loadItem(q, args.itemId);
   const source = { docDate: args.docDate, sourceType: "OpeningStock", sourceId: args.documentId };
   await moveItem(q, source, { itemId: item.id, kind: "Reversal", quantity: -args.quantity, value: -args.value });
   await revalueItem(q, item.id, args);
@@ -388,7 +400,8 @@ function valueOf(shelf: Shelf, change: number): Cents {
 /** Documents that bring bags in. What they cost is their own. */
 const CAME_IN = new Set(["PackingPurchase", "PackingFromCharcoal", "OpeningStock"]);
 
-type HeldBags = Lot & { sourceType: string; sourceId: number; kind: MoveKind; day: string; was: Cents };
+/** What a document holds, while its moves are read. `all` is what they add up to, and `day` its real day. */
+type HeldBags = Lot & { sourceType: string; sourceId: number; kind: MoveKind; day: string; was: Cents; all: number };
 
 /**
  * Work out again what every document paid for its empty bags, as if each purchase had been typed
@@ -396,52 +409,52 @@ type HeldBags = Lot & { sourceType: string; sourceId: number; kind: MoveKind; da
  * took them, in their own months.
  */
 async function revalueItem(q: Q, itemId: number, entry: PurchaseEntry) {
+  // In the order of the days: what came, what was used, and what was counted in the evening.
   const moves = await q<{
     kind: MoveKind; quantity: number; value: string; source_type: string; source_id: number; day: string; dropped: boolean;
   }>(
-    `with recursive chain as (
-       select id, id as first from packing_purchases where replaces_id is null
-       union all
-       select p.id, c.first from packing_purchases p join chain c on p.replaces_id = c.id)
-     select m.kind, m.quantity, m.value_piastres::text as value, m.source_type, m.source_id, m.doc_date::text as day,
-            coalesce(p.reversed_on is not null, false) as dropped
+    `select m.kind, m.quantity, m.value_piastres::text as value, m.source_type, m.source_id,
+            coalesce(m.corrects_on, m.doc_date)::text as day, coalesce(p.reversed_on is not null, false) as dropped
        from packing_moves m
        left join packing_purchases p on m.source_type = 'PackingPurchase' and p.id = m.source_id
-       left join chain c on c.id = p.id
       where m.item_id = $1
-      -- A corrected purchase stands where the first one stood, and what a count gave back at its count.
-      order by coalesce((select min(b.id) from packing_moves b
-                          where b.source_type = 'PackingPurchase' and b.source_id = c.first and b.kind = 'Bought'),
-                        (select min(b.id) from packing_moves b
-                          where m.source_type = 'PackingCount' and b.source_type = m.source_type and b.source_id = m.source_id), m.id), m.id`,
+      order by coalesce(m.corrects_on, m.doc_date),
+               case when m.kind in ('Bought', 'FromCharcoal') then 0 when m.source_type = 'PackingCount' then 2 else 1 end, m.id`,
     [itemId],
   );
   const held = new Map<string, HeldBags>();
   for (const m of moves) {
     const key = `${m.source_type}:${m.source_id}`;
     const doc = held.get(key) ?? {
-      sourceType: m.source_type, sourceId: m.source_id, kind: m.kind, day: m.day.slice(0, 10), quantity: 0, value: 0n, was: 0n,
+      sourceType: m.source_type, sourceId: m.source_id, kind: m.kind, day: m.day.slice(0, 10), quantity: 0, value: 0n, was: 0n, all: 0,
     };
     doc.was += BigInt(m.value);
+    if (!m.dropped) doc.all += m.quantity;
     held.set(key, doc);
   }
 
-  const shelf: Shelf = { quantity: 0, value: 0n, lastPrice: null, missed: null };
+  // Bags can be used on a day before they came. They cost like the first ones that did.
+  const first = moves.find((m) => !m.dropped && m.quantity > 0 && (m.kind === "Bought" || m.kind === "FromCharcoal"));
+  const came = first && held.get(`${first.source_type}:${first.source_id}`);
+  const shelf: Shelf = { quantity: 0, value: 0n, lastPrice: came ? { quantity: came.all, value: came.was } : null, missed: null };
   let lastUser: HeldBags | null = null;
   for (const m of moves) {
-    if (m.quantity === 0 || m.dropped) continue;
     const doc = held.get(`${m.source_type}:${m.source_id}`)!;
+    const counted = m.source_type === "PackingCount";
+    // A count is one difference, whatever changed it since.
+    const quantity = counted ? doc.all - doc.quantity : m.quantity;
+    if (quantity === 0 || m.dropped) continue;
     const cameIn = m.kind === "Bought" || m.kind === "FromCharcoal";
-    const back = doc.quantity !== 0 && Math.sign(doc.quantity) !== Math.sign(m.quantity);
+    const back = doc.quantity !== 0 && Math.sign(doc.quantity) !== Math.sign(quantity);
     const value = cameIn
-      ? doc.was
+      ? shareOfValue(doc.was - doc.value, BigInt(quantity), BigInt(doc.all - doc.quantity))
       : back
-        ? -shareOfValue(doc.value, BigInt(Math.abs(m.quantity)), BigInt(Math.abs(doc.quantity)))
-        : valueOf(shelf, m.quantity);
-    shelf.quantity += m.quantity;
+        ? -shareOfValue(doc.value, BigInt(Math.abs(quantity)), BigInt(Math.abs(doc.quantity)))
+        : valueOf(shelf, quantity);
+    shelf.quantity += quantity;
     shelf.value += value;
-    if (cameIn) shelf.lastPrice = { quantity: m.quantity, value };
-    doc.quantity += m.quantity;
+    if (cameIn) shelf.lastPrice = { quantity, value };
+    doc.quantity += quantity;
     doc.value += value;
     shelf.missed = m.kind === "Count" && doc.quantity < 0 ? { quantity: -doc.quantity, value: -doc.value } : null;
     if (!cameIn) lastUser = doc;
@@ -452,8 +465,11 @@ async function revalueItem(q: Q, itemId: number, entry: PurchaseEntry) {
   for (const doc of held.values()) {
     const cost = doc.was - doc.value;
     if (cost === 0n || CAME_IN.has(doc.sourceType)) continue;
-    const source = { docDate: entry.docDate, sourceType: doc.sourceType, sourceId: doc.sourceId };
-    await moveItem(q, source, { itemId, kind: doc.kind, quantity: 0, value: -cost });
+    const on = await correctionDay(q, doc.day);
+    const source = { docDate: on.date, sourceType: doc.sourceType, sourceId: doc.sourceId };
+    await withSetting(q, "app.corrects_on", on.correctsOn ?? "", () =>
+      moveItem(q, source, { itemId, kind: doc.kind, quantity: 0, value: -cost }),
+    );
     await chargeBags(q, doc, cost, entry);
   }
 }
@@ -495,7 +511,7 @@ async function chargeBags(q: Q, doc: HeldBags, cost: Cents, entry: PurchaseEntry
       return post("SalePacking", [signedLine(ACCOUNTS.SellingCosts, cost, "Empty bags")], on);
     }
     default:
-      return post("PackingCountValue", [signedLine(ACCOUNTS.StockCount, cost)], { date: doc.day, correctsOn: null });
+      return post("PackingCountValue", [signedLine(ACCOUNTS.StockCount, cost)], await correctionDay(q, doc.day));
   }
 }
 
@@ -544,24 +560,28 @@ export async function countPacking(
     args.docDate, item.id, args.counted, args.createdBy,
   ]);
   const change = args.counted - item.quantity;
-  if (change === 0) return { quantityDifference: 0, valueDifference: "0.00" };
-  const last = async (where: string) => {
-    const [row] = await q<{ quantity: number; value: string }>(
-      `select abs(quantity)::int as quantity, abs(value_piastres)::text as value from packing_moves
-        where item_id = $1 and ${where} order by id desc limit 1`,
-      [item.id],
-    );
+  const lot = async (sql: string): Promise<Lot | null> => {
+    const [row] = await q<{ quantity: number; value: string }>(sql, [item.id]);
     return row ? { quantity: Number(row.quantity), value: BigInt(row.value) } : null;
   };
-  const lastPrice = await last("quantity > 0 and value_piastres > 0");
+  const lastPrice = await lot(
+    `select quantity, value_piastres::text as value from packing_moves
+      where item_id = $1 and quantity > 0 and value_piastres > 0 order by id desc limit 1`,
+  );
   if (change > 0 && item.quantity === 0 && !lastPrice) {
     throw new PlantError("PRICE_NEEDED", "These bags were never bought. Type them as a purchase.");
   }
-  const newest = "id = (select max(id) from packing_moves where item_id = $1)";
-  const missed = await last(`${newest} and kind = 'Count' and quantity < 0`);
+  // What the last count took off, while nothing else has moved since.
+  const missed = await lot(
+    `select -sum(quantity)::int as quantity, (-sum(value_piastres))::text as value from packing_moves
+      where item_id = $1 and source_type = 'PackingCount'
+        and source_id = (select case source_type when 'PackingCount' then source_id end from packing_moves
+                          where item_id = $1 and quantity <> 0 order by id desc limit 1)
+      having sum(quantity) < 0`,
+  );
   const value = valueOf({ quantity: item.quantity, value: item.value, lastPrice, missed }, change);
-  const row = await one<{ id: number }>(q, `select nextval('packing_moves_id_seq')::int as id`);
-  const source = { docDate: args.docDate, sourceType: "PackingCount", sourceId: row.id };
+  // A count that fits is written down too: it can miss or find something when an earlier day is put right.
+  const source = { docDate: args.docDate, sourceType: "PackingCount", sourceId: await nextCountId(q) };
   await moveItem(q, source, { itemId: item.id, kind: "Count", quantity: change, value });
   if (value !== 0n) {
     await postJournal(q, {
@@ -607,6 +627,8 @@ export async function moveLotToPacking(
   if (value !== 0n) {
     await postJournal(q, {
       ...source,
+      // Bags can come back to the lot, from a sale that is cancelled.
+      repeatable: true,
       createdBy: args.createdBy,
       memo: "Empty bags that were entered as charcoal",
       lines: [signedLine(ACCOUNTS.PackingMaterials, value), signedLine(ACCOUNTS.CharcoalInventory, -value)],

@@ -1,5 +1,5 @@
 import { displayMoney, errorText, isolate } from "@/components/language";
-import { CorrectNote, PaidFields, RowActions, usePaid, useSave } from "@/components/form-kit";
+import { CorrectNote, PaidFields, RowActions, sayCounts, usePaid, useSave } from "@/components/form-kit";
 import { ListHead } from "@/components/month-choice";
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
@@ -325,6 +325,7 @@ function DustSaleForm({
             },
           });
           toast.success(`${tr("success")} ${displayMoney(r.revenue)}`);
+          sayCounts(tr, r.counts);
           onDone();
         });
       }}

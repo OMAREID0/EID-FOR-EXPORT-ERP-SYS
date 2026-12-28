@@ -37,6 +37,7 @@ Arabic is the first language of the screens, with a button for English. Export p
 
 - Money is whole piastres. Every entry is balanced, and an entry is never changed or deleted.
 - A mistake is put right with **Correct** or **Cancel** on the document. The old one is taken back and the new one takes its place, with the same number, day and notebook page.
+- What he counted stands. When goods from before a count are put right, the pile stays as he counted it, and the loss or gain of the count changes.
 - A closed month never moves. A mistake in it is put right in the oldest open month, and shown apart from the work of that month.
 - Twenty checks compare the stock, the statements and the profit with the ledger: after every posted day, before a month closes, and in Settings.
 
@@ -52,7 +53,7 @@ npm run desktop:build     dist/desktop/PlantLedger.exe
 ```
 
 - `PLANT_DEMO=1` opens demo books in memory. Without it the books are in `Data/plant`, or in `PLANT_DATA_DIR`.
-- `src/lib/plant` holds the rules and `src/routes` the pages. Start with `posting-core.ts` (the ledger), `daily.ts` (the page of a day), `posting-correct.ts` (corrections) and `month-close.ts`.
+- `src/lib/plant` holds the rules and `src/routes` the pages. Start with `posting-core.ts` (the ledger), `daily.ts` (the page of a day), `posting-correct.ts` (corrections), `wood-piles.ts` (wood put right after it was burned or counted) and `month-close.ts`.
 - A change of the tables is a new file in `migrations`, which runs once when the program starts. It must be safe to run twice. A new table with documents goes into `backup-tables.ts`, or backups would leave it out.
 - PGLite does not wait for the disk by itself. `open-books.ts` makes it wait, so a posted day survives a power cut, and `open-books.test.ts` cuts the power. Open the books with it, and never with `new PGlite`.
 - `npm run desktop:build` starts the built program on empty books before it packs it: the first sign-in, a backup, the end, a second start, and books that are damaged.

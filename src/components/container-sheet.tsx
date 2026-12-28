@@ -1,6 +1,6 @@
 /** One container, from packing to the last payment. */
 import { errorText } from "@/components/language";
-import { useSave } from "@/components/form-kit";
+import { sayCounts, useSave } from "@/components/form-kit";
 import { CostsCard, type Doc, InvoiceCard, PaymentsCard, ProfitCard, RebatesCard } from "@/components/container-money";
 import { NeedText, PackGrid, draftOf, packLines, useNeed } from "@/components/container-packs";
 import { PrintDocs } from "@/components/container-print";
@@ -161,6 +161,7 @@ export function ContainerSheet({ doc, onBack, onReload }: { doc: Doc; onBack: ()
                 const shipped = await saveShipContainer({ data: { shipmentId: ship.id, shipDate } });
                 toast.success(tr("success"));
                 if (shipped.tooEarly) toast.warning(tr("tooEarly"));
+                sayCounts(tr, shipped.counts);
                 await onReload();
               });
             }}
@@ -194,8 +195,9 @@ export function ContainerSheet({ doc, onBack, onReload }: { doc: Doc; onBack: ()
                 onClick={() => {
                   if (!confirmAction(tr("backToPreparingHint"))) return;
                   void save(async () => {
-                    await saveUnshipContainer({ data: { shipmentId: ship.id } });
+                    const { counts } = await saveUnshipContainer({ data: { shipmentId: ship.id } });
                     toast.success(tr("success"));
+                    sayCounts(tr, counts);
                     await onReload();
                   });
                 }}
@@ -239,7 +241,7 @@ function CancelForm({ doc, onDone }: { doc: Doc; onDone: () => Promise<void> }) 
         e.preventDefault();
         const fd = new FormData(e.currentTarget);
         void save(async () => {
-          await saveVoidContainer({
+          const { counts } = await saveVoidContainer({
             data: {
               shipmentId: doc.ship.id,
               docDate: String(fd.get("docDate")),
@@ -248,6 +250,7 @@ function CancelForm({ doc, onDone }: { doc: Doc; onDone: () => Promise<void> }) 
             },
           });
           toast.success(tr("success"));
+          sayCounts(tr, counts);
           await onDone();
         });
       }}

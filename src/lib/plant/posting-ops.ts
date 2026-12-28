@@ -16,6 +16,7 @@ import {
   parseScaled,
   shareOfValue,
 } from "./decimal.ts";
+import { charcoalOf, giveBackMissed } from "./counts.ts";
 import { assertDocumentDate } from "./dates.ts";
 import { PlantError } from "./errors.ts";
 import { consumeCharcoalFifo } from "./fifo.ts";
@@ -246,49 +247,79 @@ async function foundIn(q: Q, lotId: number, bags: bigint): Promise<LotChange> {
 }
 
 /**
- * The counts since the bags of a lot came saw the store as it was. When fewer bags came than were
- * typed, they missed bags that never were there, and when more came, they found bags that were
- * there all along. So what they missed or found gets less, the first count first: in this lot, then
- * in the others of its kind. `change` is what the lot holds more. Returns what comes to this lot, or
- * leaves it below zero. For wood see letCountsStand.
+ * The books hold `change` more on the evening of a count than he counted, so the count misses as
+ * much more, or finds as much less. Below zero it is the other way. `lotId` takes it all to one
+ * lot. Returns what the count took: bags that are not there any more cannot be missed.
  */
-export async function letStoreCountsStand(q: Q, lotId: number, change: bigint, source: CostSource & { reason: string }): Promise<bigint> {
-  if (change === 0n) return 0n;
-  const counts = await q<{ lot: number; day: string; off: string }>(
-    `select a.lot_id as lot, a.day::text as day, sum(a.bags_delta)::text as off
-       from (select lot_id, coalesce(corrects_on, doc_date) as day, bags_delta from inventory_adjustments where reversed_on is null) a
-       join charcoal_lots l on l.id = a.lot_id and l.cancelled_on is null
-       join charcoal_lots own on own.id = $1 and own.grade_id = l.grade_id and own.bag_weight_kg = l.bag_weight_kg
-      where a.day >= own.closed_doc_date
-      group by a.lot_id, a.day having sum(a.bags_delta) <> 0 order by a.day, a.lot_id <> $1, a.lot_id desc`,
-    [lotId],
+export async function bagsAtCount(
+  q: Q,
+  at: { gradeId: number; bagKg: string; day: string; lotId?: number },
+  change: bigint,
+  source: CostSource & { reason: string },
+): Promise<bigint> {
+  const fewer = change < 0n;
+  const all = fewer ? -change : change;
+  let rest = all;
+  const least = (a: bigint, b: bigint) => (a < b ? a : b);
+  const on = await correctionDay(q, at.day);
+  const adjust = (lot: LotChange) =>
+    withSetting(q, "app.corrects_on", on.correctsOn ?? "", () =>
+      adjustLot(q, { docDate: on.date, reason: "Recount", userId: source.createdBy }, lot),
+    );
+  // A count takes what is missing from the oldest bags, so the youngest come back first.
+  const lines = await q<{ lot: number; off: string; here: string }>(
+    `select l.id as lot, sum(a.bags_delta)::text as off, l.bags_remaining::text as here
+       from inventory_adjustments a join charcoal_lots l on l.id = a.lot_id
+      where l.grade_id = $1 and l.bag_weight_kg = $2::numeric and l.cancelled_on is null and a.reversed_on is null
+        and coalesce(a.corrects_on, a.doc_date) = $3::date and ($4::int is null or l.id = $4)
+      group by l.id having sum(a.bags_delta) <> 0 order by l.closed_doc_date desc, l.id desc`,
+    [at.gradeId, at.bagKg, at.day, at.lotId ?? null],
   );
-  const size = (bags: bigint) => (bags < 0n ? -bags : bags);
-  const inStore = async (lot: number) => parseScaled((await loadHeld(q, lot)).remaining, 3);
-  let need = size(change);
-  let own = 0n;
-  for (const { lot, day, off } of counts) {
-    const was = parseScaled(off, 3);
-    if (was < 0n !== change < 0n) continue;
-    const before = await inStore(lot);
-    // Found bags that were sold since cannot go. The next count says what is there.
-    if (was > before) continue;
-    await undoCounts(q, [lot], source, day);
-    const back = (await inStore(lot)) - before;
-    const rest = size(back) - need;
-    if (rest > 0n) {
-      // The rest of them was still missed, or found, on that day.
-      const on = await correctionDay(q, day.slice(0, 10));
-      const doc = { docDate: on.date, reason: "Recount", userId: source.createdBy };
-      const again = change < 0n ? await missingFrom(q, lot, rest) : await foundIn(q, lot, rest);
-      await withSetting(q, "app.corrects_on", on.correctsOn ?? "", () => adjustLot(q, doc, again));
+  for (const line of lines) {
+    const off = parseScaled(line.off, 3);
+    if (off < 0n !== fewer) continue;
+    const size = fewer ? -off : off;
+    const here = parseScaled(line.here, 3);
+    const part = least(rest, fewer ? size : least(size, here));
+    if (part === 0n) continue;
+    if (fewer || size <= here) {
+      await undoCounts(q, [line.lot], source, at.day);
+      if (size > part) await adjust(await (fewer ? missingFrom : foundIn)(q, line.lot, size - part));
+    } else {
+      // Some of the bags that it found were sold since.
+      await adjust(await missingFrom(q, line.lot, part));
     }
-    const part = rest > 0n ? need : size(back);
-    need -= part;
-    if (lot === lotId) own += change < 0n ? part : -part;
-    if (need === 0n) break;
+    rest -= part;
   }
-  return own;
+  const lots = await q<{ id: number; here: string; there: boolean }>(
+    `select id, bags_remaining::text as here, closed_doc_date <= $3::date as there from charcoal_lots
+      where grade_id = $1 and bag_weight_kg = $2::numeric and cancelled_on is null and ($4::int is null or id = $4)
+      order by closed_doc_date, id`,
+    [at.gradeId, at.bagKg, at.day, at.lotId ?? null],
+  );
+  // Found bags join the newest that were there on that day.
+  const newest = lots.filter((l) => l.there).at(-1) ?? lots[0];
+  if (fewer && newest && rest > 0n) {
+    await adjust(await foundIn(q, newest.id, rest));
+    rest = 0n;
+  }
+  for (const lot of fewer ? [] : lots) {
+    const part = lot.there ? least(rest, parseScaled(lot.here, 3)) : 0n;
+    if (part > 0n) await adjust(await missingFrom(q, lot.id, part));
+    rest -= part;
+  }
+  return fewer ? rest - all : all - rest;
+}
+
+/** The lots that a document takes its bags from, with what a count since its day gives back. */
+export async function lotsFor(q: Q, of: { docDate: string; createdBy: string; gradeId: number; bagKg: string; need: string }) {
+  const load = async () => {
+    const lots = await loadCharcoalLots(q, of.gradeId, of.bagKg);
+    return { lots, have: lots.reduce((sum, l) => sum + parseScaled(String(l.bagsRemaining), 3), 0n) };
+  };
+  const now = await load();
+  const gave = await giveBackMissed(q, charcoalOf(of.gradeId, of.bagKg), { ...of, have: formatScaled(now.have, 3) });
+  return gave ? load() : now;
 }
 
 /** What the last count of this charcoal still holds in each lot, at its cost of today. See undoLastCount for wood. */

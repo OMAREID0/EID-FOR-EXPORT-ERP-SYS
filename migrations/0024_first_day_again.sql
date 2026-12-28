@@ -15,6 +15,9 @@ update fiscal_periods p set closed_by = 'first-day'
  where p.status = 'HardClosed' and p.end_date < date_trunc('month', c.go_live_date)
    and not exists (select 1 from month_snapshots s where s.period_id = p.id);
 
+-- Wood that he was going to load on the day of a count, until its load is typed.
+alter table wood_settlements add column if not exists tons_waiting numeric(18,4) not null default 0;
+
 -- What was in the store on the evening it was counted, also when nothing was missing. Charcoal has a
 -- grade and a size of bag, empty bags an item. Wood has its own counts, wood_settlements.
 create table if not exists stock_counts (

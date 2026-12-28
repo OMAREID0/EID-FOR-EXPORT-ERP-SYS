@@ -11,6 +11,7 @@ import {
   closeSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -271,76 +272,91 @@ function askAboutBooks(error, backup) {
   return ["again", "back", "close"][choice];
 }
 
+const ASIDE = "plant-damaged-";
 /**
- * There from before the damaged books are put aside, until the backup is in their place: which
- * folder they went to, which backup he chose, and how often it was tried. So a start after a power
- * cut goes on with it.
+ * Lies in the folder of the damaged books until a backup is in their place, and names the one that
+ * he chose. It goes aside together with them, so a start after a power cut goes on with it.
  */
-const PUTTING_BACK = join(paths.root, "putting-back.txt");
+const PUT_BACK = "put-back.txt";
 
-const noteBack = (note) => writeFileSync(PUTTING_BACK, JSON.stringify(note), { flush: true });
+const waitingNotes = () =>
+  readdirSync(paths.root)
+    .filter((name) => name.startsWith(ASIDE))
+    .map((name) => join(paths.root, name, PUT_BACK))
+    .filter((note) => existsSync(note));
 
-/** Null when the books that are open now are not the empty ones that wait for a backup. */
-function readNote() {
-  try {
-    const note = JSON.parse(readFileSync(PUTTING_BACK, "utf8"));
-    if (existsSync(join(paths.root, note.aside))) return note;
-  } catch {
-    /* there is none, or the power went while it was written */
-  }
-  rmSync(PUTTING_BACK, { force: true });
-  return null;
+/** A virus scanner can hold a file for a moment. */
+function forgetBack() {
+  for (const note of waitingNotes()) rmSync(note, { force: true, recursive: true, maxRetries: 20, retryDelay: 100 });
 }
 
-async function putLastBack(note) {
-  const tries = (note.tries ?? 0) + 1;
-  noteBack({ ...note, tries });
+function chosenBackup(note) {
+  try {
+    return readFileSync(note, "utf8");
+  } catch {
+    // It only helps to say that an older one was put back.
+    return "";
+  }
+}
+
+/** "done", or what he chose when the program behind the window ended before the backup was back: "again" or "close". */
+async function putLastBack(chosen) {
   const back = await ask("putBack", 60 * MINUTE).catch((err) => ({ ok: false, error: String(err) }));
   // The window was closed in the middle. The next start goes on with it, also after a power cut.
-  if (!mainWindow) return;
+  if (!mainWindow) return "close";
   // A server that ended gives no answer. That is seen a moment later.
   if (!back.ok) await Promise.race([gone(), wait(1000)]);
-  if (!back.ok && (child.exitCode != null || child.signalCode != null) && tries < 3) {
-    throw new Error(diskIsFull()
-      ? both(
-          "القرص ممتلئ، فلم تُسترجع النسخة. وفّر مساحة عليه، ثم افتح البرنامج مرة أخرى ليكمل.",
-          "The disk is full, so the backup was not put back. Make some room on it, then open the program again and it goes on.",
-        )
-      : both(
-          "توقف البرنامج قبل أن تُسترجع النسخة. افتحه مرة أخرى ليكمل.",
-          "The program stopped before the backup was put back. Open it again and it goes on.",
-        ));
+  if (!back.ok && (child.exitCode != null || child.signalCode != null)) {
+    const choice = dialog.showMessageBoxSync(mainWindow, {
+      type: "error",
+      title: TITLE,
+      message: diskIsFull()
+        ? both("القرص ممتلئ، فلم تُسترجع النسخة. وفّر مساحة عليه، ثم حاول مرة أخرى.", "The disk is full, so the backup was not put back. Make some room on it, then try again.")
+        : both("توقف البرنامج قبل أن تُسترجع النسخة.", "The program stopped before the backup was put back."),
+      detail: both(
+        "إذا أغلقته فسيكمل عند فتحه مرة أخرى. ويمكنك أن تفتح دفاتر فارغة، ثم تختار نسخة أخرى من الإعدادات.",
+        "If you close it, it goes on when you open it again. Or open empty books, and choose another backup in Settings.",
+      ),
+      buttons: ["حاول مرة أخرى · Try again", "افتح دفاتر فارغة · Empty books", "إغلاق · Close"],
+      defaultId: 0,
+      cancelId: 2,
+      noLink: true,
+    });
+    if (choice === 1) forgetBack();
+    return choice === 2 ? "close" : "again";
   }
-  rmSync(PUTTING_BACK, { force: true });
-  if (back.ok) {
-    if (!note.backup || note.backup === back.backup.name) return;
+  forgetBack();
+  if (!back.ok) {
+    dialog.showErrorBox(PRODUCT_NAME, `${both(
+      "لم تُسترجع النسخة. الدفاتر الآن فارغة. اختر نسخة أخرى من الإعدادات.",
+      "The backup was not put back. The books are empty now. Choose another one in Settings.",
+    )}\n\n${back.error}`);
+  } else if (chosen && chosen !== back.backup.name) {
     const [ar, en] = about(back.backup);
     dialog.showErrorBox(PRODUCT_NAME, both(
       `هذه النسخة تالفة أيضًا، فرجعت نسخة أقدم: ${ar}. اكتب ما بعدها من جديد.`,
       `That backup is damaged too, so an older one was put back: ${en}. Type again what came after it.`,
     ));
-    return;
   }
-  dialog.showErrorBox(PRODUCT_NAME, `${both(
-    "لم تُسترجع النسخة. الدفاتر الآن فارغة. اختر نسخة أخرى من الإعدادات.",
-    "The backup was not put back. The books are empty now. Choose another one in Settings.",
-  )}\n\n${back.error}`);
+  return "done";
 }
 
 /** Windows can hold the files for a moment after the server is gone. */
 async function setBooksAside(backup) {
-  const aside = `plant-damaged-${stamp(new Date())}`;
-  if (backup !== null) noteBack({ aside, backup: backup?.name });
+  const note = join(paths.plant, PUT_BACK);
+  if (backup === null) rmSync(note, { force: true });
+  else writeFileSync(note, backup?.name ?? "", { flush: true });
+  const aside = join(paths.root, `${ASIDE}${stamp(new Date())}`);
   for (let tries = 1; ; tries += 1) {
     try {
-      renameSync(paths.plant, join(paths.root, aside));
+      renameSync(paths.plant, aside);
       break;
     } catch (err) {
       if (tries < 40) {
         await wait(250);
         continue;
       }
-      rmSync(PUTTING_BACK, { force: true });
+      rmSync(note, { force: true });
       throw new Error(`${both(
         "برنامج آخر يستعمل ملفات الدفاتر، فلم يتغير شيء. أعد تشغيل الكمبيوتر، ثم افتح البرنامج مرة أخرى.",
         "Another program holds the files of the books, so nothing was changed. Restart the PC, then open the program again.",
@@ -359,9 +375,11 @@ async function openBooks() {
     const { ok, error, backup } = await ask("open", 60 * MINUTE).catch((err) => ({ ok: false, error: String(err) }));
     if (!mainWindow) return false;
     if (ok) {
-      const note = readNote();
-      if (note) await putLastBack(note);
-      return mainWindow != null;
+      const [note] = waitingNotes();
+      const next = note ? await putLastBack(chosenBackup(note)) : "done";
+      if (next !== "again") return next === "done" && mainWindow != null;
+      await startServer(log);
+      continue;
     }
     log(`[desktop] the books do not open: ${error}\n`);
     const choice = askAboutBooks(error, backup);

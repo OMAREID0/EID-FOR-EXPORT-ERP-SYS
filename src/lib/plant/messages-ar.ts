@@ -173,7 +173,7 @@ export const MESSAGES: readonly (readonly [en: string, ar: string])[] = [
   ["The first date is after the last one.", "التاريخ الأول بعد التاريخ الأخير."],
   ["The invoice cannot be older than the shipping day, {}.", "تاريخ الفاتورة لا يكون قبل يوم الشحن {1}."],
   ["The kiln has not reached this step.", "الغرفة لم تصل إلى هذه الخطوة بعد."],
-  ["The kind and size of bag cannot change, because some were already used by {}.", "لا يمكن تغيير نوع الكيس أو حجمه لأن بعضها استُخدم في: {1}."],
+  ["The kind and size of bag cannot change, because some were already used by {}. Cancel that first.", "لا يمكن تغيير نوع الكيس أو حجمه لأن بعضها استُخدم في: {1}. ألغِ ذلك أولًا."],
   ["The loading day cannot change here. Cancel the load and start the kiln again.", "يوم التعبئة لا يتغير من هنا. ألغِ تعبئة الغرفة وابدأها من جديد."],
   ["The month it left is closed. Put it on the list again as an asset he owns.", "الشهر الذي خرج فيه مقفل. أضفه من جديد كأصل كان عندك."],
   ["The number of bags must be a whole number, at least 1.", "عدد الأكياس يجب أن يكون عددًا صحيحًا لا يقل عن 1."],
@@ -325,14 +325,16 @@ const PARTS: readonly (readonly [RegExp, string])[] = [
   [/\bThe bank\b/g, "البنك"],
   [/ tons\b/g, " طن"],
   [/ and /g, " و"],
+  [/, /g, "، "],
 ];
 
 type Rule = { test: RegExp; ar: string };
 let rules: Rule[] | null = null;
 
+/** The longest text first. A short one with a value in it would take the longer ones that begin the same. */
 function compile(): Rule[] {
   const literal = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return MESSAGES.map(([en, ar]) => ({ test: new RegExp(`^${en.split("{}").map(literal).join("([\\s\\S]*?)")}$`), ar }));
+  return [...MESSAGES].sort(([a], [b]) => b.length - a.length).map(([en, ar]) => ({ test: new RegExp(`^${en.split("{}").map(literal).join("([\\s\\S]*?)")}$`), ar }));
 }
 
 /**

@@ -1,22 +1,23 @@
 /**
- * The same random weeks twice. In one book every truck and purchase is typed right. In the other
- * one some are typed wrong: another weight or number, another kind, another day, or twice. Both are
- * counted with the same numbers. When the mistakes are put right, stock and money must be the same,
- * whatever was burned, sold, counted or closed since.
+ * The same random weeks twice. In one book every document is typed right and on its day. In the
+ * other one some are typed wrong, twice, or late: another number, another kind, another day. Both
+ * are counted with the same numbers. When the mistakes are put right, the stock and the money of
+ * every month must be the same, whatever was burned, sold, counted or closed since, and no count
+ * has to be done again.
  * COUNTED_RIGHT_SEEDS makes it run longer, and COUNTED_RIGHT_TELL prints the steps.
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { companyPnl } from "./company-pnl.ts";
+import { letCountsStand, oldCounts } from "./counts.ts";
 import { PlantError } from "./errors.ts";
 import { runStructuralChecks } from "./invariants.ts";
-import { oldCounts } from "./old-counts.ts";
 import { closePeriod } from "./periods.ts";
 import {
   buyPacking,
   cancelDocument,
   correctCharcoalPurchase,
   correctPacking,
+  correctSale,
   correctWoodDelivery,
   countCharcoal,
   countPacking,
@@ -101,14 +102,20 @@ function count(w: World, goods: Goods, kind: number, docDate: string, much: numb
   return countCharcoal(w.q, { docDate, gradeId: w.grades[kind]!, bagWeightKg: "20", counted: String(much), userId: "test", role: "Admin" });
 }
 
+type Sold = { docDate: string; kind: number; bags: number; sacks: { kind: number; much: number } | null };
+const saleOf = (w: World, { docDate, kind, bags, sacks }: Sold) => ({
+  ...by, docDate, customerId: 1, gradeId: w.grades[kind]!, bagWeightKg: "20", quantityBags: bags, unitPrice: "210", amountPaid: "0",
+  paymentMethod: "CreditOnAccount" as const, packing: sacks ? [{ itemId: w.sacks[sacks.kind]!, quantity: sacks.much }] : [],
+});
+
 /** Why the last work was refused. */
 let refusal = "";
-/** Refused work leaves nothing behind, as in the program. */
-async function done<T>(w: World, work: () => Promise<T>): Promise<T | null> {
+/** One piece of work, as in the program. What is refused leaves nothing behind, and neither does a trial. */
+async function done<T>(w: World, work: () => Promise<T>, trial = false): Promise<T | null> {
   await w.q("begin");
   try {
-    const value = await work();
-    await w.q("commit");
+    const { value } = await letCountsStand(w.q, "test", async () => ({ value: await work() }));
+    await w.q(trial ? "rollback" : "commit");
     return value;
   } catch (e) {
     await w.q("rollback");
@@ -118,15 +125,23 @@ async function done<T>(w: World, work: () => Promise<T>): Promise<T | null> {
   }
 }
 
-async function figures(w: World) {
-  const accounts = await w.q<{ code: string; v: string }>(
-    `select account_code as code, (sum(debit - credit) * 100)::bigint::text as v from journal_lines group by 1 order by 1`,
+/** The stock, the balances, and what every month earned and lost. A correction belongs to the month it puts right. */
+async function figures(w: World, together: boolean) {
+  const rows = await w.q<{ of: string; v: string }>(
+    `select case when a.report_class = 'balance' then '' else to_char(coalesce(e.corrects_on, e.doc_date), 'YYYY-MM ') end || l.account_code as of,
+            (sum(l.debit - l.credit) * 100)::bigint::text as v
+       from journal_lines l join journal_entries e on e.id = l.entry_id join accounts a on a.code = l.account_code group by 1 order by 1`,
   );
   const stock: Record<string, string> = {};
   for (const goods of ["wood", "bags", "sacks"] as const) {
     for (const kind of [0, 1]) stock[`${goods} ${kind}`] = (await held(w, goods, kind)).toFixed(3);
   }
-  return { stock, accounts: Object.fromEntries(accounts.map((a) => [a.code, BigInt(a.v)])) };
+  const money = new Map<string, bigint>();
+  for (const { of, v } of rows) {
+    const key = together ? of.replace(A.StockCount, A.SalesCOGS) : of;
+    money.set(key, (money.get(key) ?? 0n) + BigInt(v));
+  }
+  return { stock, money };
 }
 
 describe("goods typed wrong, counted, and put right", () => {
@@ -135,42 +150,36 @@ describe("goods typed wrong, counted, and put right", () => {
       const r = random(seed);
       const [right, wrong] = [await world(), await world()];
       const told: string[] = [];
-      const runs: { ids: [number, number]; open: boolean }[] = [];
-      /** What stands wrong in the second book, and its numbers there. */
-      const mistakes: { truth: Came; ids: number[]; beforeSale: boolean }[] = [];
+      const story = () => told.join("\n");
+      const runs: { ids: (number | null)[]; open: boolean }[] = [];
+      /** What stands wrong in the second book, and how it is put right. */
+      const mistakes: { what: string; fix: () => Promise<unknown>; advice?: (n: number, price: string) => Promise<unknown>; beforeSale?: boolean }[] = [];
       let closed = false;
       let advised = false;
-      const both = async (name: string, work: (w: World, side: 0 | 1) => Promise<unknown>) => {
-        // What the second book cannot take because of its mistakes is typed in neither of them.
-        await wrong.q("begin");
-        const fits = await work(wrong, 1).catch((e: unknown) => (e instanceof PlantError ? null : Promise.reject(e)));
-        await wrong.q("rollback");
-        if (fits == null) return null;
-        const values = [await done(right, () => work(right, 0)), await done(wrong, () => work(wrong, 1))];
-        assert.equal(values[0] == null, values[1] == null, `${name}: only one of the books took it\n${told.join("\n")}`);
-        if (values[0] != null) told.push(name);
-        return values[0] == null ? null : (values as [unknown, unknown]);
+      /** What one of the books cannot take, because of a mistake, is typed in neither of them. */
+      const both = async <T>(what: string, work: (w: World, side: 0 | 1) => Promise<T>, late = false): Promise<(T | null)[] | null> => {
+        if ((await done(right, () => work(right, 0), true)) == null) return null;
+        if (!late && (await done(wrong, () => work(wrong, 1), true)) == null) return null;
+        told.push(what);
+        return [await done(right, () => work(right, 0)), late ? null : await done(wrong, () => work(wrong, 1))];
       };
       const putRight = async (n: number, today: string) => {
-        const { truth, ids } = mistakes[n]!;
-        const paper = documents(wrong, truth);
-        const work = async () => {
-          for (const id of ids.slice(1)) await cancelDocument(wrong.q, { kind: paper.cancel, id, createdBy: "test", reason: "typed twice" });
-          if (ids.length === 1) await paper.correct(ids[0]!);
-          return true;
-        };
-        if ((await done(wrong, work)) == null) {
-          // Another mistake in the same goods can stand in the way. Or more bags were sold than came,
-          // and the program names the price that is right on the number that was typed.
-          const advice = /Keep the number (\d+) and type the price ([\d.]+) instead/.exec(refusal);
-          if (today !== "end" || !advice || truth.goods !== "bags") return false;
-          await correctCharcoalPurchase(wrong.q, ids[0]!, {
-            ...by, docDate: truth.docDate, supplierId: 1, gradeId: wrong.grades[truth.kind]!, bagWeightKg: "20", bags: Number(advice[1]),
-            pricePerBag: advice[2]!, paymentMethod: "CreditOnAccount",
-          });
+        const { what, fix, advice } = mistakes[n]!;
+        if ((await done(wrong, async () => ((await fix()), true))) == null) {
+          // Another mistake in the same goods can stand in the way. Bags that the books sold before
+          // they really came keep the day that was typed. Or more bags were sold than came, and the
+          // program names the price that is right on the number that was typed.
+          if (today === "end" && refusal.includes("cannot have come later than that")) {
+            told.push(`end: keeps its day, ${what}`);
+            mistakes.splice(n, 1);
+            return true;
+          }
+          const named = /Keep the number (\d+) and type the price ([\d.]+) instead/.exec(refusal);
+          if (today !== "end" || !named || !advice) return false;
+          if ((await done(wrong, async () => ((await advice(Number(named[1]), named[2]!)), true))) == null) return false;
           advised = true;
         }
-        told.push(`${today}: put right ${JSON.stringify(truth)}`);
+        told.push(`${today}: put right, ${what}`);
         mistakes.splice(n, 1);
         return true;
       };
@@ -181,6 +190,12 @@ describe("goods typed wrong, counted, and put right", () => {
         const [goods, kind] = [r.pick(["wood", "wood", "bags", "bags", "sacks"] as const), r.below(2)];
         const act = r.pick(["come", "come", "come", "use", "use", "use", "use", "finish", "count", "count", "right"]);
         if (!closed && today > "2026-04-05") {
+          // What was not typed at all cannot be typed in a closed month any more. Another mistake can stand in the way.
+          const late = () => mistakes.filter((m) => m.what.includes("late")).map((m) => m.what);
+          for (let turn = 0; late().length && turn < 9; turn += 1) {
+            for (let i = mistakes.length - 1; i >= 0; i -= 1) if (turn || mistakes[i]!.what.includes("late")) await putRight(i, today);
+          }
+          assert.deepEqual(late(), [], `${refusal}\n${story()}`);
           for (const w of [right, wrong]) {
             const [march] = await w.q<{ id: number }>(`select id from fiscal_periods where code = '2026-03'`);
             await closePeriod(w.q, { periodId: march!.id, closedBy: "test" });
@@ -191,83 +206,98 @@ describe("goods typed wrong, counted, and put right", () => {
         if (act === "come") {
           const much = goods === "wood" ? 4 + r.below(80) / 10 : 20 + r.below(80);
           const truth: Came = { goods, kind, much, docDate: today };
-          const slip = r.pick(["none", "none", "much", "much", "kind", "day", "twice"]);
+          const slip = r.pick(["none", "none", "much", "much", "kind", "day", "twice", "late"]);
           const first = closed ? "2026-04-01" : "2026-03-02";
           const other = dayOf(Math.max(0, n - 1 - r.below(5)));
           const typed: Came = {
             ...truth,
             ...(slip === "much" ? { much: Math.max(1, goods === "wood" ? much + r.below(9) / 2 - 1 : much + r.below(40) - 10) } : {}),
             ...(slip === "kind" ? { kind: 1 - kind } : {}),
-            ...(slip === "day" && goods !== "sacks" ? { docDate: other < first ? first : other } : {}),
+            ...(slip === "day" ? { docDate: other < first ? first : other } : {}),
           };
-          const papers = await both(`${today}: ${JSON.stringify(truth)}, ${slip} ${JSON.stringify(typed)}`, (w, side) =>
-            documents(w, side ? typed : truth).post());
+          const what = `${JSON.stringify(truth)}, ${slip} ${JSON.stringify(typed)}`;
+          const papers = await both(`${today}: ${what}`, (w, side) => documents(w, side ? typed : truth).post(), slip === "late");
           if (!papers || slip === "none") continue;
-          const ids = [(papers[1] as { id: number }).id];
-          if (slip === "twice") ids.push((await done(wrong, () => documents(wrong, truth).post()))!.id);
-          // Bags that were sold keep their kind, so he sees these mistakes before he sells any.
-          mistakes.push({ truth, ids, beforeSale: goods === "bags" && (slip === "kind" || slip === "twice") });
-        } else if (act === "use" || act === "count") {
-          const there = Math.min(await held(right, goods, kind), act === "use" ? await held(wrong, goods, kind) : Infinity);
-          if (act === "count") {
-            const off = r.chance(0.4) ? 0 : r.below(5) * (r.chance(0.8) ? -1 : 1) * (goods === "wood" ? 0.1 : 1);
-            const much = Math.max(0, there + off);
-            await both(`${today}: ${goods} ${kind} counted, ${much.toFixed(1)}`, async (w) => (await count(w, goods, kind, today, much), true));
-          } else if (goods === "wood") {
-            const tons = Math.min(there, 1 + r.below(40) / 10).toFixed(1);
-            if (Number(tons) <= 0) continue;
-            const chamberId = 1 + r.below(8);
-            const ids = await both(`${today}: ${tons} tons of ${kind} in kiln ${chamberId}`, async (w) =>
-              (await startLine(w.q, { chamberIds: [chamberId], species: [{ woodTypeId: w.woods[kind]!, tons }], startDocDate: today, createdBy: "test" })).ids[0]);
-            if (ids) runs.push({ ids: ids as [number, number], open: true });
+          const paper = documents(wrong, truth);
+          const id = papers[1]?.id ?? 0;
+          if (slip === "late") mistakes.push({ what, fix: () => paper.post() });
+          else if (slip === "twice") {
+            const second = await done(wrong, () => paper.post());
+            mistakes.push({
+              what, beforeSale: goods === "bags",
+              fix: () => cancelDocument(wrong.q, { kind: paper.cancel, id: second!.id, createdBy: "test", reason: "typed twice" }),
+            });
           } else {
-            const take = Math.min(there, 1 + r.below(25));
-            if (take < 1) continue;
-            const bags = goods === "bags" ? take : 1;
-            for (let n = mistakes.length - 1; n >= 0; n -= 1) if (mistakes[n]!.beforeSale) assert.ok(await putRight(n, today), refusal);
-            if ((await held(right, "bags", kind)) < bags || (await held(wrong, "bags", kind)) < bags) continue;
-            await both(`${today}: ${bags} bags of ${kind} sold, with ${goods === "sacks" ? take : 0} sacks`, (w) => postSale(w.q, {
-              ...by, docDate: today, customerId: 1, gradeId: w.grades[kind]!, bagWeightKg: "20", quantityBags: bags, unitPrice: "210",
-              amountPaid: "0", paymentMethod: "CreditOnAccount", packing: goods === "sacks" ? [{ itemId: w.sacks[kind]!, quantity: take }] : [],
-            }));
+            mistakes.push({
+              // Bags that were sold keep their kind, so he sees this one before he sells any.
+              what, beforeSale: goods === "bags" && slip === "kind", fix: () => paper.correct(id),
+              advice: goods !== "bags" ? undefined : (bags, pricePerBag) =>
+                correctCharcoalPurchase(wrong.q, id, {
+                  ...by, docDate: truth.docDate, supplierId: 1, gradeId: wrong.grades[kind]!, bagWeightKg: "20", bags, pricePerBag,
+                  paymentMethod: "CreditOnAccount",
+                }),
+            });
+          }
+        } else if (act === "count") {
+          const off = r.chance(0.4) ? 0 : r.below(5) * (r.chance(0.8) ? -1 : 1) * (goods === "wood" ? 0.1 : 1);
+          const much = Math.max(0, (await held(right, goods, kind)) + off);
+          await both(`${today}: ${goods} ${kind} counted, ${much.toFixed(1)}`, async (w) => (await count(w, goods, kind, today, much)) != null);
+        } else if (act === "use" && goods === "wood") {
+          const tons = Math.min(await held(right, "wood", kind), 1 + r.below(40) / 10).toFixed(1);
+          const chamberId = 1 + r.below(8);
+          if (Number(tons) <= 0) continue;
+          const late = r.chance(0.15);
+          const load = async (w: World) =>
+            (await startLine(w.q, { chamberIds: [chamberId], species: [{ woodTypeId: w.woods[kind]!, tons }], startDocDate: today, createdBy: "test" })).ids[0]!;
+          const what = `${tons} tons of ${kind} in kiln ${chamberId}${late ? ", late" : ""}`;
+          const ids = await both(`${today}: ${what}`, load, late);
+          if (!ids) continue;
+          const run = { ids, open: true };
+          runs.push(run);
+          if (late) mistakes.push({ what, fix: async () => (run.ids[1] = await load(wrong)) });
+        } else if (act === "use") {
+          for (let i = mistakes.length - 1; i >= 0; i -= 1) if (mistakes[i]!.beforeSale) assert.ok(await putRight(i, today), `${refusal}\n${story()}`);
+          const [bags, sacks] = [Math.min(await held(right, "bags", kind), goods === "bags" ? 1 + r.below(25) : 1), Math.min(await held(right, "sacks", kind), 1 + r.below(25))];
+          if (bags < 1) continue;
+          const truth: Sold = { docDate: today, kind, bags, sacks: goods === "sacks" && sacks >= 1 ? { kind, much: sacks } : null };
+          const slip = r.pick(["none", "none", "none", "none", "much", "late", "twice"]);
+          const typed = slip === "much" ? { ...truth, bags: bags + r.below(9) - 3 } : truth;
+          if (typed.bags < 1) continue;
+          const what = `${JSON.stringify(truth)} sold, ${slip} ${typed.bags}`;
+          const papers = await both(`${today}: ${what}`, (w, side) => postSale(w.q, saleOf(w, side ? typed : truth)), slip === "late");
+          if (!papers || slip === "none") continue;
+          const id = papers[1]?.id ?? 0;
+          if (slip === "late") mistakes.push({ what, fix: () => postSale(wrong.q, saleOf(wrong, truth)) });
+          else if (slip === "much") mistakes.push({ what, fix: () => correctSale(wrong.q, id, saleOf(wrong, truth)) });
+          else {
+            const second = await done(wrong, () => postSale(wrong.q, saleOf(wrong, truth)));
+            if (second) mistakes.push({ what, fix: () => cancelDocument(wrong.q, { kind: "Sale", id: second.id, createdBy: "test", reason: "typed twice" }) });
           }
         } else if (act === "finish") {
-          const run = r.pick(runs.filter((x) => x.open));
+          const run = r.pick(runs.filter((x) => x.open && x.ids[1] != null));
           if (!run) continue;
           const totalBags = 10 + r.below(60);
-          await both(`${today}: run ${run.ids[0]} finished`, (w, side) =>
-            finishBatch(w.q, { batchId: run.ids[side], totalBags, bagTypeId: w.bag, endDocDate: today, closedBy: "test" }));
-          run.open = false;
-        } else if (mistakes.length) await putRight(r.below(mistakes.length), today);
+          const finished = await both(`${today}: run ${run.ids[0]} finished`, (w, side) =>
+            finishBatch(w.q, { batchId: run.ids[side]!, totalBags, bagTypeId: w.bag, endDocDate: today, closedBy: "test" }));
+          if (finished) run.open = false;
+        } else if (act === "right" && mistakes.length) await putRight(r.below(mistakes.length), today);
       }
       for (let turn = 0; mistakes.length && turn < 9; turn += 1) {
         for (let n = mistakes.length - 1; n >= 0; n -= 1) await putRight(n, "end");
       }
-      if (process.env.COUNTED_RIGHT_TELL) console.log(told.join("\n"));
-      assert.deepEqual(mistakes, [], `${refusal}\n${told.join("\n")}`);
+      if (process.env.COUNTED_RIGHT_TELL) console.log(story());
+      assert.deepEqual(mistakes.map((m) => m.what), [], `${refusal}\n${story()}`);
+      assert.deepEqual((await oldCounts(wrong.q)).map((c) => `${c.name.en}, ${c.day}, ${c.gap}`), [], story());
 
-      // A count that found or missed something else than the mistakes has to be typed again.
-      for (const old of await oldCounts(wrong.q)) {
-        const [what, id] = [old.what === "charcoal" ? "bags" : old.what === "bags" ? "sacks" : "wood", Number(old.key.split(":")[1])] as const;
-        const kind = { wood: wrong.woods, bags: wrong.grades, sacks: wrong.sacks }[what].indexOf(id);
-        await both(`${what} ${kind} counted again`, async (w) => (await count(w, what, kind, "2026-05-02", await held(right, what, kind)), true));
-      }
-      const [a, b] = [await figures(right), await figures(wrong)];
-      if (advised) {
-        // Bags that never came stay missing, and the ones that were sold cost as much less.
-        for (const { accounts } of [a, b]) {
-          accounts[A.SalesCOGS] = (accounts[A.SalesCOGS] ?? 0n) + (accounts[A.StockCount] ?? 0n);
-          delete accounts[A.StockCount];
-        }
-      }
-      assert.deepEqual(b.stock, a.stock, told.join("\n"));
-      const off = Object.keys({ ...a.accounts, ...b.accounts }).filter((code) => {
-        const gap = (a.accounts[code] ?? 0n) - (b.accounts[code] ?? 0n);
-        return gap > ROUNDING || gap < -ROUNDING;
+      // Bags that never came stay missing, and the ones that were sold cost as much less.
+      const [a, b] = [await figures(right, advised), await figures(wrong, advised)];
+      assert.deepEqual(b.stock, a.stock, story());
+      const off = [...new Set([...a.money.keys(), ...b.money.keys()])].sort().flatMap((key) => {
+        const [should, is] = [a.money.get(key) ?? 0n, b.money.get(key) ?? 0n];
+        const gap = should > is ? should - is : is - should;
+        return gap > ROUNDING ? [`${key}: ${is} instead of ${should}`] : [];
       });
-      assert.deepEqual(off.map((code) => `${code}: ${b.accounts[code] ?? 0n} instead of ${a.accounts[code] ?? 0n}`), [], told.join("\n"));
-      const profit = async (w: World) => (await companyPnl(w.q, { from: null, to: null })).netProfit;
-      assert.ok((await profit(right)) - (await profit(wrong)) <= ROUNDING);
+      assert.deepEqual(off, [], story());
       assert.deepEqual((await runStructuralChecks(wrong.q)).filter((c) => !c.ok), []);
       await assertBooksSurviveBackup(wrong.q);
     });

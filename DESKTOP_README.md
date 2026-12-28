@@ -27,7 +27,9 @@ This page is there until the first month is closed. Until then something you for
 
 Open the **Day page** (اليومية), type the notebooks, **Check the day** (مراجعة اليوم), then **Post the day** (ترحيل اليوم). All lines go into the books, or none does and the program says which line is wrong. A page that is not posted is kept. Mark a day without work with **No work on this day** (لا عمل في هذا اليوم).
 
-A mistake can be put right any time, also after the wood was burned or the pile was counted. **Home** says **Count again** (أعد جرد) when an old count does not fit the books any more. Count that wood or those bags, and type the number on the day page of that evening.
+A mistake can be put right any time, also after the wood was burned or the pile was counted. What you counted stays. A message says what that count missed or found now, and what it was before.
+
+Rarely an old count does not fit the books any more. **Home** then says **Count again** (أعد جرد). Count that wood or those bags, and type the number on the day page of that evening.
 
 After the last day of a month, open **Close the month** (إقفال الشهر). It lists what is missing and shows the result.
 

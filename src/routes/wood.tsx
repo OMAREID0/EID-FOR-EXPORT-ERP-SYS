@@ -1,6 +1,6 @@
 import { displayMoney, errorText, isolate } from "@/components/language";
 import { AppShell } from "@/components/shell";
-import { CorrectNote, PayField, RowActions, SupplierField, sayCountAgain, useSave } from "@/components/form-kit";
+import { CorrectNote, PayField, RowActions, SupplierField, sayCounts, useSave } from "@/components/form-kit";
 import { ListHead } from "@/components/month-choice";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, CardGrid, DateInput, DropItem, DropMenu, Field, Input, Modal, Money, PageHead, PageStack, Select, WeightInput, WeightPair, nonce, onEnterNext, todayISO } from "@/components/ui";
@@ -316,7 +316,7 @@ export function DeliveryForm({
             },
           });
           toast.success(tr("success"));
-          sayCountAgain(tr, saved.countAgain);
+          sayCounts(tr, saved.counts);
           onDone();
         });
       }}

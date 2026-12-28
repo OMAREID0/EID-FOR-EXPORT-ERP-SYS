@@ -1,6 +1,6 @@
 import { type DayContext, EMPTY_PAGE, typedPages, withEmptyLine } from "@/components/day-choices";
 import { DaySaid, DayTable } from "@/components/day-table";
-import { RowActions, sayCountAgain, useSave } from "@/components/form-kit";
+import { RowActions, sayCounts, useSave } from "@/components/form-kit";
 import { errorText, isolate } from "@/components/language";
 import { type PlantBoot, usePlant } from "@/components/plant-state";
 import { AppShell } from "@/components/shell";
@@ -238,8 +238,8 @@ function InTheBooks({ items, typed, open, onDone }: { items: Item[]; typed: Data
             void save(async () => {
               const { id } = wrong!;
               if (stock) {
-                const { countAgain } = await saveFirstStock({ data: { id, quantity: typedIn("quantity"), price: typedIn("price") } });
-                sayCountAgain(tr, countAgain);
+                const { counts } = await saveFirstStock({ data: { id, quantity: typedIn("quantity"), price: typedIn("price") } });
+                sayCounts(tr, counts);
               } else {
                 await saveFirstBalance({ data: { id, amount: typedIn("amount") } });
               }

@@ -19,6 +19,7 @@ import {
   yieldPercent,
 } from "./decimal.ts";
 import { type StockMove, logCharcoalMoves } from "./charcoal-stock.ts";
+import { countThatMissed, giveBackMissed, woodOf } from "./counts.ts";
 import { signedLine, undoCounts } from "./late-cost.ts";
 import { correctionDay } from "./periods.ts";
 import { usersOfCharcoal } from "./posting-buy.ts";
@@ -118,6 +119,8 @@ export async function previewWoodConsume(
     };
   } catch (e) {
     if (e instanceof PlantError && e.code === "INSUFFICIENT_WOOD") {
+      // A count missed it since, and gives it back when the load is posted.
+      if (await countThatMissed(q, woodOf(args.woodTypeId), today, need)) return { ok: true as const, fifoWoodCost: null, takes: [] };
       return { ok: false as const, error: e.message, fifoWoodCost: null, takes: [] };
     }
     throw e;
@@ -156,7 +159,11 @@ export async function startBatch(
   const loads = [];
   let tooEarly = false;
   for (const load of checkLoads(args.species)) {
-    const lots = await loadWoodLots(q, load.woodTypeId, { lock: true });
+    let lots = await loadWoodLots(q, load.woodTypeId, { lock: true });
+    const have = formatTons(lots.reduce((sum, lot) => sum + lot.tonsRemaining, 0n));
+    if (await giveBackMissed(q, woodOf(load.woodTypeId), { docDate: args.startDocDate, need: formatTons(load.need), have, createdBy: args.createdBy })) {
+      lots = await loadWoodLots(q, load.woodTypeId, { lock: true });
+    }
     const arrived = new Map(lots.map((lot) => [lot.id, lot.docDate]));
     const taken = consumeWoodFifo(lots, load.need, args.startDocDate);
     // Taken last, so the wood of this day was not enough.
@@ -183,6 +190,12 @@ export async function startBatch(
     ],
   );
   for (const load of loads) {
+    // The count of this day knew that this wood was going to be loaded.
+    await q(
+      `update wood_settlements set tons_waiting = greatest(tons_waiting - $3::numeric, 0)
+        where tons_waiting > 0 and id = (select max(id) from wood_settlements where wood_type_id = $1 and doc_date = $2::date)`,
+      [load.woodTypeId, args.startDocDate, formatTons(load.need)],
+    );
     await q(`insert into batch_species (batch_id, wood_type_id, tons, wood_cost) values ($1,$2,$3,$4)`, [
       batch.id,
       load.woodTypeId,
@@ -827,7 +840,7 @@ export async function finishBatch(
 async function packRun(q: Q, args: { batchId: number; uses: PackingUse[]; docDate: string; createdBy: string }) {
   if (!args.uses.length) return;
   const source = { docDate: args.docDate, sourceType: "BatchPacking", sourceId: args.batchId };
-  const cost = await takePacking(q, source, "Kiln", args.uses);
+  const cost = await takePacking(q, { ...source, createdBy: args.createdBy }, "Kiln", args.uses);
   if (cost === 0n) return;
   await q(
     `insert into batch_direct_costs

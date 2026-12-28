@@ -7,7 +7,7 @@ The program: [README.md](README.md). On the factory PC: [DESKTOP_README.md](DESK
 - **The first day of the books.** One page for what the factory had: money, debts, wood with its age, kilns that are full, charcoal, empty bags, machines and cars. It stands against the opening balances, so it is never profit. New names of suppliers and customers are added by themselves. Until the first month is closed a line can be added or taken back, and money, debts, wood and charcoal can be corrected although some of it was used since. Days before the first day are locked.
 - **Empty the books after a test.** The books are saved first. Names, prices, settings and the page of the first day stay, and the numbers start at 1 again.
 - **The desktop program opens.** The build left out three files of the database and refused every sign-in. Each build is now started once on empty books before it is packed: a sign-in, a backup, and the end.
-- **He chooses his own password** the first time, and can change it in Settings.
+- **He chooses his own password** the first time, and can change it in Settings. The sign-in page knows his user name.
 - **Before a new version opens the books, it copies them.** The last two copies are kept, and an older program does not open newer books.
 - **A power cut does not harm the books.** The database left it to Windows when its files reach the disk. In 6 of 6 imitated cuts posted days were lost or the books did not open again. Now every posted line is on the disk before the screen says so: 52 of 52 imitated cuts lost nothing, 36 of them in the middle of the program's own writing.
 - **When the books do not open,** the program says so and offers the last backup. The damaged books are kept. Home says when a check of the books fails.
@@ -36,7 +36,7 @@ Found by the review of this step and fixed:
 
 - The program ended without a word when the Windows user has an Arabic name, at the first start of a new version.
 - A debt to a supplier or a worker started as money that he owes the factory.
-- The reason why a line is refused was in English on the Arabic day page.
+- The reason why a line is refused was in English on the Arabic day page. Refusals that name several documents were half in English everywhere.
 - Wood, charcoal or bags that were forgotten on the first day, and added after a count had found them, were in the books twice and nothing said so. Charcoal and bags typed late on the day page too.
 - Wood found before the first truck took the price of the wood in a full kiln.
 - After "Empty the books", going back to the saved file did not find the scanned papers, or showed the paper of another customer.
@@ -57,13 +57,14 @@ Found by the review of this step and fixed:
 - New books are on the disk before the first line is typed. When the disk fails, the program ends at once instead of standing still.
 - A slow start after a power cut was taken for damaged books after five minutes.
 - Wood that a count found before the first truck lost the price of the piles when one of them was added, cancelled or corrected.
-- Goods typed wrong and then counted could not be put right, or were counted as a loss twice: too much or too little, twice, late, another kind or another day, also in a closed month. The count stands now, and what it missed or found gets less. In a comparison of random weeks, books with such mistakes ended like books without them, but for a few piastres of rounding.
+- Goods typed wrong and then counted could not be put right, or were counted as a loss twice or in the wrong month: too much or too little, twice, late, another kind or another day, also in a closed month. The count stands now, and the first count since that day takes the difference in its own month. Sales and loads typed late are taken in the same way.
+- In a comparison of random weeks with such mistakes, books that were put right had the same stock and the same months as books typed right. Every kind had one price there: a kiln keeps the trucks it took, so a truck typed late with another price can leave a difference between the kiln and the pile.
 - Wood that was typed twice could not be cancelled once a kiln had burned some of it. The kiln gets the wood of the next truck now.
-- Nothing said that a count does not fit the books any more. Home, the day page and the list for closing the month name what to count again.
+- A message says which counts missed or found something else now. When a count does not fit the books any more, Home, the day page and the list for closing the month name it.
 - Empty bags could be counted on a day before their last move.
 - A refused correction of the number names the price that gives the right cost.
 - Books that could not be put aside, because another program held them, were replaced by the older backup at the next start.
-- The program ended while it put a backup back, and the next start showed empty books. It goes on with it now, up to three times.
+- The program ended while it put a backup back, and the next start showed empty books. It goes on with it now, or he chooses empty books.
 - A paper that was damaged on the USB stick replaced the good one on the PC.
 
 ---

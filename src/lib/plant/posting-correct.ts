@@ -7,14 +7,15 @@
  * profit effect is then marked as a correction, so it does not move the markup of this month.
  */
 import { type AssetArgs, assertAssetFree, moveDepreciation, postAsset } from "./assets.ts";
-import type { Cents } from "./decimal.ts";
-import { formatCents, parseCents, parseScaled } from "./decimal.ts";
+import { letCountsStand } from "./counts.ts";
+import { type Cents, formatCents, parseCents } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
+import { undoCounts } from "./late-cost.ts";
 import { correctionDay } from "./periods.ts";
 import {
   type DeliveryArgs,
+  type InPlaceOf,
   type PurchaseArgs,
-  bagsWereCounted,
   charcoalIsUsed,
   correctUsedDelivery,
   correctUsedPurchase,
@@ -43,7 +44,6 @@ import {
   withSetting,
 } from "./posting-core.ts";
 import { type BankFeeArgs, postOtherBankFee } from "./posting-cash.ts";
-import { letStoreCountsStand } from "./posting-ops.ts";
 import {
   type ExportInvoiceArgs,
   postExportInvoice,
@@ -235,8 +235,8 @@ async function takeBackOpeningItem(q: Q, args: TakeBack) {
     }
     await q(`update wood_lots set tons_remaining = 0, value_piastres = 0, cancelled_on = $2 where id = $1`, [item.ref_id, args.docDate]);
   } else if (item.kind === "Charcoal") {
-    const source = { sourceType: "OpeningCorrection", sourceId: args.id, docDate: args.docDate, createdBy: args.createdBy };
-    await letStoreCountsStand(q, item.ref_id, -parseScaled(item.quantity, 3), { ...source, reason: args.reason });
+    // What the counts missed or found of these bags goes back. They stand, and take it from the others.
+    await undoCounts(q, [item.ref_id], { ...args, sourceType: "OpeningCorrection", sourceId: args.id });
     if (await charcoalIsUsed(q, item.ref_id, value)) {
       throw new PlantError("STOCK_USED", `These bags were already used by ${await usersOfCharcoal(q, [item.ref_id])}.`);
     }
@@ -253,6 +253,9 @@ async function takeBackOpeningItem(q: Q, args: TakeBack) {
   await repriceLikeFirstDay(q, args);
 }
 
+/** These come into the stock or leave it, so the counts since then have to stand. */
+const MOVES_GOODS = new Set<CorrectKind>(["WoodDelivery", "CharcoalPurchase", "PackingPurchase", "Sale", "Sorting", "ContainerCost", "OpeningStock"]);
+
 type Posted = { id: number };
 type NewArgs = { docDate: string; createdBy: string; clientNonce?: string };
 
@@ -263,7 +266,8 @@ type NewArgs = { docDate: string; createdBy: string; clientNonce?: string };
 async function replace<A extends NewArgs, R extends Posted>(
   q: Q,
   args: { kind: CorrectKind; id: number; createdBy: string; reason?: string },
-  next: { args: A; post: (q: Q, args: A, entry: Entry) => Promise<R>; ownUndo?: boolean } | null,
+  /** With `ownUndo` it takes the old one back itself, and posts only the new one with `asNew`. */
+  next: { args: A; post: (q: Q, args: A, entry: Entry & InPlaceOf) => Promise<R>; ownUndo?: boolean } | null,
 ): Promise<R | null> {
   const { kind, id, createdBy } = args;
   const table = TABLES[kind];
@@ -293,25 +297,25 @@ async function replace<A extends NewArgs, R extends Posted>(
       )
     : [{ sourceType: LEDGER_NAME[kind] ?? kind, id }];
   const feesBefore = await feesOf(q, paid);
-  const asCorrection = <T>(post: () => Promise<T>) => withSetting(q, "app.corrects_on", heldFor ?? "", post);
-  const made = await withSetting(q, "app.defer_wallets", "on", async () => {
+  const asOld = <T>(post: () => Promise<T>) => withSetting(q, "app.corrects_on", heldFor ?? "", post);
+  const work = () => withSetting(q, "app.defer_wallets", "on", async () => {
     // Marked first, so balances read while the new one posts leave the old one out.
     if (kind !== "Sorting") await q(`update ${table} set reversed_on = $2 where id = $1`, [id, day.date]);
-    if (!next?.ownUndo) await asCorrection(() => undo(q, kind, id, entry, !next));
-    if (!next) return null;
+    if (!next?.ownUndo) await asOld(() => undo(q, kind, id, entry, !next));
+    if (!next) return { made: null };
     const newDay = await correctionDay(q, next.args.docDate);
-    const sameDay = next.ownUndo || next.args.docDate === old.doc_date.slice(0, 10);
-    const correctsOn = newDay.correctsOn ?? (sameDay ? heldFor : null);
+    const correctsOn = newDay.correctsOn ?? (next.args.docDate === old.doc_date.slice(0, 10) ? heldFor : null);
+    const asNew = <T>(post: () => Promise<T>) => withSetting(q, "app.corrects_on", correctsOn ?? "", post);
+    const post = () => next.post(q, { ...next.args, docDate: newDay.date }, { ...entry, asNew });
     // It stands on the same page of the same notebook.
-    const posted = await withSetting(q, "app.source_note", old.notebook ?? "", () =>
-      withSetting(q, "app.corrects_on", correctsOn ?? "", () =>
-        withSetting(q, "app.fees_before", feesBefore, () => next.post(q, { ...next.args, docDate: newDay.date }, entry)),
-      ),
+    const made = await withSetting(q, "app.source_note", old.notebook ?? "", () =>
+      withSetting(q, "app.fees_before", feesBefore, () => (next.ownUndo ? asOld(post) : asNew(post))),
     );
-    await q(`update ${table} set replaces_id = $2 where id = $1`, [posted.id, id]);
-    return posted;
+    await q(`update ${table} set replaces_id = $2 where id = $1`, [made.id, id]);
+    return { made };
   });
-  if (kind === "WoodDelivery") await asCorrection(() => repriceFoundWood(q, id, entry));
+  const { made } = await (MOVES_GOODS.has(kind) ? letCountsStand(q, createdBy, work) : work());
+  if (kind === "WoodDelivery") await asOld(() => repriceFoundWood(q, id, entry));
   await assertNoWalletBelowZero(q);
   await audit(q, createdBy, kind, id, next ? "Correct" : "Cancel", null, made ? { replacedBy: made.id } : null, reason);
   return made;
@@ -394,7 +398,7 @@ export async function correctWoodDelivery(q: Q, id: number, args: DeliveryArgs) 
 
 export async function correctCharcoalPurchase(q: Q, id: number, args: PurchaseArgs) {
   const typed = { ...args, receivedOn: await cameOn(q, "CharcoalPurchase", id, args.docDate) };
-  const own = (await purchaseIsUsed(q, id)) || (await hasExtraCosts(q, id)) || (await bagsWereCounted(q, id));
+  const own = (await purchaseIsUsed(q, id)) || (await hasExtraCosts(q, id));
   return (await replace(q, { kind: "CharcoalPurchase", id, createdBy: args.createdBy }, {
     args: typed,
     ownUndo: own,

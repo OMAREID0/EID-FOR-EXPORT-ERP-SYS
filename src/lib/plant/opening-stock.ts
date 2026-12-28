@@ -44,7 +44,6 @@ import {
   audit,
   correctOpening,
   correctOpeningItem,
-  letStoreCountsStand,
   OF_THE_FIRST_DAY,
   one,
   openingControlAccount,
@@ -62,7 +61,6 @@ import { balanceSides } from "./report-queries.ts";
 import { ACCOUNTS, type BatchStatus, BATCH_FLOW, isSortedGrade, KILO_BAG, type PartyType, type Wallet } from "./types.ts";
 import { kgInputToKg, kgInputToTons, kgPriceToPerTon } from "./units.ts";
 import { type AgeInputUnit, normalizeCutAge } from "./wood-age.ts";
-import { correctLots, countedSince } from "./wood-piles.ts";
 
 type By = { docDate: string; createdBy: string };
 type ItemKind = "Wood" | "Kiln" | "Charcoal" | "Bags";
@@ -123,13 +121,6 @@ export async function hadWood(q: Q, args: By & WoodArgs) {
   const lot = await woodLot(q, args.docDate, args, false);
   const quantity = formatTons(lot.weight);
   const id = await postItem(q, args, { kind: "Wood", refId: lot.id, quantity, value: lot.value, account: ACCOUNTS.WoodInventory });
-  // It was there when the piles were counted, so the count did not find that wood.
-  if (await countedSince(q, args.woodTypeId, args.docDate)) {
-    await correctLots(q, {
-      source: { sourceType: "OpeningCorrection", sourceId: id, docDate: args.docDate, createdBy: args.createdBy },
-      reason: FORGOTTEN, woodTypeId: args.woodTypeId, lots: [{ id: lot.id, tons: lot.weight, cost: lot.value }], isNew: true,
-    });
-  }
   await repriceLikeFirstDay(q, { ...args, reason: FORGOTTEN });
   return { id };
 }
@@ -217,11 +208,7 @@ export async function hadCharcoal(q: Q, args: CharcoalArgs) {
       formatRate6(costPerBag6(value, Number(quantity))), args.docDate, value.toString(),
     ],
   );
-  const id = await postItem(q, args, { kind: "Charcoal", refId: lot.id, quantity, value, account: ACCOUNTS.CharcoalInventory });
-  await letStoreCountsStand(q, lot.id, bags, {
-    sourceType: "OpeningCorrection", sourceId: id, docDate: args.docDate, createdBy: args.createdBy, reason: "Charcoal of the first day was added",
-  });
-  return { id };
+  return { id: await postItem(q, args, { kind: "Charcoal", refId: lot.id, quantity, value, account: ACCOUNTS.CharcoalInventory }) };
 }
 
 export async function hadBags(q: Q, args: By & { itemId: number; quantity: number; value: string }) {
@@ -610,7 +597,7 @@ export async function postOpeningPage(q: Q, args: By & { body: DayBody }): Promi
   const lists = { grades: new Map(grades.map((g) => [g.id, g.code])), bags: new Map(bags.map((b) => [b.id, b.kg])) };
   const docs = new Map<string, string>();
   const table = { wood: "hadWood", charcoal: "hadCharcoal", bags: "hadSacks" } as const;
-  const said = await postAndCheck(q, () => readPage(by, args.body, lists, docs), (what) => table[what]);
+  const said = await postAndCheck(q, by.createdBy, () => readPage(by, args.body, lists, docs), (what) => table[what]);
   if (said.problems.length) return { ...said, worth: null };
   const { posted } = await readOpeningPage(q);
   const typed = Object.fromEntries(
