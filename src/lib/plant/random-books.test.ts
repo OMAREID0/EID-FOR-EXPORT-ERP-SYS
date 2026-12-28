@@ -645,6 +645,11 @@ async function assertCountsFollow(
       continue;
     }
     if (!was || (!oneDay && now.day !== LAST_DAY)) continue;
+    if (was.open && !now.open) {
+      // It waited for a run that is finished now, on its old day or another one.
+      assert.ok(now.gap === 0 || (now.gap > 0 && now.held === 0), `${step} on ${docDate}: ${key} waited for its run, and is off by ${now.gap}`);
+      continue;
+    }
     const moved = !oneDay || docDate <= now.day ? now.held - was.held : 0;
     assert.equal((now.gap - was.gap).toFixed(4), moved.toFixed(4), `${step} on ${docDate}: ${key}, counted on ${now.day}`);
     // More was used since the count than he saw then. A kiln does not burn wood that is still drying.
