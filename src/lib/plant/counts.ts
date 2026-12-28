@@ -11,7 +11,7 @@ import { type CostSource } from "./late-cost.ts";
 import { correctionDay } from "./periods.ts";
 import { type Q, correctsOn, withSetting } from "./posting-core.ts";
 import { bagsAtCount } from "./posting-ops.ts";
-import { sacksAtCount } from "./posting-packing.ts";
+import { sacksAtCount, watchLateBags } from "./posting-packing.ts";
 import { KILO_BAG } from "./types.ts";
 import { weightLabel } from "./units.ts";
 import { woodAtCount } from "./wood-piles.ts";
@@ -36,8 +36,8 @@ export type CountDay = Goods & {
   gap: bigint;
   /** Wood that he was going to load that day, and did not type yet. It is no part of the gap. */
   toLoad: bigint;
-  /** A run with this charcoal was opened again. Its bags come back when it is finished. */
-  runOpen: boolean;
+  /** Runs with this charcoal that were opened again. Their bags come back when they are finished. */
+  runsOpen: number;
 };
 
 const DECIMALS = 4;
@@ -108,9 +108,9 @@ const COUNTS = `
          coalesce(d.n, 0)::text as off,
          (coalesce(h.n, 0) - coalesce((select s.n from since s where s.what = c.what and s.good = c.good and s.kg = c.kg and s.day > c.day
                                         order by s.day limit 1), 0) - c.counted - c.to_load)::text as gap,
-         c.what = 'charcoal' and exists (
-           select 1 from charcoal_lots l join production_batches b on b.id = l.batch_id and b.reopened and b.status <> 'Closed'
-            where l.grade_id = c.good and l.bag_weight_kg = c.kg) as run_open,
+         case when c.what = 'charcoal' then (
+           select count(distinct b.id) from charcoal_lots l join production_batches b on b.id = l.batch_id and b.reopened and b.status <> 'Closed'
+            where l.grade_id = c.good and l.bag_weight_kg = c.kg)::int else 0 end as runs_open,
          coalesce(w.name_en, g.name_en, p.name) as name_en, coalesce(w.name_ar, g.name_ar, p.name) as name_ar
     from wanted c
     left join now h on h.what = c.what and h.good = c.good and h.kg = c.kg
@@ -122,7 +122,7 @@ const COUNTS = `
 
 type Row = {
   what: Goods["what"]; good: number; kg: string; count: number; day: string; counted: string; to_load: string; off: string; gap: string;
-  run_open: boolean; name_en: string; name_ar: string;
+  runs_open: number; name_en: string; name_ar: string;
 };
 
 const exact = (n: string) => parseScaled(n, DECIMALS);
@@ -139,7 +139,7 @@ export async function countDays(q: Q, of?: Goods): Promise<CountDay[]> {
       ].filter(Boolean).join(" · ");
     return {
       what: r.what, id: r.good, kg: r.kg, count: r.count, name: { en: say("en"), ar: say("ar") }, day: r.day.slice(0, 10),
-      counted: exact(r.counted), off: exact(r.off), gap: exact(r.gap), toLoad: exact(r.to_load), runOpen: r.run_open,
+      counted: exact(r.counted), off: exact(r.off), gap: exact(r.gap), toLoad: exact(r.to_load), runsOpen: r.runs_open,
     };
   });
 }
@@ -169,7 +169,7 @@ export type CountName = Name & { key: string; what: Goods["what"]; day: string }
 export const nameOf = (c: CountDay): CountName => ({ key: `${goodsKey(c)}:${c.day}`, what: c.what, ...c.name, day: c.day });
 
 /** Only another count puts these right. The others wait for something that he still has to type. */
-export const toCountAgain = async (q: Q) => (await oldCounts(q)).filter((c) => c.gap !== 0n && !c.runOpen).map(nameOf);
+export const toCountAgain = async (q: Q) => (await oldCounts(q)).filter((c) => c.gap !== 0n && !c.runsOpen).map(nameOf);
 
 /**
  * The books hold `change` more on the evening of a count than he counted. The count takes it: it
@@ -219,14 +219,29 @@ export async function letCountsStand<T extends object>(
   refused?: (done: T) => boolean,
 ): Promise<T & { counts: CountNews[] }> {
   const before = new Map((await countDays(q)).map((c) => [nameOf(c).key, c]));
+  /** The same count before the work. Another number is another count. */
+  const sameBefore = (c: CountDay) => {
+    const was = before.get(nameOf(c).key);
+    return was?.count === c.count ? was : undefined;
+  };
+  /**
+   * The gap now and before. While a run is open again its bags are not in the books, and only what
+   * else changed since is the business of the counts. The rest is, when it is finished.
+   */
+  const gaps = (c: CountDay): [now: bigint, was: bigint] => {
+    const was = sameBefore(c);
+    if (c.runsOpen) return [was?.runsOpen === c.runsOpen ? c.gap - was.gap : 0n, 0n];
+    return [c.gap, was?.gap ?? 0n];
+  };
+  const priceLateBags = await watchLateBags(q);
   const done = await work();
   if (refused?.(done)) return { ...done, counts: [] };
+  await priceLateBags(createdBy);
   let after = await countDays(q);
-  // What this work changed. Another number is another count, which fits when it is typed.
   const touched = new Set<string>();
   for (const c of after) {
-    const was = before.get(nameOf(c).key);
-    if (c.gap !== (was?.count === c.count ? was.gap : 0n)) touched.add(goodsKey(c));
+    const [now, was] = gaps(c);
+    if (now !== was) touched.add(goodsKey(c));
   }
   if (touched.size) {
     let goods = "";
@@ -235,46 +250,65 @@ export async function letCountsStand<T extends object>(
     let known = 0n;
     for (const c of after) {
       if (goodsKey(c) !== goods) [goods, from, known] = [goodsKey(c), false, 0n];
-      if (!touched.has(goods) || c.runOpen) continue;
+      if (!touched.has(goods)) continue;
+      const [now, was] = gaps(c);
       // Older counts, before the first one that this work changed, stay as they are.
-      from ||= c.gap !== (before.get(nameOf(c).key)?.gap ?? 0n);
-      if (!from || c.gap === known) continue;
-      await giveToCount(q, c, c.gap - known, createdBy);
-      known = c.gap;
+      from ||= now !== was;
+      if (!from || now === known) continue;
+      await giveToCount(q, c, now - known, createdBy);
+      known = now;
     }
     after = await countDays(q);
   }
   const counts = after.flatMap((c) => {
-    const was = before.get(nameOf(c).key);
-    const same = was?.count === c.count;
-    if (c.gap !== 0n && !c.runOpen && c.gap !== (same ? was.gap : 0n)) return [newsOf(c, was?.off ?? c.off)];
-    return same && c.off !== was.off ? [newsOf(c, was.off)] : [];
+    const was = sameBefore(c);
+    if (c.gap !== 0n && !c.runsOpen && c.gap !== (was?.gap ?? 0n)) return [newsOf(c, was?.off ?? c.off)];
+    return was && c.off !== was.off ? [newsOf(c, was.off)] : [];
   });
   return { ...done, counts };
 }
 
 /** The first count of some goods on a day or after it. */
-export const firstCountSince = async (q: Q, of: Goods, day: string) => (await countDays(q, of)).find((c) => c.day >= day);
+export async function firstCountSince(q: Q, of: Goods, day: string): Promise<CountDay | undefined> {
+  const [since] = await q(
+    `select 1 from wood_settlements where $1 = 'wood' and wood_type_id = $2 and doc_date >= $4::date
+      union all
+     select 1 from stock_counts
+      where doc_date >= $4::date
+        and case $1 when 'bags' then item_id = $2 when 'charcoal' then grade_id = $2 and bag_weight_kg = $3::numeric else false end
+      limit 1`,
+    [of.what, of.id, of.kg, day],
+  );
+  return since && (await countDays(q, of)).find((c) => c.day >= day);
+}
 
-/** The count that missed goods which were used before it, when the books held them on that day. */
-export async function countThatMissed(q: Q, of: Goods, day: string, need: bigint): Promise<CountDay | undefined> {
-  const first = await firstCountSince(q, of, day);
-  return first && (await stockOn(q, of, day)) >= need ? first : undefined;
+/** What is left today of the goods that were there on a day. Empty bags have no lots. */
+async function leftOf(q: Q, of: Goods, day: string): Promise<bigint> {
+  const [row] = await q<{ n: string }>(
+    `select coalesce(case $1
+       when 'wood' then (select sum(tons_remaining) from wood_lots where wood_type_id = $2 and stage = 'Ready' and doc_date <= $4::date)
+       when 'charcoal' then (select sum(bags_remaining) from charcoal_lots
+                              where grade_id = $2 and bag_weight_kg = $3::numeric and closed_doc_date <= $4::date)
+       else (select quantity from packing_items where id = $2) end, 0)::text as n`,
+    [of.what, of.id, of.kg, day],
+  );
+  return exact(row!.n);
 }
 
 /**
- * Goods that were used before a count, and are typed only now. The count missed them, so it gives
- * them back. `need` is what the document takes and `have` what the stock holds today, as he types
- * them. When the books did not hold as much on that day either, nothing changes.
+ * Before goods are taken: when they were used before a count and are typed only now, that count
+ * missed them. It gives back all that it missed, so the oldest are taken as on that day, and
+ * letCountsStand lets it miss the rest again. When that is not enough it found some, but only if
+ * the books held as much on that day.
  */
-export async function giveBackMissed(
-  q: Q,
-  of: Goods,
-  args: { docDate: string; need: string; have: string; createdBy: string },
-): Promise<boolean> {
-  const [need, have] = [exact(args.need), exact(args.have)];
-  if (need <= have) return false;
-  const count = await countThatMissed(q, of, (await correctsOn(q)) ?? args.docDate, need);
-  if (count) await giveToCount(q, count, have - need, args.createdBy);
-  return count != null;
+export async function giveBackMissed(q: Q, of: Goods, args: { docDate: string; need: string; createdBy: string }): Promise<void> {
+  const day = (await correctsOn(q)) ?? args.docDate;
+  const count = await firstCountSince(q, of, day);
+  if (!count) return;
+  const need = exact(args.need);
+  let back = count.off < 0n ? -count.off : 0n;
+  const short = need - (await leftOf(q, of, day));
+  // On its own day a count comes in the evening, after everything else.
+  if (short > back && (await stockOn(q, of, day)) - (count.day === day ? count.off : 0n) >= need) back = short;
+  if (back > 0n) await giveToCount(q, count, -back, args.createdBy);
 }

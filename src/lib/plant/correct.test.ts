@@ -15,6 +15,7 @@ import {
   cancelDocument,
   cancelLoad,
   correctCharcoalPurchase,
+  correctLoad,
   correctPacking,
   correctPlain,
   correctSale,
@@ -41,6 +42,7 @@ import {
   setStepDate,
   settleWoodPile,
   shipContainer,
+  startBatch,
   startLine,
   unshipContainer,
   walletBalance,
@@ -901,5 +903,60 @@ describe("a kiln run", () => {
       batchId: next!, categoryId: b.fuel, amount: "5", paymentMethod: "CashVault", docDate: "2026-03-04", description: "", createdBy: "test",
     });
     await assertRefused(b.q, () => cancelLoad(b.q, { batchId: next!, userId: "test" }), "HAS_COSTS");
+  });
+
+  it("can have its load put right, and keeps its steps, wages and costs", async () => {
+    const mango = (b: Books) => b.id(`select id from wood_types where code = 'mango'`);
+    /** 6 tons of lemon and 2 of mango in kiln 2 on the 3rd. Or he typed 8 of lemon in kiln 5 on the 5th, and sees it later. */
+    const month = async (seen: "at once" | "while it burns" | "when it is finished") => {
+      const b = await books();
+      await postWoodDelivery(b.q, truck(b, { weightTons: "7.0001", pricePerTon: "999.99", unloadingCost: "77.77" }));
+      await postWoodDelivery(b.q, truck(b, { weightTons: "9", pricePerTon: "1100" }));
+      await postWoodDelivery(b.q, truck(b, { weightTons: "9", woodTypeId: await mango(b), pricePerTon: "2000" }));
+      const right = {
+        chamberId: 2, startDocDate: "2026-03-03", createdBy: "test",
+        species: [{ woodTypeId: b.lemon, tons: "6" }, { woodTypeId: await mango(b), tons: "2" }],
+      };
+      const typed = { ...right, chamberId: 5, startDocDate: "2026-03-05", species: [{ woodTypeId: b.lemon, tons: "8" }] };
+      const { id: batchId } = await startBatch(b.q, seen === "at once" ? right : typed);
+      const fix = () => correctLoad(b.q, { ...right, batchId });
+      const finish = () => finishBatch(b.q, { batchId, totalBags: 90, bagTypeId: b.bag, endDocDate: "2026-03-20", closedBy: "test" });
+      // Line 1 has kilns 1 to 4, so the wage of the 4th is his only when the load is in the right kiln.
+      for (const [docDate, targets] of [["2026-03-04", [{ kind: "Line", id: 1 }]], ["2026-03-07", [{ kind: "Kiln", id: batchId }]]] as const) {
+        await postLaborLog(b.q, { ...by, docDate, workerId: b.worker, attendance: "Full", targets: [...targets] });
+      }
+      await setBatchStatus(b.q, { batchId, status: "InProgress", docDate: "2026-03-06", userId: "test" });
+      await addBatchDirectCost(b.q, {
+        batchId, categoryId: b.fuel, amount: "50", paymentMethod: "CashVault", docDate: "2026-03-08", description: "", createdBy: "test",
+      });
+      if (seen === "while it burns") {
+        await assertRefused(b.q, () => correctLoad(b.q, { ...right, batchId, startDocDate: "2026-03-07" }), "INVALID_DATE", "2026-03-06");
+        await fix();
+        assert.deepEqual(await b.q(`select id, status from chambers where status <> 'Available'`), [{ id: 2, status: "InProgress" }]);
+      }
+      await finish();
+      // The kiln burns its next load when he sees it, and that one stays where it is.
+      const next = await startBatch(b.q, { ...typed, chamberId: 2, startDocDate: "2026-03-21", species: [{ woodTypeId: b.lemon, tons: "1" }] });
+      if (seen === "when it is finished") {
+        await assertRefused(b.q, fix, "IMMUTABLE", "Open it again first");
+        await reopenBatch(b.q, { batchId, reason: "The load was wrong", userId: "test" });
+        await fix();
+        await finish();
+      }
+      assert.deepEqual(await b.q(`select id, status from chambers where status <> 'Available'`), [{ id: 2, status: "Loading" }]);
+      await cancelLoad(b.q, { batchId: next.id, userId: "test" });
+      await assertBooksSurviveBackup(b.q);
+      return {
+        ...(await snapshot(b)),
+        run: await b.q(`select chamber_id, wood_consumed_tons, fifo_wood_cost, total_batch_cost, start_doc_date::text from production_batches`),
+        steps: await b.q(`select status, doc_date::text from batch_steps order by doc_date, id`),
+        holds: await b.q(`select wood_type_id, tons, wood_cost, bags from batch_species order by id`),
+        wages: await b.q(`select target, batch_id, sum(amount)::text as v from labor_shares group by 1, 2 having sum(amount) <> 0 order by 1, 2`),
+      };
+    };
+    const right = await month("at once");
+    assert.equal(right.wages.length, 1);
+    assert.deepEqual(await month("while it burns"), right);
+    assert.deepEqual(await month("when it is finished"), right);
   });
 });

@@ -294,7 +294,7 @@ export async function bagsAtCount(
   const lots = await q<{ id: number; here: string; there: boolean }>(
     `select id, bags_remaining::text as here, closed_doc_date <= $3::date as there from charcoal_lots
       where grade_id = $1 and bag_weight_kg = $2::numeric and cancelled_on is null and ($4::int is null or id = $4)
-      order by closed_doc_date, id`,
+      order by closed_doc_date > $3::date, closed_doc_date, id`,
     [at.gradeId, at.bagKg, at.day, at.lotId ?? null],
   );
   // Found bags join the newest that were there on that day.
@@ -303,23 +303,20 @@ export async function bagsAtCount(
     await adjust(await foundIn(q, newest.id, rest));
     rest = 0n;
   }
+  // Newer ones stand in for bags of that day that the books sold since.
   for (const lot of fewer ? [] : lots) {
-    const part = lot.there ? least(rest, parseScaled(lot.here, 3)) : 0n;
+    const part = least(rest, parseScaled(lot.here, 3));
     if (part > 0n) await adjust(await missingFrom(q, lot.id, part));
     rest -= part;
   }
   return fewer ? rest - all : all - rest;
 }
 
-/** The lots that a document takes its bags from, with what a count since its day gives back. */
+/** The lots that a document can take its bags from, with what a count gives back for it. Oldest first. */
 export async function lotsFor(q: Q, of: { docDate: string; createdBy: string; gradeId: number; bagKg: string; need: string }) {
-  const load = async () => {
-    const lots = await loadCharcoalLots(q, of.gradeId, of.bagKg);
-    return { lots, have: lots.reduce((sum, l) => sum + parseScaled(String(l.bagsRemaining), 3), 0n) };
-  };
-  const now = await load();
-  const gave = await giveBackMissed(q, charcoalOf(of.gradeId, of.bagKg), { ...of, have: formatScaled(now.have, 3) });
-  return gave ? load() : now;
+  await giveBackMissed(q, charcoalOf(of.gradeId, of.bagKg), of);
+  const lots = await loadCharcoalLots(q, of.gradeId, of.bagKg);
+  return { lots, have: lots.reduce((sum, l) => sum + parseScaled(String(l.bagsRemaining), 3), 0n) };
 }
 
 /** What the last count of this charcoal still holds in each lot, at its cost of today. See undoLastCount for wood. */

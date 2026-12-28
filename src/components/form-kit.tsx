@@ -222,7 +222,9 @@ export function PackingPicker({ rows, onChange }: { rows: PackingRow[]; onChange
   }, []);
   const patch = (key: string, next: Partial<PackingRow>) =>
     onChange(rows.map((r) => (r.key === key ? { ...r, ...next } : r)));
-  const free = items.find((i) => i.quantity > 0 && !rows.some((r) => r.itemId === String(i.id)));
+  // An empty shelf is no reason to leave them out: a count can give some back for the day of this document.
+  const others = items.filter((i) => !rows.some((r) => r.itemId === String(i.id)));
+  const free = others.find((i) => i.quantity > 0) ?? others[0];
   if (!rows.length && !free) return null;
   return (
     <div className="span-all form-stack">

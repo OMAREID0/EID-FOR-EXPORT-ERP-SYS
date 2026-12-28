@@ -28,7 +28,7 @@ import {
   movesOf,
 } from "./charcoal-stock.ts";
 import { consumeCharcoalFifo } from "./fifo.ts";
-import { refreshLotRate, returnLateCosts, signedLine } from "./late-cost.ts";
+import { refreshLotRate, returnLateCosts, signedLine, undoCounts } from "./late-cost.ts";
 import { customerBalanceCents } from "./party-balance.ts";
 import { lotsFor } from "./posting-ops.ts";
 import { type PackingUse, returnPacking, takePacking } from "./posting-packing.ts";
@@ -515,14 +515,18 @@ export async function reverseSale(
   q: Q,
   args: { id: number; docDate: string; createdBy: string; reason: string },
 ) {
-  const dust = (
-    await q<{ id: number; value: string; original: string; remaining: string }>(
-      `select l.id, l.value_piastres::text as value, l.bags_original::text as original, l.bags_remaining::text as remaining
-         from auto_sift_events e join charcoal_lots l on l.id = e.dust_lot_id
-        where e.source_type = 'Sale' and e.source_id = $1`,
-      [args.id],
-    )
-  )[0];
+  const [cut] = await q<{ lot: number }>(
+    `select dust_lot_id as lot from auto_sift_events where source_type = 'Sale' and source_id = $1 and dust_lot_id is not null`,
+    [args.id],
+  );
+  // What the counts missed or found of its dust goes back. They stand, and take it from the others.
+  // Under another name than the sale, which takes its own moves back below.
+  if (cut) await undoCounts(q, [cut.lot], { ...args, sourceType: "SaleReversal", sourceId: args.id });
+  const [dust] = await q<{ id: number; value: string; original: string; remaining: string }>(
+    `select id, value_piastres::text as value, bags_original::text as original, bags_remaining::text as remaining
+       from charcoal_lots where id = $1`,
+    [cut?.lot ?? null],
+  );
   if (dust && parseScaled(dust.original, 3) !== parseScaled(dust.remaining, 3)) {
     throw new PlantError("STOCK_USED", "The dust cut from this sale was already sold, so the sale cannot be taken back.");
   }

@@ -27,7 +27,7 @@ import {
 } from "./posting";
 import { paperDay } from "./month-list";
 import { can, type Permission } from "./rbac";
-import { getQ, withTx } from "./tx";
+import { getQ, withTx, withTxIf } from "./tx";
 import { CASH_METHODS, CONTAINER_COST_KINDS, CONTAINER_FILE_TYPES, CURRENCIES, type Currency, type Wallet, WALLETS } from "./types";
 
 const correctsZ = { corrects: z.number().int().positive().optional() };
@@ -276,12 +276,11 @@ export const saveVoidContainer = createServerFn({ method: "POST" })
 
 export const getContainerPreview = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator(z.object({ lines: z.array(packLineZ) }))
+  .validator(z.object({ lines: z.array(packLineZ), shipDate: z.string().optional() }))
   .handler(async ({ context, data }) => {
     try {
-      const q = await getQ();
-      await actorAny(q, context.userId, ["export", "chambers"]);
-      return previewContainerTake(q, data);
+      await actorAny(await getQ(), context.userId, ["export", "chambers"]);
+      return await withTxIf((q) => previewContainerTake(q, data), () => false);
     } catch (e) {
       fail(e);
     }

@@ -7,9 +7,11 @@ import {
   type LotTake,
   applyCharcoalGives,
   applyCharcoalTakes,
+  leftTooEarly,
   logCharcoalMoves,
   movesOf,
 } from "./charcoal-stock.ts";
+import { charcoalOf, giveBackMissed } from "./counts.ts";
 import {
   type Cents,
   allocateByWeight,
@@ -27,10 +29,11 @@ import {
 } from "./decimal.ts";
 import { assertDocumentDate } from "./dates.ts";
 import { PlantError } from "./errors.ts";
-import { type OrderLot, orderLots, refreshLotRate, signedLine, splitOverGrades, spreadOverBags, stockLines } from "./late-cost.ts";
+import { type OrderLot, orderLots, refreshLotRate, signedLine, splitOverGrades, spreadOverBags, stockLines, undoCounts } from "./late-cost.ts";
 import {
   type JournalLine,
   type Q,
+  correctsOn,
   findNonceId,
   money,
   one,
@@ -40,6 +43,7 @@ import {
 } from "./posting-core.ts";
 import { assertPeriodOpen } from "./periods.ts";
 import { charcoalIsUsed, usersOfCharcoal } from "./posting-buy.ts";
+import { lotsFor } from "./posting-ops.ts";
 import { rateOn } from "./rates.ts";
 import { ACCOUNTS, KILO_BAG, SORTED_GRADES, type SortedGrade, isSortedGrade } from "./types.ts";
 
@@ -67,17 +71,48 @@ type InputLot = {
   value: string;
   code: string;
   wood_type_id: number | null;
-  made_on: string;
 };
 
 async function loadInput(q: Q, lotId: number): Promise<InputLot> {
   return one<InputLot>(
     q,
     `select l.id, l.bags_remaining::text as remaining, l.bags_original::text as original, l.tons_original::text as tons,
-            l.value_piastres::text as value, g.code, l.wood_type_id, l.closed_doc_date::text as made_on
+            l.value_piastres::text as value, g.code, l.wood_type_id
        from charcoal_lots l join charcoal_grades g on g.id = l.grade_id where l.id = $1 for update of l`,
     [lotId],
   );
+}
+
+const kindOf = (q: Q, lotId: number) =>
+  one<{ gradeId: number; bagKg: string }>(
+    q,
+    `select grade_id as "gradeId", bag_weight_kg::text as "bagKg" from charcoal_lots where id = $1`,
+    [lotId],
+  );
+
+const bags3 = (bags = 0) => parseScaled(String(bags), 3);
+
+/**
+ * The bags of an order that moves to another day. The counts in between took them when the order was
+ * taken back, so its lots can be empty now. Newer ones of the same kind stand in, as for a sale.
+ */
+export async function bagsStandingIn(q: Q, args: SortingArgs, had: SortingArgs["inputs"]): Promise<SortingArgs["inputs"]> {
+  const least = (a: bigint, b: bigint) => (a < b ? a : b);
+  const inputs = new Map(args.inputs.map((i) => [i.lotId, bags3(i.bags)]));
+  for (const { lotId, bags } of args.inputs) {
+    const { lots } = await lotsFor(q, { ...args, ...(await kindOf(q, lotId)), need: formatScaled(bags3(bags), 3) });
+    const left = new Map(lots.map((l) => [l.id, bags3(l.bagsRemaining)]));
+    // Bags that he adds now have to be in the lot that he chose.
+    let gone = least(bags3(bags), bags3(had.find((i) => i.lotId === lotId)?.bags)) - (left.get(lotId) ?? 0n);
+    for (const [other, here] of left) {
+      const part = least(gone, here - (inputs.get(other) ?? 0n));
+      if (other === lotId || part <= 0n) continue;
+      inputs.set(other, (inputs.get(other) ?? 0n) + part);
+      inputs.set(lotId, inputs.get(lotId)! - part);
+      gone -= part;
+    }
+  }
+  return [...inputs].filter(([, n]) => n > 0n).map(([lotId, n]) => ({ lotId, bags: Number(formatScaled(n, 3)) }));
 }
 
 async function gradeIds(q: Q): Promise<Record<SortedGrade, number>> {
@@ -92,10 +127,12 @@ export async function postSortingOrder(q: Q, args: SortingArgs) {
   const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
   if (nonce) {
     const replay = await findNonceId(q, "preparation_batches", nonce);
-    if (replay != null) return { id: replay, expectedKg: null, warn: false };
+    if (replay != null) return { id: replay, expectedKg: null, warn: false, tooEarly: false };
   }
   assertDocumentDate(args.docDate);
   await assertPeriodOpen(q, args.docDate);
+  /** The day it was sorted, also when this puts a closed month right. */
+  const day = (await correctsOn(q)) ?? args.docDate;
   if (!args.inputs.length) throw new PlantError("INVALID_QTY", "Choose the raw charcoal that was sorted.");
   if (new Set(args.inputs.map((i) => i.lotId)).size !== args.inputs.length) {
     throw new PlantError("VALIDATION", "The same lot is chosen twice.");
@@ -109,16 +146,16 @@ export async function postSortingOrder(q: Q, args: SortingArgs) {
   const takes: LotTake[] = [];
   const species = new Set<number | null>();
   for (const input of args.inputs) {
+    // When they were sorted before a count, and are typed after it, the count gives them back.
+    const { gradeId, bagKg } = await kindOf(q, input.lotId);
+    await giveBackMissed(q, charcoalOf(gradeId, bagKg), { ...args, need: formatScaled(bags3(input.bags), 3) });
     const lot = await loadInput(q, input.lotId);
     if (isSortedGrade(lot.code) || lot.code === "fines") {
       throw new PlantError("VALIDATION", `Lot ${lot.id} is already sorted.`);
     }
-    const bags = parseScaled(String(input.bags), 3);
+    const bags = bags3(input.bags);
     const left = parseScaled(lot.remaining, 3);
     if (bags <= 0n) throw new PlantError("INVALID_QTY", "Bags must be greater than zero.");
-    if (args.docDate < lot.made_on.slice(0, 10)) {
-      throw new PlantError("INVALID_DATE", `Lot ${lot.id} came into the store on ${lot.made_on.slice(0, 10)}. Sort it on that day or later.`);
-    }
     if (bags > left) {
       throw new PlantError("INSUFFICIENT_BAGS", `Only ${Number(formatScaled(left, 3))} bags are left in lot ${lot.id}.`);
     }
@@ -134,7 +171,7 @@ export async function postSortingOrder(q: Q, args: SortingArgs) {
   const outputs = [];
   for (const k of kilos) {
     if (k.kg === 0n) continue;
-    const value = await rateOn(q, "GradeValue", k.code, args.docDate);
+    const value = await rateOn(q, "GradeValue", k.code, day);
     if (value == null) throw new PlantError("RATE_NEEDED", `Set the relative value of ${k.code} in Settings first.`);
     outputs.push({ ...k, value, weight: k.kg * parseRate6(value) });
   }
@@ -152,7 +189,7 @@ export async function postSortingOrder(q: Q, args: SortingArgs) {
        expected_kg, notes, client_nonce, created_by)
      values ($1,'Value',$2,$3,$4,$5,$6,$7,$7,$8,$9,$10,$11) returning id`,
     [
-      args.docDate,
+      day,
       formatKg(scale),
       kg.natural,
       kg.dars,
@@ -189,7 +226,7 @@ export async function postSortingOrder(q: Q, args: SortingArgs) {
         // 1 kg is 0.001 ton, and a ton has four decimals here.
         formatTons(o.kg / 100n),
         formatRate6(costPerBag6(costs[i]!, Number(formatKg(o.kg)))),
-        args.docDate,
+        day,
         costs[i]!.toString(),
         internals[i]!.toString(),
         OUTPUT_KIND[o.code],
@@ -210,9 +247,14 @@ export async function postSortingOrder(q: Q, args: SortingArgs) {
       ...made.map((m) => ({ lotId: m.lotId, bags: Number(formatKg(m.kg)), costCents: m.cost, internalCents: m.internal })),
     ],
   );
-  await spreadSortingWages(q, { docDate: args.docDate, createdBy: args.createdBy });
+  await spreadSortingWages(q, { docDate: day, createdBy: args.createdBy, entryDate: args.docDate });
   const gap = scale > expected ? scale - expected : expected - scale;
-  return { id: order.id, expectedKg: formatKg(expected), warn: gap * 100n > expected * SORT_WARN_PERCENT };
+  return {
+    id: order.id,
+    expectedKg: formatKg(expected),
+    warn: gap * 100n > expected * SORT_WARN_PERCENT,
+    tooEarly: await leftTooEarly(q, args.inputs.map((i) => i.lotId), day),
+  };
 }
 
 async function orderIsUsed(q: Q, lots: OrderLot[], labor: Cents): Promise<boolean> {
@@ -283,6 +325,11 @@ export async function reverseSortingOrder(
     [args.id],
   );
   if (order.status !== "Closed") throw new PlantError("ALREADY_REVERSED", "This sorting order was already taken back.");
+  // What the counts missed or found of its charcoal goes back. They stand, and take it from the others.
+  // Under another name than the order, which takes its own moves back below.
+  await undoCounts(q, (await orderLots(q, args.id)).map((l) => l.lot_id), {
+    docDate: args.docDate, sourceType: "SortingReversal", sourceId: args.id, createdBy: args.createdBy, reason: "Sorting order taken back",
+  });
   const lots = await orderLots(q, args.id);
   const labor = money(order.labor);
   if (await orderIsUsed(q, lots, labor)) {

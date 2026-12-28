@@ -108,8 +108,8 @@ export function PackGrid({
 
 type Need = Awaited<ReturnType<typeof getContainerPreview>>;
 
-/** The kilograms of each grade a container takes, next to what the store has. */
-export function useNeed(lines: PackDraft[]): Need | null {
+/** The kilograms of each grade a container takes, next to what the store has for the day it leaves. */
+export function useNeed(lines: PackDraft[], shipDate?: string): Need | null {
   const packed = packLines(lines);
   const key = JSON.stringify(packed);
   const [need, setNeed] = useState<Need | null>(null);
@@ -120,13 +120,13 @@ export function useNeed(lines: PackDraft[]): Need | null {
       setNeed(null);
       return;
     }
-    void getContainerPreview({ data: { lines: wanted } })
+    void getContainerPreview({ data: { lines: wanted, shipDate } })
       .then((n) => !gone && setNeed(n))
       .catch(() => !gone && setNeed(null));
     return () => {
       gone = true;
     };
-  }, [key]);
+  }, [key, shipDate]);
   return need;
 }
 

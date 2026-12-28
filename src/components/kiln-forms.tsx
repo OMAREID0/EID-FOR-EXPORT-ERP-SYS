@@ -23,6 +23,7 @@ import {
   listKilnRuns,
   saveBatchStatus,
   saveCancelLoad,
+  saveCorrectLoad,
   saveDirectCost,
   saveFinishBatch,
   saveReopenBatch,
@@ -32,7 +33,8 @@ import {
 import type { CostPart } from "@/lib/plant/cost-trace";
 import { chamberLabel, locName, type DictKey } from "@/lib/plant/i18n";
 import { BATCH_FLOW, type BatchStatus } from "@/lib/plant/types";
-import { bagLabel, kgInputToTons, typedNumber } from "@/lib/plant/units";
+import { parseTons } from "@/lib/plant/decimal";
+import { bagLabel, formatKgSmart, kgInputToTons, tonsToKg, typedNumber } from "@/lib/plant/units";
 import { formatCalendarAge } from "@/lib/plant/wood-age";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -68,12 +70,20 @@ export function StartModal({
   );
 }
 
-function StartForm({ kilns, onClose, onSaved }: { kilns: number[]; onClose: () => void; onSaved: () => void }) {
+/** A load that is in a kiln already. */
+type OldLoad = { batchId: number; chamberId: number; date: string; species: { woodTypeId: number; tons: string }[] };
+
+/** Loads some kilns. With `old` it puts one load right, in its own kiln or in one that is free. */
+function StartForm({ kilns, old, onClose, onSaved }: { kilns: number[]; old?: OldLoad; onClose: () => void; onSaved: () => void }) {
   const { tr, lang, boot } = usePlant();
   const types = boot?.woodTypes ?? [];
-  const [chosen, setChosen] = useState<number[]>(kilns);
-  const [date, setDate] = useState(todayISO());
-  const [rows, setRows] = useState<LoadRow[]>([{ key: nonce(), woodTypeId: String(types[0]?.id ?? ""), kg: "10000" }]);
+  const [chosen, setChosen] = useState<number[]>(old ? [old.chamberId] : kilns);
+  const [date, setDate] = useState(old?.date ?? todayISO());
+  const [rows, setRows] = useState<LoadRow[]>(() =>
+    old
+      ? old.species.map((s) => ({ key: nonce(), woodTypeId: String(s.woodTypeId), kg: formatKgSmart(tonsToKg(parseTons(s.tons))) }))
+      : [{ key: nonce(), woodTypeId: String(types[0]?.id ?? ""), kg: "10000" }],
+  );
   const [busy, setBusy] = useState(false);
   const free = types.find((t) => !rows.some((r) => r.woodTypeId === String(t.id)));
 
@@ -88,13 +98,13 @@ function StartForm({ kilns, onClose, onSaved }: { kilns: number[]; onClose: () =
         e.preventDefault();
         setBusy(true);
         try {
-          const started = await saveStartBatch({
-            data: {
-              chamberIds: chosen,
-              species: rows.map((r) => ({ woodTypeId: Number(r.woodTypeId), tons: kgInputToTons(r.kg) })),
-              startDocDate: date,
-            },
-          });
+          const load = {
+            species: rows.map((r) => ({ woodTypeId: Number(r.woodTypeId), tons: kgInputToTons(r.kg) })),
+            startDocDate: date,
+          };
+          const started = old
+            ? await saveCorrectLoad({ data: { ...load, batchId: old.batchId, chamberId: chosen[0]! } })
+            : await saveStartBatch({ data: { ...load, chamberIds: chosen } });
           toast.success(tr("success"));
           sayCounts(tr, started.counts);
           if (started.tooEarly) toast.warning(tr("tooEarly"));
@@ -109,7 +119,13 @@ function StartForm({ kilns, onClose, onSaved }: { kilns: number[]; onClose: () =
       <Field label={tr("docDate")}>
         <DateInput value={date} onChange={(e) => setDate(e.target.value)} />
       </Field>
-      {kilns.length > 1 ? (
+      {old ? (
+        <Field label={tr("chamber")}>
+          <Select value={String(chosen[0])} onChange={(e) => setChosen([Number(e.target.value)])}>
+            {kilns.map((id) => <option key={id} value={id}>{chamberLabel(lang, id)}</option>)}
+          </Select>
+        </Field>
+      ) : kilns.length > 1 ? (
         <div className="span-all flex flex-wrap gap-4 text-sm">
           {kilns.map((id) => (
             <label key={id} className="flex items-center gap-2">
@@ -136,12 +152,13 @@ function StartForm({ kilns, onClose, onSaved }: { kilns: number[]; onClose: () =
               </Select>
             </Field>
             <WeightInput
-              label={kilns.length > 1 ? tr("kgPerKiln") : tr("consumeTons")}
+              label={!old && kilns.length > 1 ? tr("kgPerKiln") : tr("consumeTons")}
               value={row.kg}
               onChange={(kg) => patch(row.key, { kg })}
             />
           </div>
-          <TakeLine woodTypeId={Number(row.woodTypeId)} kg={row.kg} kilns={chosen.length} date={date} />
+          {/* The piles do not have the wood of this load yet, so it would say that there is not enough. */}
+          {old ? null : <TakeLine woodTypeId={Number(row.woodTypeId)} kg={row.kg} kilns={chosen.length} date={date} />}
           {rows.length > 1 ? (
             <Button
               type="button"
@@ -229,11 +246,14 @@ export function stepName(tr: (k: DictKey) => string, status: string | null): str
 
 export function RunModal({
   batchId,
+  chambers,
   onClose,
   onSaved,
   onChanged,
 }: {
   batchId: number | null;
+  /** All kilns. A load can move to one that is empty. */
+  chambers: { id: number; status: string; batch_id: number | null }[];
   onClose: () => void;
   onSaved: () => void;
   /** A step or a cost changed. The window stays open, and the board behind it is read again. */
@@ -255,6 +275,7 @@ export function RunModal({
           key={batchId}
           batchId={batchId}
           preview={preview}
+          kilns={chambers.filter((c) => preview.batch.reopened || (!c.batch_id && c.status === "Available")).map((c) => c.id)}
           onChanged={async () => {
             await load();
             await onChanged();
@@ -271,17 +292,22 @@ export function RunModal({
 function OpenRun({
   batchId,
   preview,
+  kilns,
   onChanged,
   onSaved,
 }: {
   batchId: number;
   preview: Preview;
+  /** Where its load can go: empty kilns. A run that was opened again is in none any more. */
+  kilns: number[];
   onChanged: () => Promise<void>;
   onSaved: () => void;
 }) {
   const { tr, lang, allow } = usePlant();
   const { busy, save } = useSave();
   const [stepDate, setStepDate] = useState(todayISO());
+  const [correcting, setCorrecting] = useState(false);
+  const { chamberId } = preview.batch;
   const step = preview.batch.status as BatchStatus;
   const next = preview.batch.reopened ? undefined : BATCH_FLOW[BATCH_FLOW.indexOf(step) + 1];
   const showMoney = allow("seeCost") || allow("seeMoney");
@@ -337,24 +363,41 @@ function OpenRun({
             ))}
           </div>
         ) : null}
-        {allow("startBatch") && !preview.batch.reopened && preview.costs.every((c) => c.wage) ? (
-          <Button
-            type="button"
-            variant="ghost"
-            className="mt-4"
-            disabled={busy}
-            onClick={() => {
-              if (!confirmAction(tr("confirmCancelLoad"))) return;
-              void save(async () => {
-                const r = await saveCancelLoad({ data: { batchId } });
-                toast.success(tr("success"));
-                sayCounts(tr, r.counts);
-                onSaved();
-              });
-            }}
-          >
-            {tr("cancelLoad")}
-          </Button>
+        {allow("startBatch") && !correcting ? (
+          <div className="mt-4 flex flex-wrap gap-3">
+            <Button type="button" variant="ghost" disabled={busy} onClick={() => setCorrecting(true)}>{tr("correctLoad")}</Button>
+            {!preview.batch.reopened && preview.costs.every((c) => c.wage) ? (
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => {
+                  if (!confirmAction(tr("confirmCancelLoad"))) return;
+                  void save(async () => {
+                    const r = await saveCancelLoad({ data: { batchId } });
+                    toast.success(tr("success"));
+                    sayCounts(tr, r.counts);
+                    onSaved();
+                  });
+                }}
+              >
+                {tr("cancelLoad")}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+        {correcting ? (
+          <div className="mt-4 border-t border-line pt-4">
+            <StartForm
+              kilns={[...new Set([chamberId, ...kilns])].sort((a, b) => a - b)}
+              old={{ batchId, chamberId, date: preview.batch.start_doc_date, species: preview.species }}
+              onClose={() => setCorrecting(false)}
+              onSaved={() => {
+                setCorrecting(false);
+                void onChanged();
+              }}
+            />
+          </div>
         ) : null}
       </div>
       <div>

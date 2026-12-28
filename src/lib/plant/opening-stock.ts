@@ -38,7 +38,7 @@ import { restartNumbers } from "./backup-tables.ts";
 import { clearMovements } from "./seed.ts";
 import { signedLine } from "./late-cost.ts";
 import { assertPeriodOpen } from "./periods.ts";
-import { addOpeningBags } from "./posting-packing.ts";
+import { addOpeningBags, takeBackOpeningBags } from "./posting-packing.ts";
 import {
   type Q,
   audit,
@@ -441,12 +441,12 @@ export type OpeningItem = {
   notebook: string;
 };
 
-/** The figures of a posted line as he typed them, to put them right. */
+/** The figures of a posted line as he typed them, to put them right. Empty bags have one price for all of them. */
 export async function typedStock(q: Q): Promise<Record<number, { quantity: string; price: string }>> {
   const { posted } = await readOpeningPage(q);
-  const lines = [...(posted.hadWood?.rows ?? []), ...(posted.hadCharcoal?.rows ?? [])];
+  const lines = [posted.hadWood, posted.hadCharcoal, posted.hadSacks].flatMap((page) => page?.rows ?? []);
   return Object.fromEntries(
-    lines.map((row) => [Number(row.doc?.split(":")[1]), { quantity: row.kg ?? row.quantity ?? "", price: row.price ?? "" }]),
+    lines.map((row) => [Number(row.doc?.split(":")[1]), { quantity: row.kg ?? row.quantity ?? "", price: row.price ?? row.total ?? "" }]),
   );
 }
 
@@ -513,17 +513,17 @@ export async function correctFirstBalance(q: Q, args: { id: number; amount: stri
 }
 
 /**
- * Wood or charcoal of the first day with its right weight or number, and its right price. Kilns,
- * sales and counts that used some of it since get their part of the difference.
+ * Wood, charcoal or empty bags of the first day with their right weight or number, and their right
+ * price. Kilns, sales and counts that used some of them since get their part of the difference.
  */
 export async function correctFirstStock(q: Q, args: { id: number; quantity: string; price: string; createdBy: string }) {
   await assertFirstMonthOpen(q);
-  const item = await one<{ kind: ItemKind; ref: number; value: string }>(
+  const item = await one<{ kind: ItemKind; ref: number; quantity: string; value: string }>(
     q,
-    `select kind, ref_id as ref, value::text as value from opening_items where id = $1`,
+    `select kind, ref_id as ref, quantity::text as quantity, value::text as value from opening_items where id = $1`,
     [args.id],
   );
-  if (item.kind !== "Wood" && item.kind !== "Charcoal") throw new PlantError("VALIDATION", "Cancel this line, and type it again.");
+  if (item.kind === "Kiln") throw new PlantError("VALIDATION", "Cancel this line, and type it again.");
   const wood = item.kind === "Wood";
   const { id } = await correctOpeningItem(q, args, async (t, entry) => {
     await reverseEntries(t, { ...entry, sourceType: "OpeningStock", sourceId: args.id });
@@ -544,14 +544,21 @@ export async function correctFirstStock(q: Q, args: { id: number; quantity: stri
     const bags = parseBags3(args.quantity);
     if (bags <= 0n) throw new PlantError("INVALID_QTY", "Bags must be greater than zero.");
     const quantity = formatScaled(bags, 3);
-    const value = timesPrice(Number(quantity), parsePrice(args.price));
+    const value = item.kind === "Bags" ? parseCents(args.price) : timesPrice(Number(quantity), parsePrice(args.price));
     if (value < 0n) throw new PlantError("INVALID_AMOUNT", "Price cannot be negative.");
+    if (item.kind === "Bags") {
+      const made = await write(quantity, value, ACCOUNTS.PackingMaterials);
+      const instead = { documentId: made.id, quantity: Number(quantity), value };
+      const was = { documentId: args.id, quantity: Number(item.quantity), value: parseCents(item.value) };
+      await takeBackOpeningBags(t, { ...by, reason: entry.reason, itemId: item.ref, ...was, instead });
+      return { id: made.id };
+    }
     const made = await write(quantity, value, ACCOUNTS.CharcoalInventory);
     await recostFirstCharcoal(t, item.ref, { bags, value }, { ...made, was: parseCents(item.value) });
     return { id: made.id };
   });
-  const field = wood ? "kg" : "quantity";
-  await keepCorrected(q, `OpeningStock:${args.id}`, { doc: `OpeningStock:${id}`, [field]: args.quantity, price: args.price });
+  const [much, cost] = wood ? ["kg", "price"] : ["quantity", item.kind === "Bags" ? "total" : "price"];
+  await keepCorrected(q, `OpeningStock:${args.id}`, { doc: `OpeningStock:${id}`, [much]: args.quantity, [cost]: args.price });
   return { id };
 }
 

@@ -201,7 +201,7 @@ function InTheBooks({ items, typed, open, onDone }: { items: Item[]; typed: Data
   const { busy, save } = useSave();
   const [wrong, setWrong] = useState<Item | null>(null);
   const nameOf = (i: Item) => (i.wallet ? walletName(tr, i.wallet) : i[lang]);
-  /** Wood and charcoal can be put right although some of them were used since. */
+  /** Wood, charcoal and empty bags can be put right although some of them were used since. */
   const stockOf = (i: Item | null) => (i?.kind === "OpeningStock" ? typed[i.id] : undefined);
   const stock = stockOf(wrong);
   return (
@@ -251,10 +251,10 @@ function InTheBooks({ items, typed, open, onDone }: { items: Item[]; typed: Data
         >
           {stock ? (
             <>
-              <Field label={tr(wrong?.section === "hadWood" ? "weightKg" : "bagsOrKilos")}>
+              <Field label={tr(wrong?.section === "hadWood" ? "weightKg" : wrong?.section === "hadSacks" ? "howMany" : "bagsOrKilos")}>
                 <Input name="quantity" defaultValue={stock.quantity} inputMode="decimal" required />
               </Field>
-              <Field label={tr(wrong?.section === "hadWood" ? "costPerKg" : "costEach")}>
+              <Field label={tr(wrong?.section === "hadWood" ? "costPerKg" : wrong?.section === "hadSacks" ? "worthNow" : "costEach")}>
                 <Input name="price" defaultValue={stock.price} inputMode="decimal" required />
               </Field>
             </>

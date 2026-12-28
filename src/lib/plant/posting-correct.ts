@@ -59,7 +59,7 @@ import {
 } from "./posting-packing.ts";
 import { takeBackFullKiln } from "./posting-prod.ts";
 import { type SaleArgs, dustPercentOf, postSale, refreshSalePaid, reverseSale } from "./posting-sales.ts";
-import { reverseSortingOrder } from "./posting-sort.ts";
+import { type SortingArgs, bagsStandingIn, postSortingOrder, reverseSortingOrder } from "./posting-sort.ts";
 import type { LedgerSide } from "./types.ts";
 
 const TABLES = {
@@ -272,7 +272,7 @@ async function replace<A extends NewArgs, R extends Posted>(
   const { kind, id, createdBy } = args;
   const table = TABLES[kind];
   const nonce = next?.args.clientNonce?.trim();
-  if (nonce && kind !== "RunCost" && kind !== "Sorting" && kind !== "BankFee") {
+  if (nonce && kind !== "RunCost" && kind !== "BankFee") {
     const replay = await findNonceId(q, table as Parameters<typeof findNonceId>[1], nonce);
     if (replay != null) return { id: replay } as R;
   }
@@ -301,10 +301,18 @@ async function replace<A extends NewArgs, R extends Posted>(
   const work = () => withSetting(q, "app.defer_wallets", "on", async () => {
     // Marked first, so balances read while the new one posts leave the old one out.
     if (kind !== "Sorting") await q(`update ${table} set reversed_on = $2 where id = $1`, [id, day.date]);
-    if (!next?.ownUndo) await asOld(() => undo(q, kind, id, entry, !next));
-    if (!next) return { made: null };
+    const takeBack = () => asOld(() => undo(q, kind, id, entry, !next));
+    if (!next) {
+      await takeBack();
+      return { made: null };
+    }
     const newDay = await correctionDay(q, next.args.docDate);
     const correctsOn = newDay.correctsOn ?? (next.args.docDate === old.doc_date.slice(0, 10) ? heldFor : null);
+    if (!next.ownUndo) {
+      // On another day the counts in between take the goods back first, before the new one uses them.
+      const moved = MOVES_GOODS.has(kind) && (correctsOn ?? newDay.date) !== (heldFor ?? old.doc_date.slice(0, 10));
+      await (moved ? letCountsStand(q, createdBy, async () => ((await takeBack()), {})) : takeBack());
+    }
     const asNew = <T>(post: () => Promise<T>) => withSetting(q, "app.corrects_on", correctsOn ?? "", post);
     const post = () => next.post(q, { ...next.args, docDate: newDay.date }, { ...entry, asNew });
     // It stands on the same page of the same notebook.
@@ -440,6 +448,18 @@ export async function correctSale(q: Q, id: number, args: SaleArgs) {
       await refreshSalePaid(q, sale.id);
       return sale;
     },
+  }))!;
+}
+
+/** Other bags, kilograms or another day. Refused once some of its sorted charcoal was used. */
+export async function correctSorting(q: Q, id: number, args: SortingArgs) {
+  const had = await q<SortingArgs["inputs"][number]>(
+    `select lot_id as "lotId", bags::float8 as bags from preparation_inputs where batch_id = $1`,
+    [id],
+  );
+  return (await replace(q, { kind: "Sorting", id, createdBy: args.createdBy }, {
+    args,
+    post: async (_, a) => postSortingOrder(q, { ...a, inputs: await bagsStandingIn(q, a, had) }),
   }))!;
 }
 

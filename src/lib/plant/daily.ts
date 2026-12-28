@@ -127,18 +127,12 @@ async function workOf(q: Q, typed: string, docDate: string): Promise<LaborTarget
 
 /** Raw bags for a sorting order, oldest first. */
 async function rawBags(q: Q, gradeId: number, kg: string, bags: string, by: { docDate: string; createdBy: string }) {
-  await lotsFor(q, { ...by, gradeId, bagKg: kg, need: bags });
-  const lots = await q<{ id: number; left: string }>(
-    `select id, bags_remaining::text as left from charcoal_lots
-      where grade_id = $1 and bag_weight_kg = $2::numeric and bags_remaining > 0 and closed_doc_date <= $3::date
-      order by closed_doc_date, id`,
-    [gradeId, kg, by.docDate],
-  );
+  const { lots } = await lotsFor(q, { ...by, gradeId, bagKg: kg, need: bags });
   let need = parseScaled(bags, 3);
   const inputs: { lotId: number; bags: number }[] = [];
   for (const lot of lots) {
     if (need === 0n) break;
-    const left = parseScaled(lot.left, 3);
+    const left = parseScaled(String(lot.bagsRemaining), 3);
     const take = left < need ? left : need;
     inputs.push({ lotId: lot.id, bags: Number(formatScaled(take, 3)) });
     need -= take;
@@ -294,7 +288,7 @@ function readDay(day: Day): { jobs: Job[]; problems: DayProblem[]; body: DayBody
     add(line, 50, async (q) => {
       const inputs = await rawBags(q, Number(gradeId), kg ?? "0", bags, by);
       const done = await postSortingOrder(q, { ...by, inputs, kilos });
-      return done.warn ? ["sortGap"] : [];
+      return [...(done.warn ? ["sortGap" as const] : []), ...(done.tooEarly ? ["tooEarly" as const] : [])];
     });
   }
 

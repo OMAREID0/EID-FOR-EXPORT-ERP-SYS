@@ -3,7 +3,6 @@ import {
   applyCharcoalGives,
   applyCharcoalTakes,
   leftTooEarly,
-  loadCharcoalLots,
   logCharcoalMoves,
   logLeftLots,
   logSoldBy,
@@ -44,7 +43,7 @@ import {
   parseRate6,
   toEgp,
 } from "./decimal.ts";
-import { assertDocumentDate } from "./dates.ts";
+import { assertDocumentDate, localTodayISO } from "./dates.ts";
 import { PlantError } from "./errors.ts";
 import { consumeCharcoalFifo } from "./fifo.ts";
 import { refreshLotRate, returnLateCosts, signedLine } from "./late-cost.ts";
@@ -109,8 +108,11 @@ function gradeOf(line: PackLineArg, grades: ExportGrade[]): number {
   return line.gradeId;
 }
 
-/** Kilograms of each grade a container needs, next to what the store has. */
-export async function previewContainerTake(q: Q, args: { lines: PackLineArg[] }) {
+/**
+ * Kilograms of each grade a container needs, next to what the store has. A count can give some
+ * back for a day before it, so the caller undoes the work.
+ */
+export async function previewContainerTake(q: Q, args: { lines: PackLineArg[]; shipDate?: string }) {
   const grades = await exportGrades(q);
   const lines = args.lines.filter((l) => l.bags > 0).map((l) => ({ ...l, gradeId: gradeOf(l, grades) }));
   if (!lines.length) return { packBags: 0, netKg: "0.000", grades: [], short: false };
@@ -118,8 +120,9 @@ export async function previewContainerTake(q: Q, args: { lines: PackLineArg[] })
   const needs = [];
   for (const need of plan.byGrade) {
     const grade = grades.find((g) => g.id === need.gradeId)!;
-    const lots = await loadCharcoalLots(q, need.gradeId, KILO_BAG);
-    const onHand = lots.reduce((sum, l) => sum + parseKg(String(l.bagsRemaining)), 0n);
+    const { have: onHand } = await lotsFor(q, {
+      docDate: args.shipDate ?? localTodayISO(), createdBy: "preview", gradeId: need.gradeId, bagKg: KILO_BAG, need: formatKg(need.kg),
+    });
     needs.push({ ...grade, kg: formatKg(need.kg), onHandKg: formatKg(onHand), short: need.kg > onHand });
   }
   return { packBags: plan.packBags, netKg: formatKg(plan.netKg), grades: needs, short: needs.some((n) => n.short) };

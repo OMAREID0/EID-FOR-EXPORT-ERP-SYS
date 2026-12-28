@@ -127,7 +127,7 @@ function Board({
       <KilnRuns refresh={version} onReopened={() => void saved()} />
 
       <StartModal kilns={startFor} onClose={() => setStartFor(null)} onSaved={() => void saved()} />
-      <RunModal batchId={runFor} onClose={() => setRunFor(null)} onSaved={() => void saved()} onChanged={onRefresh} />
+      <RunModal batchId={runFor} chambers={snap.chambers} onClose={() => setRunFor(null)} onSaved={() => void saved()} onChanged={onRefresh} />
     </PageStack>
   );
 }

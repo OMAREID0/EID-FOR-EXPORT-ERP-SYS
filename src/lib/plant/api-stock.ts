@@ -11,6 +11,7 @@ import {
   cancelDocument,
   correctPacking,
   correctPlain,
+  correctSorting,
   countCharcoal,
   countPacking,
   moveLotToPacking,
@@ -78,18 +79,36 @@ export const saveSortingOrder = createServerFn({ method: "POST" })
       kilos: z.object({ natural: z.string(), dars: z.string(), sinn: z.string(), turaab: z.string() }),
       notes: z.string().optional(),
       clientNonce: z.string(),
+      corrects: z.number().int().positive().optional(),
     }),
   )
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
         const s = await actorAny(q, context.userId, ["chambers", "wood"]);
-        return letCountsStand(q, s.userId, () => postSortingOrder(q, { ...data, notes: data.notes ?? "", createdBy: s.userId }));
+        const { corrects, ...typed } = data;
+        const args = { ...typed, notes: data.notes ?? "", createdBy: s.userId };
+        return letCountsStand(q, s.userId, () => (corrects ? correctSorting(q, corrects, args) : postSortingOrder(q, args)));
       });
     } catch (e) {
       fail(e);
     }
   });
+
+type RawLot = {
+  id: number;
+  grade: string;
+  grade_ar: string;
+  average_kg: string;
+  bags: number;
+  made_on: string;
+  batch_id: number | null;
+  supplier: string | null;
+};
+const RAW_LOT = `l.id, g.name_en as grade, g.name_ar as grade_ar, round(l.tons_original * 1000 / l.bags_original, 3)::text as average_kg,
+  l.bags_remaining::float8 as bags, l.closed_doc_date::text as made_on, l.batch_id, s.name as supplier`;
+const RAW_LOT_NAMES = `from charcoal_lots l join charcoal_grades g on g.id = l.grade_id
+  left join charcoal_purchases p on p.id = l.purchase_id left join suppliers s on s.id = p.supplier_id`;
 
 /** Raw lots to sort from, and the orders so far. */
 export const listSorting = createServerFn({ method: "GET" })
@@ -99,26 +118,8 @@ export const listSorting = createServerFn({ method: "GET" })
     try {
       const q = await getQ();
       const s = await actorAny(q, context.userId, ["chambers", "wood"]);
-      const lots = await q<{
-        id: number;
-        grade: string;
-        grade_ar: string;
-        bag_weight_kg: string;
-        average_kg: string;
-        bags: number;
-        made_on: string;
-        origin: string;
-        batch_id: number | null;
-        supplier: string | null;
-      }>(
-        `select l.id, g.name_en as grade, g.name_ar as grade_ar, l.bag_weight_kg::text as bag_weight_kg,
-                round(l.tons_original * 1000 / l.bags_original, 3)::text as average_kg,
-                l.bags_remaining::float8 as bags, l.closed_doc_date::text as made_on, l.origin, l.batch_id,
-                s.name as supplier
-           from charcoal_lots l
-           join charcoal_grades g on g.id = l.grade_id
-           left join charcoal_purchases p on p.id = l.purchase_id
-           left join suppliers s on s.id = p.supplier_id
+      const lots = await q<RawLot>(
+        `select ${RAW_LOT} ${RAW_LOT_NAMES}
           where l.bags_remaining > 0 and g.code <> 'fines' and g.code <> all($1::text[])
           order by l.closed_doc_date, l.id`,
         [[...SORTED_GRADES]],
@@ -137,15 +138,22 @@ export const listSorting = createServerFn({ method: "GET" })
         labor: string;
         notes: string;
         used: boolean;
+        replaces_id: number | null;
+        inputs: (RawLot & { taken: number })[];
         raw: string;
         raw_ar: string;
       }>(
         `select b.id, ${paperDay("Sorting", "b")}::text as doc_date, b.status, b.input_kg::text as input_kg,
                 b.expected_kg::text as expected_kg, b.good_kg::text as natural, b.dars_kg::text as dars,
                 b.sinn_kg::text as sinn, b.turaab_kg::text as turaab, b.input_value::text as cost,
-                b.labor_cost::text as labor, b.notes,
+                b.labor_cost::text as labor, b.notes, b.replaces_id,
+                (select json_agg(x order by x.made_on, x.id) from (
+                   select ${RAW_LOT}, i.bags::float8 as taken ${RAW_LOT_NAMES} join preparation_inputs i on i.lot_id = l.id
+                    where i.batch_id = b.id) x) as inputs,
+                -- What a count missed or found is not used.
                 exists (select 1 from preparation_outputs o join charcoal_lots l on l.id = o.lot_id
-                         where o.batch_id = b.id and l.bags_remaining <> l.bags_original) as used,
+                         where o.batch_id = b.id and l.bags_remaining <> l.bags_original
+                               + coalesce((select sum(m.bags) from internal_moves m where m.lot_id = l.id and m.kind = 'Count'), 0)) as used,
                 coalesce((select string_agg(distinct g.name_en, ', ') from preparation_inputs i
                             join charcoal_lots l on l.id = i.lot_id join charcoal_grades g on g.id = l.grade_id
                            where i.batch_id = b.id), '') as raw,

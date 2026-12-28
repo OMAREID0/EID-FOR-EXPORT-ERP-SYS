@@ -4,7 +4,7 @@ The program: [README.md](README.md). On the factory PC: [DESKTOP_README.md](DESK
 
 ## 11.0.0 — 2026-12-28 — the first day, and the program for the factory PC
 
-- **The first day of the books.** One page for what the factory had: money, debts, wood with its age, kilns that are full, charcoal, empty bags, machines and cars. It stands against the opening balances, so it is never profit. New names of suppliers and customers are added by themselves. Until the first month is closed a line can be added or taken back, and money, debts, wood and charcoal can be corrected although some of it was used since. Days before the first day are locked.
+- **The first day of the books.** One page for what the factory had: money, debts, wood with its age, kilns that are full, charcoal, empty bags, machines and cars. It stands against the opening balances, so it is never profit. New names of suppliers and customers are added by themselves. Until the first month is closed a line can be added or taken back, and money, debts, wood, charcoal and empty bags can be corrected although some of it was used since. Days before the first day are locked.
 - **Empty the books after a test.** The books are saved first. Names, prices, settings and the page of the first day stay, and the numbers start at 1 again.
 - **The desktop program opens.** The build left out three files of the database and refused every sign-in. Each build is now started once on empty books before it is packed: a sign-in, a backup, and the end.
 - **He chooses his own password** the first time, and can change it in Settings. The sign-in page knows his user name.
@@ -16,6 +16,7 @@ The program: [README.md](README.md). On the factory PC: [DESKTOP_README.md](DESK
 - **Faster:** posting a day, the book checks and the reports stay quick after years.
 - **The company is EID FOR EXPORT** on the papers. The sample name and address are gone.
 - **A worker who did not come** does not get his usual bonus. One that is typed still counts.
+- **A load and a sorting order can be corrected** in one step: another kiln, wood, weight, number of bags or day. A run keeps its number, steps, wages and costs, also after it was finished and opened again.
 - **Missing wood** is named in kilograms, with what to do about it.
 - **Building on Windows:** the commands to build, run and test the program work there too.
 
@@ -57,10 +58,13 @@ Found by the review of this step and fixed:
 - New books are on the disk before the first line is typed. When the disk fails, the program ends at once instead of standing still.
 - A slow start after a power cut was taken for damaged books after five minutes.
 - Wood that a count found before the first truck lost the price of the piles when one of them was added, cancelled or corrected.
-- Goods typed wrong and then counted could not be put right, or were counted as a loss twice or in the wrong month: too much or too little, twice, late, another kind or another day, also in a closed month. The count stands now, and the first count since that day takes the difference in its own month. Sales and loads typed late are taken in the same way.
-- In a comparison of random weeks with such mistakes, books that were put right had the same stock and the same months as books typed right. Every kind had one price there: a kiln keeps the trucks it took, so a truck typed late with another price can leave a difference between the kiln and the pile.
+- Goods typed wrong and then counted could not be put right, or were counted as a loss twice or in the wrong month: too much or too little, twice, late, another kind or another day, also in a closed month. The count stands now, and the first count since that day takes the difference in its own month. Sales, loads and sorting orders typed late are taken in the same way, also for the day of the count itself, and use the goods that were there on that day.
+- When a price was corrected after a count, and then a document from before that count was cancelled, the count kept its bags at a wrong price. Empty bags typed late took the average price of today, not of their day.
+- In a comparison of random weeks with such mistakes, wrong prices too, books that were put right had the same stock and the same months as books typed right. Every kind had one price there: a kiln keeps the trucks it took, so a truck typed late with another price can leave a difference between the kiln and the pile.
 - Wood that was typed twice could not be cancelled once a kiln had burned some of it. The kiln gets the wood of the next truck now.
 - A message says which counts missed or found something else now. When a count does not fit the books any more, Home, the day page and the list for closing the month name it.
+- The buttons to finish a kiln and to ship a container stayed off, although a count had missed what they needed.
+- Sorting of a day before the bags came was refused. It is taken now, and the program says that a date looks wrong, like for a sale.
 - Empty bags could be counted on a day before their last move.
 - A refused correction of the number names the price that gives the right cost.
 - Books that could not be put aside, because another program held them, were replaced by the older backup at the next start.

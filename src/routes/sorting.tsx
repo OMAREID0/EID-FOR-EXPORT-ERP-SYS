@@ -16,9 +16,16 @@ export const Route = createFileRoute("/sorting")({ component: Page });
 
 type Data = Awaited<ReturnType<typeof listSorting>>;
 type Lot = Data["lots"][number];
+type Order = Data["orders"][number];
 
 const NOTHING: Record<SortedGrade, string> = { natural: "", dars: "", sinn: "", turaab: "" };
 const number = (text: string) => typedNumber(text) || 0;
+
+/** What he can sort from when he puts an order right: its own bags are back in their lots. */
+function lotsWithOwn(lots: Lot[], order: Order): Lot[] {
+  const own = order.inputs.map((l) => ({ ...l, bags: l.bags + l.taken }));
+  return [...own, ...lots.filter((l) => !own.some((o) => o.id === l.id))];
+}
 
 function Page() {
   return (
@@ -41,7 +48,12 @@ function Inner() {
   const gradeName = useGradeName();
   const [data, setData] = useState<Data | null>(null);
   const [open, setOpen] = useState(false);
+  const [wrong, setWrong] = useState<Order | null>(null);
   const [month, setMonth] = useState("");
+  const close = () => {
+    setOpen(false);
+    setWrong(null);
+  };
   const load = useCallback(async () => setData(await listSorting({ data: { month: month || undefined } })), [month]);
   useEffect(() => {
     void load().catch((e) => toast.error(errorText(e)));
@@ -91,7 +103,9 @@ function Inner() {
                     ))}
                     {seeCost ? <td><Money value={(Number(o.cost) + Number(o.labor)).toFixed(2)} /></td> : null}
                     <td className="text-end">
-                      {gone ? null : o.used ? <Badge>{tr("alreadyUsed")}</Badge> : <RowActions kind="Sorting" id={o.id} onDone={load} />}
+                      {gone ? null : o.used ? <Badge>{tr("alreadyUsed")}</Badge> : (
+                        <RowActions kind="Sorting" id={o.id} replaces={o.replaces_id} onCorrect={() => setWrong(o)} onDone={load} />
+                      )}
                     </td>
                   </tr>
                 );
@@ -100,12 +114,14 @@ function Inner() {
           </table>
         </Card>
       ) : null}
-      <Modal open={open} onOpenChange={setOpen} title={tr("sortNew")}>
+      <Modal open={open || wrong != null} onOpenChange={(o) => !o && close()} title={tr(wrong ? "correct" : "sortNew")}>
         {data ? (
           <SortForm
-            lots={data.lots}
+            key={wrong?.id ?? 0}
+            lots={wrong ? lotsWithOwn(data.lots, wrong) : data.lots}
+            order={wrong}
             onDone={async () => {
-              setOpen(false);
+              close();
               await load();
             }}
           />
@@ -115,15 +131,19 @@ function Inner() {
   );
 }
 
-function SortForm({ lots, onDone }: { lots: Lot[]; onDone: () => void }) {
+function SortForm({ lots, order, onDone }: { lots: Lot[]; order: Order | null; onDone: () => void }) {
   const { tr, lang } = usePlant();
   const gradeName = useGradeName();
   const { busy, save } = useSave();
   const [clientNonce] = useState(nonce);
-  const [docDate, setDocDate] = useState(todayISO());
-  const [taken, setTaken] = useState<Record<number, string>>({});
-  const [kilos, setKilos] = useState(NOTHING);
-  const [notes, setNotes] = useState("");
+  const [docDate, setDocDate] = useState(order?.doc_date.slice(0, 10) ?? todayISO());
+  const [taken, setTaken] = useState<Record<number, string>>(() =>
+    Object.fromEntries((order?.inputs ?? []).map((l) => [l.id, String(l.taken)])),
+  );
+  const [kilos, setKilos] = useState(() =>
+    order ? (Object.fromEntries(SORTED_GRADES.map((code) => [code, String(Number(order[code]))])) as typeof NOTHING) : NOTHING,
+  );
+  const [notes, setNotes] = useState(order?.notes ?? "");
   const expected = lots.reduce((sum, l) => sum + number(taken[l.id] ?? "") * Number(l.average_kg), 0);
   const scale = SORTED_GRADES.reduce((sum, code) => sum + number(kilos[code]), 0);
   const off = expected > 0 && scale > 0 && Math.abs(scale - expected) > expected * 0.05;
@@ -136,17 +156,19 @@ function SortForm({ lots, onDone }: { lots: Lot[]; onDone: () => void }) {
         e.preventDefault();
         if (off && !confirmAction(tr("sortGap"))) return;
         void save(async () => {
-          const { counts } = await saveSortingOrder({
+          const { counts, tooEarly } = await saveSortingOrder({
             data: {
               docDate,
               inputs: lots.map((l) => ({ lotId: l.id, bags: savedNumber(taken[l.id] ?? "") })).filter((l) => l.bags > 0),
               kilos,
               notes,
               clientNonce,
+              corrects: order?.id,
             },
           });
           toast.success(tr("success"));
           sayCounts(tr, counts);
+          if (tooEarly) toast.warning(tr("tooEarly"));
           onDone();
         });
       }}

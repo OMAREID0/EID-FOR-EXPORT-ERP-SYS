@@ -43,7 +43,9 @@ export function ContainerSheet({ doc, onBack, onReload }: { doc: Doc; onBack: ()
   const [printKind, setPrintKind] = useState<"pack" | "invoice" | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [lines, setLines] = useState(() => draftOf(doc.packs, boot?.packSizes ?? []));
-  const need = useNeed(preparing ? lines : []);
+  const [shipDay, setShipDay] = useState<string | null>(null);
+  const shipDate = shipDay ?? doc.offer.ship ?? todayISO();
+  const need = useNeed(preparing ? lines : [], shipDate);
   const packed = packLines(lines);
   const bags = packed.reduce((sum, l) => sum + l.bags, 0);
   const netKg = packed.reduce((sum, l) => sum + l.bags * Number(l.packSizeKg), 0);
@@ -155,7 +157,6 @@ export function ContainerSheet({ doc, onBack, onReload }: { doc: Doc; onBack: ()
             className="form-grid mt-5 border-t border-line pt-5"
             onSubmit={(e) => {
               e.preventDefault();
-              const shipDate = String(new FormData(e.currentTarget).get("shipDate"));
               void save(async () => {
                 await saveDetails();
                 const shipped = await saveShipContainer({ data: { shipmentId: ship.id, shipDate } });
@@ -166,7 +167,7 @@ export function ContainerSheet({ doc, onBack, onReload }: { doc: Doc; onBack: ()
               });
             }}
           >
-            <Field label={tr("shipDate")}><DateInput name="shipDate" defaultValue={doc.offer.ship ?? todayISO()} /></Field>
+            <Field label={tr("shipDate")}><DateInput value={shipDate} onChange={(e) => setShipDay(e.target.value)} /></Field>
             <div className="form-align-end">
               <Button type="submit" disabled={busy || !packed.length || Boolean(need?.short)}>{tr("shipNow")}</Button>
             </div>

@@ -444,7 +444,8 @@ export async function returnLateCosts(
               internal_piastres = internal_piastres - $3::bigint where id = $1`,
       [row.lot_id, row.amount, row.internal],
     );
-    await refreshLotRate(q, row.lot_id);
+    // The bags of a count come back after its costs, and only then the lot has a rate again.
+    if (!taker.countsOfLots) await refreshLotRate(q, row.lot_id);
     await logLeftLots(q, source, [
       { lotId: row.lot_id, bags: 0, cost: -BigInt(row.amount), internal: BigInt(row.internal) },
     ]);
@@ -467,7 +468,9 @@ export async function undoCounts(q: Q, lotIds: number[], source: CostSource & { 
                                   coalesce(sum(internal_piastres), 0) as internal
                              from internal_moves where source_type = 'Adjustment' and source_id = a.id) m
       where a.lot_id = any($1::int[]) and a.reversed_on is null and m.bags = a.bags_delta
-        and ($2::date is null or coalesce(a.corrects_on, a.doc_date) = $2) order by a.id`,
+        and ($2::date is null or coalesce(a.corrects_on, a.doc_date) = $2)
+        -- What comes back is there first. A count typed twice on one day can have found more than are left.
+      order by a.bags_delta, a.id`,
     [lotIds, day ?? null],
   );
   for (const count of counts) {
@@ -482,4 +485,5 @@ export async function undoCounts(q: Q, lotIds: number[], source: CostSource & { 
       ]),
     );
   }
+  for (const lotId of new Set(counts.map((c) => c.lot_id))) await refreshLotRate(q, lotId);
 }

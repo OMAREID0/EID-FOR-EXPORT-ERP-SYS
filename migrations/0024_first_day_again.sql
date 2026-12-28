@@ -5,6 +5,9 @@
 alter table opening_items add column if not exists replaces_id integer;
 alter table opening_balances add column if not exists replaces_id integer;
 
+-- So does a sorting order that was typed again.
+alter table preparation_batches add column if not exists replaces_id integer;
+
 -- Wood that a count found before the first truck costs like the piles of the first day, and follows them.
 alter table wood_lots add column if not exists like_first_day boolean not null default false;
 

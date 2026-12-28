@@ -467,6 +467,8 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // It would fetch a word list from the internet, and mark names as wrong.
+      spellcheck: false,
     },
   });
   mainWindow.setMenuBarVisibility(false);

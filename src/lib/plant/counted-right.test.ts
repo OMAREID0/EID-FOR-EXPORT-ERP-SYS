@@ -16,6 +16,7 @@ import {
   buyPacking,
   cancelDocument,
   correctCharcoalPurchase,
+  correctLoad,
   correctPacking,
   correctSale,
   correctWoodDelivery,
@@ -25,9 +26,10 @@ import {
   postCharcoalPurchase,
   postSale,
   postWoodDelivery,
+  reopenBatch,
   savePackingItem,
   settleWoodPile,
-  startLine,
+  startBatch,
 } from "./posting.ts";
 import { assertBooksSurviveBackup, giveRates, makeTestDb } from "./test-db.ts";
 import { ACCOUNTS as A } from "./types.ts";
@@ -151,7 +153,9 @@ describe("goods typed wrong, counted, and put right", () => {
       const [right, wrong] = [await world(), await world()];
       const told: string[] = [];
       const story = () => told.join("\n");
-      const runs: { ids: (number | null)[]; open: boolean }[] = [];
+      type Finish = { totalBags: number; endDocDate: string };
+      const runs: { ids: (number | null)[]; finished?: Finish }[] = [];
+      const finish = (w: World, batchId: number, how: Finish) => finishBatch(w.q, { batchId, ...how, bagTypeId: w.bag, closedBy: "test" });
       /** What stands wrong in the second book, and how it is put right. */
       const mistakes: { what: string; fix: () => Promise<unknown>; advice?: (n: number, price: string) => Promise<unknown>; beforeSale?: boolean }[] = [];
       let closed = false;
@@ -203,17 +207,18 @@ describe("goods typed wrong, counted, and put right", () => {
           closed = true;
           told.push("March is closed");
         }
+        const first = closed ? "2026-04-01" : "2026-03-02";
+        const other = dayOf(Math.max(0, n - 1 - r.below(5)));
+        const earlier = other < first ? first : other;
         if (act === "come") {
           const much = goods === "wood" ? 4 + r.below(80) / 10 : 20 + r.below(80);
           const truth: Came = { goods, kind, much, docDate: today };
           const slip = r.pick(["none", "none", "much", "much", "kind", "day", "twice", "late"]);
-          const first = closed ? "2026-04-01" : "2026-03-02";
-          const other = dayOf(Math.max(0, n - 1 - r.below(5)));
           const typed: Came = {
             ...truth,
             ...(slip === "much" ? { much: Math.max(1, goods === "wood" ? much + r.below(9) / 2 - 1 : much + r.below(40) - 10) } : {}),
             ...(slip === "kind" ? { kind: 1 - kind } : {}),
-            ...(slip === "day" ? { docDate: other < first ? first : other } : {}),
+            ...(slip === "day" ? { docDate: earlier } : {}),
           };
           const what = `${JSON.stringify(truth)}, ${slip} ${JSON.stringify(typed)}`;
           const papers = await both(`${today}: ${what}`, (w, side) => documents(w, side ? typed : truth).post(), slip === "late");
@@ -246,15 +251,34 @@ describe("goods typed wrong, counted, and put right", () => {
           const tons = Math.min(await held(right, "wood", kind), 1 + r.below(40) / 10).toFixed(1);
           const chamberId = 1 + r.below(8);
           if (Number(tons) <= 0) continue;
-          const late = r.chance(0.15);
-          const load = async (w: World) =>
-            (await startLine(w.q, { chamberIds: [chamberId], species: [{ woodTypeId: w.woods[kind]!, tons }], startDocDate: today, createdBy: "test" })).ids[0]!;
-          const what = `${tons} tons of ${kind} in kiln ${chamberId}${late ? ", late" : ""}`;
-          const ids = await both(`${today}: ${what}`, load, late);
-          if (!ids) continue;
-          const run = { ids, open: true };
+          const truth = { chamberId, kind, tons, startDocDate: today };
+          const slip = r.pick(["none", "none", "none", "none", "late", "much", "kind", "day"]);
+          const typed = {
+            chamberId: slip === "none" || r.chance(0.7) ? chamberId : (chamberId % 8) + 1,
+            kind: slip === "kind" ? 1 - kind : kind,
+            tons: slip === "much" ? (Number(tons) + r.below(20) / 10 - 0.5).toFixed(1) : tons,
+            startDocDate: slip === "day" ? earlier : today,
+          };
+          if (Number(typed.tons) <= 0) continue;
+          const loadOf = (w: World, l: typeof truth) =>
+            ({ chamberId: l.chamberId, species: [{ woodTypeId: w.woods[l.kind]!, tons: l.tons }], startDocDate: l.startDocDate, createdBy: "test" });
+          const what = `${JSON.stringify(truth)} burned, ${slip} ${JSON.stringify(typed)}`;
+          const papers = await both(`${today}: ${what}`, (w, side) => startBatch(w.q, loadOf(w, side ? typed : truth)), slip === "late");
+          if (!papers) continue;
+          const run: (typeof runs)[number] = { ids: papers.map((p) => p?.id ?? null) };
           runs.push(run);
-          if (late) mistakes.push({ what, fix: async () => (run.ids[1] = await load(wrong)) });
+          if (slip === "late") mistakes.push({ what, fix: async () => (run.ids[1] = (await startBatch(wrong.q, loadOf(wrong, truth))).id) });
+          else if (slip !== "none") {
+            mistakes.push({
+              what,
+              fix: async () => {
+                const batchId = run.ids[1]!;
+                if (run.finished) await reopenBatch(wrong.q, { batchId, reason: "The load was wrong", userId: "test" });
+                await correctLoad(wrong.q, { ...loadOf(wrong, truth), batchId });
+                if (run.finished) await finish(wrong, batchId, run.finished);
+              },
+            });
+          }
         } else if (act === "use") {
           for (let i = mistakes.length - 1; i >= 0; i -= 1) if (mistakes[i]!.beforeSale) assert.ok(await putRight(i, today), `${refusal}\n${story()}`);
           const [bags, sacks] = [Math.min(await held(right, "bags", kind), goods === "bags" ? 1 + r.below(25) : 1), Math.min(await held(right, "sacks", kind), 1 + r.below(25))];
@@ -274,12 +298,10 @@ describe("goods typed wrong, counted, and put right", () => {
             if (second) mistakes.push({ what, fix: () => cancelDocument(wrong.q, { kind: "Sale", id: second.id, createdBy: "test", reason: "typed twice" }) });
           }
         } else if (act === "finish") {
-          const run = r.pick(runs.filter((x) => x.open && x.ids[1] != null));
+          const run = r.pick(runs.filter((x) => !x.finished && x.ids[1] != null));
           if (!run) continue;
-          const totalBags = 10 + r.below(60);
-          const finished = await both(`${today}: run ${run.ids[0]} finished`, (w, side) =>
-            finishBatch(w.q, { batchId: run.ids[side]!, totalBags, bagTypeId: w.bag, endDocDate: today, closedBy: "test" }));
-          if (finished) run.open = false;
+          const how = { totalBags: 10 + r.below(60), endDocDate: today };
+          if (await both(`${today}: run ${run.ids[0]} finished`, (w, side) => finish(w, run.ids[side]!, how))) run.finished = how;
         } else if (act === "right" && mistakes.length) await putRight(r.below(mistakes.length), today);
       }
       for (let turn = 0; mistakes.length && turn < 9; turn += 1) {

@@ -163,12 +163,12 @@ describe("sorting raw charcoal into four grades", () => {
     await assert.rejects(() => b.sort([{ lotId: lump.id, bags: 5 }], ["5", "0", "0", "0"]), code("VALIDATION"));
   });
 
-  it("refuses a day before the bags came, and a day of a closed month", async () => {
+  it("says when a day is before the bags came, and refuses a day of a closed month", async () => {
     const b = await books();
-    await b.buyRaw(10, "100");
+    await b.buyRaw(20, "100");
     const raw = (await b.lots())[0]!;
     const sort = (docDate: string) => b.sort([{ lotId: raw.id, bags: 5 }], ["100", "0", "0", "0"], docDate);
-    await assertRefused(b.q, () => sort("2026-03-01"), "INVALID_DATE", "2026-03-02");
+    assert.deepEqual([(await sort("2026-03-01")).tooEarly, (await sort("2026-03-02")).tooEarly], [true, false]);
     const [month] = await b.q<{ id: number }>(`select id from fiscal_periods where code = '2026-03'`);
     await closePeriod(b.q, { periodId: month!.id, closedBy: "test" });
     await assertRefused(b.q, () => sort("2026-03-20"), "PERIOD_HARD_CLOSED");

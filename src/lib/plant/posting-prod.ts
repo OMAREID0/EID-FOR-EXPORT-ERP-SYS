@@ -19,7 +19,7 @@ import {
   yieldPercent,
 } from "./decimal.ts";
 import { type StockMove, logCharcoalMoves } from "./charcoal-stock.ts";
-import { countThatMissed, giveBackMissed, woodOf } from "./counts.ts";
+import { giveBackMissed, woodOf } from "./counts.ts";
 import { signedLine, undoCounts } from "./late-cost.ts";
 import { correctionDay } from "./periods.ts";
 import { usersOfCharcoal } from "./posting-buy.ts";
@@ -92,14 +92,16 @@ export async function loadWoodLots(
   }));
 }
 
+/** The lots a load would take. A count can give some back for it, so the caller undoes the work. */
 export async function previewWoodConsume(
   q: Q,
   args: { woodTypeId: number; woodConsumedTons: string; asOfDate?: string },
 ) {
   const need = parseTons(args.woodConsumedTons);
+  const today = (args.asOfDate ?? localTodayISO()).slice(0, 10);
+  await giveBackMissed(q, woodOf(args.woodTypeId), { docDate: today, need: formatTons(need), createdBy: "preview" });
   const lots = await loadWoodLots(q, args.woodTypeId);
   const snaps = lots.map((l) => ({ ...l }));
-  const today = (args.asOfDate ?? localTodayISO()).slice(0, 10);
   try {
     const { takes, fifoWoodCost } = consumeWoodFifo(snaps, need, today);
     return {
@@ -119,8 +121,6 @@ export async function previewWoodConsume(
     };
   } catch (e) {
     if (e instanceof PlantError && e.code === "INSUFFICIENT_WOOD") {
-      // A count missed it since, and gives it back when the load is posted.
-      if (await countThatMissed(q, woodOf(args.woodTypeId), today, need)) return { ok: true as const, fifoWoodCost: null, takes: [] };
       return { ok: false as const, error: e.message, fifoWoodCost: null, takes: [] };
     }
     throw e;
@@ -142,62 +142,43 @@ function checkLoads(loads: SpeciesLoad[]) {
   });
 }
 
-/** Start one kiln. It can hold several species, each at the cost of its own wood. */
-export async function startBatch(
-  q: Q,
-  args: { chamberId: number; species: SpeciesLoad[]; startDocDate: string; createdBy: string },
-) {
-  assertDocumentDate(args.startDocDate);
-  const chamber = await one<{ status: string }>(
-    q,
-    `select status from chambers where id = $1`,
-    [args.chamberId],
-  );
-  if (chamber.status !== "Available") {
-    throw new PlantError("CHAMBER_BUSY", "Chamber is not available.");
-  }
+type Load = { species: SpeciesLoad[]; startDocDate: string; createdBy: string };
+
+/** The wood of a load: the oldest of each pile that was there on that day. A count can give some back for it. */
+async function chooseWood(q: Q, args: Load) {
   const loads = [];
   let tooEarly = false;
   for (const load of checkLoads(args.species)) {
-    let lots = await loadWoodLots(q, load.woodTypeId, { lock: true });
-    const have = formatTons(lots.reduce((sum, lot) => sum + lot.tonsRemaining, 0n));
-    if (await giveBackMissed(q, woodOf(load.woodTypeId), { docDate: args.startDocDate, need: formatTons(load.need), have, createdBy: args.createdBy })) {
-      lots = await loadWoodLots(q, load.woodTypeId, { lock: true });
-    }
+    await giveBackMissed(q, woodOf(load.woodTypeId), { docDate: args.startDocDate, need: formatTons(load.need), createdBy: args.createdBy });
+    const lots = await loadWoodLots(q, load.woodTypeId, { lock: true });
     const arrived = new Map(lots.map((lot) => [lot.id, lot.docDate]));
     const taken = consumeWoodFifo(lots, load.need, args.startDocDate);
     // Taken last, so the wood of this day was not enough.
     tooEarly ||= taken.takes.some((t) => arrived.get(t.lotId)! > args.startDocDate);
     loads.push({ ...load, ...taken });
   }
-  const total = loads.reduce((sum, l) => sum + l.need, 0n);
-  const fifoWoodCost = loads.reduce((sum, l) => sum + l.fifoWoodCost, 0n);
-  // The run is listed under the species it holds most of.
-  const main = loads.reduce((best, l) => (l.need > best.need ? l : best));
+  return {
+    loads,
+    tooEarly,
+    total: loads.reduce((sum, l) => sum + l.need, 0n),
+    cost: loads.reduce((sum, l) => sum + l.fifoWoodCost, 0n),
+    // The run is listed under the species it holds most of.
+    main: loads.reduce((best, l) => (l.need > best.need ? l : best)),
+  };
+}
 
-  const batch = await one<{ id: number }>(
-    q,
-    `insert into production_batches
-      (chamber_id, status, wood_type_id, wood_consumed_tons, fifo_wood_cost, start_doc_date, created_by)
-     values ($1,'Loading',$2,$3,$4,$5,$6) returning id`,
-    [
-      args.chamberId,
-      main.woodTypeId,
-      formatTons(total),
-      formatCents(fifoWoodCost),
-      args.startDocDate,
-      args.createdBy,
-    ],
-  );
-  for (const load of loads) {
-    // The count of this day knew that this wood was going to be loaded.
+/** Puts it in the kiln. `postedOn` is another day than the day of the load when that month is closed. */
+async function putWoodIn(q: Q, batchId: number, wood: Awaited<ReturnType<typeof chooseWood>>, args: Load & { postedOn: string }) {
+  for (const load of wood.loads) {
+    // The first count since that day knew that this wood was going to be loaded.
     await q(
       `update wood_settlements set tons_waiting = greatest(tons_waiting - $3::numeric, 0)
-        where tons_waiting > 0 and id = (select max(id) from wood_settlements where wood_type_id = $1 and doc_date = $2::date)`,
+        where tons_waiting > 0 and id = (select id from wood_settlements where wood_type_id = $1 and doc_date >= $2::date
+                                          order by doc_date, id desc limit 1)`,
       [load.woodTypeId, args.startDocDate, formatTons(load.need)],
     );
     await q(`insert into batch_species (batch_id, wood_type_id, tons, wood_cost) values ($1,$2,$3,$4)`, [
-      batch.id,
+      batchId,
       load.woodTypeId,
       formatTons(load.need),
       formatCents(load.fifoWoodCost),
@@ -214,7 +195,7 @@ export async function startBatch(
         `insert into batch_wood_layers (batch_id, wood_lot_id, take_tons, unit_cost, layer_cost)
          values ($1,$2,$3,$4,$5)`,
         [
-          batch.id,
+          batchId,
           t.lotId,
           formatTons(t.takeTons),
           formatCents(t.unitCostCents),
@@ -223,22 +204,123 @@ export async function startBatch(
       );
     }
   }
-  await noteStep(q, { batchId: batch.id, status: "Loading", docDate: args.startDocDate, userId: args.createdBy });
-  await q(`update chambers set status = 'Loading' where id = $1`, [args.chamberId]);
-  if (fifoWoodCost !== 0n) {
+  if (wood.cost !== 0n) {
     await postJournal(q, {
       sourceType: "BatchWoodConsume",
-      sourceId: batch.id,
-      docDate: args.startDocDate,
+      sourceId: batchId,
+      docDate: args.postedOn,
       createdBy: args.createdBy,
-      memo: `Consume wood into batch ${batch.id}`,
+      memo: `Consume wood into batch ${batchId}`,
+      repeatable: true,
       lines: [
-        { account: ACCOUNTS.WIP, debit: fifoWoodCost, credit: 0n },
-        { account: ACCOUNTS.WoodInventory, debit: 0n, credit: fifoWoodCost },
+        { account: ACCOUNTS.WIP, debit: wood.cost, credit: 0n },
+        { account: ACCOUNTS.WoodInventory, debit: 0n, credit: wood.cost },
       ],
     });
   }
-  return { id: batch.id, fifoWoodCost: formatCents(fifoWoodCost), tooEarly };
+}
+
+/** The wood returns to its own lots at its own cost. The run holds nothing then. */
+async function takeWoodOut(q: Q, batchId: number, b: BatchRow, userId: string) {
+  const had = await q(`select 1 from opening_items where kind = 'Kiln' and ref_id = $1 and reversed_on is null`, [batchId]);
+  if (had.length) {
+    throw new PlantError("IMMUTABLE", "This kiln was full on the first day of the books. Take it back on the page of the first day.");
+  }
+  const layers = await q<{ wood_lot_id: number; tons: string; cost: string }>(
+    `delete from batch_wood_layers where batch_id = $1
+     returning wood_lot_id, take_tons::text as tons, round(layer_cost * 100)::bigint::text as cost`,
+    [batchId],
+  );
+  for (const layer of layers) {
+    await q(
+      `update wood_lots set tons_remaining = tons_remaining + $2::numeric, value_piastres = value_piastres + $3::bigint
+        where id = $1`,
+      [layer.wood_lot_id, layer.tons, layer.cost],
+    );
+  }
+  await q(`delete from batch_species where batch_id = $1`, [batchId]);
+  const cost = layers.reduce((sum, l) => sum + BigInt(l.cost), 0n);
+  if (cost === 0n) return;
+  await postJournal(q, {
+    sourceType: "BatchLoadBack",
+    sourceId: batchId,
+    docDate: (await correctionDay(q, b.start_doc_date.slice(0, 10))).date,
+    createdBy: userId,
+    memo: `Load of batch ${batchId} taken back`,
+    repeatable: true,
+    lines: [signedLine(ACCOUNTS.WoodInventory, cost), signedLine(ACCOUNTS.WIP, -cost)],
+  });
+}
+
+async function assertKilnFree(q: Q, chamberId: number) {
+  const chamber = await one<{ status: string }>(q, `select status from chambers where id = $1`, [chamberId]);
+  if (chamber.status !== "Available") throw new PlantError("CHAMBER_BUSY", "Chamber is not available.");
+}
+
+/** Start one kiln. It can hold several species, each at the cost of its own wood. */
+export async function startBatch(q: Q, args: Load & { chamberId: number }) {
+  assertDocumentDate(args.startDocDate);
+  await assertKilnFree(q, args.chamberId);
+  const wood = await chooseWood(q, args);
+  const batch = await one<{ id: number }>(
+    q,
+    `insert into production_batches
+      (chamber_id, status, wood_type_id, wood_consumed_tons, fifo_wood_cost, start_doc_date, created_by)
+     values ($1,'Loading',$2,$3,$4,$5,$6) returning id`,
+    [
+      args.chamberId,
+      wood.main.woodTypeId,
+      formatTons(wood.total),
+      formatCents(wood.cost),
+      args.startDocDate,
+      args.createdBy,
+    ],
+  );
+  await putWoodIn(q, batch.id, wood, { ...args, postedOn: args.startDocDate });
+  await noteStep(q, { batchId: batch.id, status: "Loading", docDate: args.startDocDate, userId: args.createdBy });
+  await q(`update chambers set status = 'Loading' where id = $1`, [args.chamberId]);
+  return { id: batch.id, fifoWoodCost: formatCents(wood.cost), tooEarly: wood.tooEarly };
+}
+
+/**
+ * The right wood, weight, day or kiln of a load that was typed wrong. The run keeps its number, its
+ * steps, its wages and its costs. In a closed month it keeps its day too, so the counts since then
+ * stay right: a load typed again in the next month would come after them.
+ */
+export async function correctLoad(q: Q, args: Load & { batchId: number; chamberId: number }) {
+  assertDocumentDate(args.startDocDate);
+  const b = await loadBatch(q, args.batchId);
+  if (b.status === "Closed") {
+    throw new PlantError("IMMUTABLE", "This run is finished. Open it again first, then correct its load.");
+  }
+  const [next] = await q<{ day: string | null }>(
+    `select min(doc_date)::text as day from batch_steps where batch_id = $1 and status <> 'Loading'`,
+    [args.batchId],
+  );
+  if (next?.day && args.startDocDate > next.day.slice(0, 10)) {
+    throw new PlantError("INVALID_DATE", `This would put the step on the wrong side of ${next.day.slice(0, 10)}.`);
+  }
+  await takeWoodOut(q, args.batchId, b, args.createdBy);
+  // A run that was opened again is not in its kiln any more. The next load can be there.
+  if (args.chamberId !== b.chamber_id && !b.reopened) {
+    await assertKilnFree(q, args.chamberId);
+    await q(`update chambers set status = 'Available' where id = $1`, [b.chamber_id]);
+    await q(`update chambers set status = $2 where id = $1`, [args.chamberId, b.status]);
+  }
+  const on = await correctionDay(q, args.startDocDate);
+  const wood = await withSetting(q, "app.corrects_on", on.correctsOn ?? "", () => chooseWood(q, args));
+  await q(
+    `update production_batches set chamber_id = $2, wood_type_id = $3, wood_consumed_tons = $4, fifo_wood_cost = $5, start_doc_date = $6
+      where id = $1`,
+    [args.batchId, args.chamberId, wood.main.woodTypeId, formatTons(wood.total), formatCents(wood.cost), args.startDocDate],
+  );
+  await putWoodIn(q, args.batchId, wood, { ...args, postedOn: on.date });
+  await q(`update batch_steps set doc_date = $2 where batch_id = $1 and status = 'Loading'`, [args.batchId, args.startDocDate]);
+  const from = b.start_doc_date.slice(0, 10);
+  await shareLineWages(q, { from: from < args.startDocDate ? from : args.startDocDate, createdBy: args.createdBy });
+  const { species, chamberId, startDocDate } = args;
+  await audit(q, args.createdBy, "ProductionBatch", args.batchId, "Correct", b, { species, chamberId, startDocDate });
+  return { id: args.batchId, tooEarly: wood.tooEarly };
 }
 
 /** Start several kilns together, each with the same load. All of them start, or none does. */
@@ -308,7 +390,7 @@ export async function setBatchStatus(
 export async function setStepDate(q: Q, args: { batchId: number; status: BatchStatus; docDate: string; userId: string }) {
   assertDocumentDate(args.docDate);
   if (args.status === "Loading") {
-    throw new PlantError("VALIDATION", "The loading day cannot change here. Cancel the load and start the kiln again.");
+    throw new PlantError("VALIDATION", "The loading day cannot change here. Correct the load instead.");
   }
   const steps = await q<{ status: BatchStatus; doc_date: string }>(
     `select status, doc_date::text as doc_date from batch_steps where batch_id = $1 for update`,
@@ -363,42 +445,11 @@ async function dropRun(q: Q, b: BatchRow & { id: number }, args: { from: string;
   await audit(q, args.userId, "ProductionBatch", b.id, "Cancel", b, null);
 }
 
-/**
- * Take a load back out of a kiln, when the wrong wood or weight was typed. The wood returns to
- * its own lots at its own cost. Refused while the run has costs of its own.
- */
+/** A load that never was goes back out of the kiln. Refused while the run has costs of its own. */
 export async function cancelLoad(q: Q, args: { batchId: number; userId: string }) {
   const b = await loadedOnly(q, args.batchId);
-  const had = await q(`select 1 from opening_items where kind = 'Kiln' and ref_id = $1 and reversed_on is null`, [args.batchId]);
-  if (had.length) {
-    throw new PlantError("IMMUTABLE", "This kiln was full on the first day of the books. Take it back on the page of the first day.");
-  }
-  const from = b.start_doc_date.slice(0, 10);
-  const { date: docDate } = await correctionDay(q, from);
-  const layers = await q<{ wood_lot_id: number; tons: string; cost: string }>(
-    `select wood_lot_id, take_tons::text as tons, round(layer_cost * 100)::bigint::text as cost
-       from batch_wood_layers where batch_id = $1`,
-    [args.batchId],
-  );
-  for (const layer of layers) {
-    await q(
-      `update wood_lots set tons_remaining = tons_remaining + $2::numeric, value_piastres = value_piastres + $3::bigint
-        where id = $1`,
-      [layer.wood_lot_id, layer.tons, layer.cost],
-    );
-  }
-  const cost = layers.reduce((sum, l) => sum + BigInt(l.cost), 0n);
-  if (cost !== 0n) {
-    await postJournal(q, {
-      sourceType: "BatchLoadBack",
-      sourceId: args.batchId,
-      docDate,
-      createdBy: args.userId,
-      memo: `Load of batch ${args.batchId} cancelled`,
-      lines: [signedLine(ACCOUNTS.WoodInventory, cost), signedLine(ACCOUNTS.WIP, -cost)],
-    });
-  }
-  await dropRun(q, { ...b, id: args.batchId }, { from, userId: args.userId });
+  await takeWoodOut(q, args.batchId, b, args.userId);
+  await dropRun(q, { ...b, id: args.batchId }, { from: b.start_doc_date.slice(0, 10), userId: args.userId });
   return { ok: true };
 }
 
@@ -603,7 +654,7 @@ async function planClose(
   const woodTons = tons(b.wood_consumed_tons);
   const overheadRate = typed.overheadRate?.trim() || (await rateOn(q, "Overhead", "", output.endDocDate));
   const overhead = overheadRate == null ? 0n : timesRate(woodTons, 4, overheadRate);
-  const allDirect = money(direct.v) + (await quotePacking(q, typed.packing ?? []));
+  const allDirect = money(direct.v) + (await quotePacking(q, typed.packing ?? [], output.endDocDate));
   const shared = allDirect + overhead;
   const weights = rows.map((r) => tons(r.tons));
   const sharedParts = allocateSigned(weights, shared);
@@ -688,6 +739,7 @@ export async function previewCloseBatch(
     usualBagKg: lastSize[0]?.kg ?? "20.000",
     batch: {
       status: b.status,
+      chamberId: b.chamber_id,
       wood_consumed_tons: b.wood_consumed_tons,
       start_doc_date: b.start_doc_date.slice(0, 10),
       reopened: b.reopened,

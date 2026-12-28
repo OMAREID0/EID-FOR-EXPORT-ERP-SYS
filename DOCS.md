@@ -91,7 +91,9 @@ Something that was used before a count and is typed after it can be posted, also
 
 Rarely the stock of today is too small for the difference. The count does not fit the books any more then. Home, the page of the day and the list for closing the month ask to count again.
 
-**What was used stays used.** A kiln keeps the trucks that it took its wood from, also when an older truck is typed late. When a truck brought less, came later or was another kind, the kiln gets the rest from the next truck. Bags of charcoal that were sold or sorted stay with their own purchase. So these are refused: less wood than was burned before the first count, and fewer bags, another kind, or a later day than what was sold of a purchase. The refusal names the price that gives the right cost on the number that was typed.
+**What was used stays used.** A kiln keeps the trucks that it took its wood from, also when an older truck is typed late. When a truck brought less, came later or was another kind, the kiln gets the rest from the next truck, or a count since then has found it. Only when neither can give it is the correction refused. Bags of charcoal that were sold or sorted stay with their own purchase, so fewer bags than that, another kind, or a later day is refused. The refusal names the price that gives the right cost on the number that was typed. Empty bags have one average price: a document typed late pays the average of its own day, and the ones after it are priced again.
+
+**A load that is put right keeps its run:** the number, the steps, the wages and the costs. A finished run is opened again first. In a closed month a load and a sorting order also keep their day. Do not cancel one and type it again in the next month, because it would come after the counts then.
 
 A document of a closed month is taken back and posted again on the first day of the oldest open month. Its profit is shown apart as a correction, with its tax, and does not change the markup of that month.
 
@@ -112,7 +114,7 @@ The tax gives back after a losing month and is never below zero for the year. It
 
 What the factory had is debited to its own account and credited to 3900, so it is never profit. Debts of the factory stand the other way round. Kilns that were full come with the wood and the money already in them, and are finished like every other run. The days before the first day are locked.
 
-Until the month of the first day is closed, its money, debts, wood and charcoal can be corrected, also after some of it was used. The difference follows the goods, like the price of a truck. Everything else on that page can be cancelled while nothing of it was used.
+Until the month of the first day is closed, its money, debts, wood, charcoal and empty bags can be corrected, also after some of it was used. The difference follows the goods, like the price of a truck. Everything else on that page can be cancelled while nothing of it was used.
 
 ## The day page
 

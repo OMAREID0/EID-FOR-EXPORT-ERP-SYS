@@ -139,10 +139,16 @@ async function priceOf(q: Q, use: PackingUse) {
   return { item, quantity, value: shareOfValue(item.value, BigInt(quantity), BigInt(item.quantity)) };
 }
 
-/** What these empty bags would cost now. Nothing is taken. */
-export async function quotePacking(q: Q, uses: PackingUse[]): Promise<Cents> {
+/** Empty bags for a document of a day, with what a count gives back for it. */
+async function readyPacking(q: Q, use: PackingUse, on: { docDate: string; createdBy: string }) {
+  await giveBackMissed(q, sacksOf(use.itemId), { ...on, need: String(wholeBags(use.quantity)) });
+  return priceOf(q, use);
+}
+
+/** What these empty bags would cost. A count can give some back for it, so the caller undoes the work. */
+export async function quotePacking(q: Q, uses: PackingUse[], docDate: string): Promise<Cents> {
   let cost = 0n;
-  for (const use of uses) cost += (await priceOf(q, use)).value;
+  for (const use of uses) cost += (await readyPacking(q, use, { docDate, createdBy: "preview" })).value;
   return cost;
 }
 
@@ -155,9 +161,7 @@ export async function takePacking(
 ): Promise<Cents> {
   let cost = 0n;
   for (const use of uses) {
-    const have = String((await loadItem(q, use.itemId)).quantity);
-    await giveBackMissed(q, sacksOf(use.itemId), { docDate: source.docDate, need: String(wholeBags(use.quantity)), have, createdBy });
-    const { item, quantity, value } = await priceOf(q, use);
+    const { item, quantity, value } = await readyPacking(q, use, { docDate: source.docDate, createdBy });
     await moveItem(q, source, { itemId: item.id, kind, quantity: -quantity, value: -value });
     cost += value;
   }
@@ -318,10 +322,9 @@ export async function correctPackingPurchase(
     return made;
   }
   if (!(await roomOnShelf(q, p, p.quantity - next.quantity, back))) {
-    const item = await loadItem(q, p.itemId);
     throw new PlantError(
       "STOCK_USED",
-      `${p.quantity - item.quantity} of these bags were already used. Keep the number ${p.quantity} and correct the amount instead: the cost is right then.`,
+      `${await usedOf(q, p)} of these bags were already used. Keep the number ${p.quantity} and correct the amount instead: the cost is right then.`,
     );
   }
   await reversePurchaseEntries(q, id, back);
@@ -331,6 +334,18 @@ export async function correctPackingPurchase(
   await moveItem(q, source, { itemId: p.itemId, kind: "Reversal", quantity: -p.quantity, value: -p.total });
   await revalueItem(q, p.itemId, back);
   return made;
+}
+
+/** How many of these bags documents used. The ones that a count missed were not used. */
+async function usedOf(q: Q, p: { itemId: number; quantity: number }): Promise<number> {
+  const { left, counted } = await one<{ left: number; counted: number }>(
+    q,
+    `select i.quantity as left, coalesce((select sum(m.quantity) from packing_moves m
+                                           where m.item_id = i.id and m.source_type = 'PackingCount'), 0)::int as counted
+       from packing_items i where i.id = $1`,
+    [p.itemId],
+  );
+  return p.quantity - left + counted;
 }
 
 async function loadPurchase(q: Q, id: number) {
@@ -357,18 +372,22 @@ export async function addOpeningBags(
   await moveItem(q, source, { itemId: item.id, kind: "Bought", quantity: args.quantity, value: args.value });
 }
 
+type OpeningBags = { documentId: number; quantity: number; value: Cents };
+
+/** Empty bags of the first day go back. `instead` is what he really had, when some were used already. */
 export async function takeBackOpeningBags(
   q: Q,
-  args: { docDate: string; documentId: number; itemId: number; quantity: number; value: Cents; createdBy: string; reason: string },
+  args: OpeningBags & { itemId: number; instead?: OpeningBags } & PurchaseEntry,
 ) {
-  if (!(await roomOnShelf(q, { itemId: args.itemId, day: args.docDate }, args.quantity, args))) {
-    const left = (await loadItem(q, args.itemId)).quantity;
-    throw new PlantError("STOCK_USED", `${args.quantity - left} of these bags were already used.`);
+  const { itemId, instead } = args;
+  if (!(await roomOnShelf(q, { itemId, day: args.docDate }, args.quantity - (instead?.quantity ?? 0), args))) {
+    throw new PlantError("STOCK_USED", `${await usedOf(q, args)} of these bags were already used.`);
   }
-  const item = await loadItem(q, args.itemId);
+  // The right ones come in first, so the stock never passes below zero.
+  if (instead) await addOpeningBags(q, { ...args, ...instead });
   const source = { docDate: args.docDate, sourceType: "OpeningStock", sourceId: args.documentId };
-  await moveItem(q, source, { itemId: item.id, kind: "Reversal", quantity: -args.quantity, value: -args.value });
-  await revalueItem(q, item.id, args);
+  await moveItem(q, source, { itemId, kind: "Reversal", quantity: -args.quantity, value: -args.value });
+  await revalueItem(q, itemId, args);
 }
 
 /* ─────────────── a price put right after bags were used ─────────────── */
@@ -414,9 +433,10 @@ async function revalueItem(q: Q, itemId: number, entry: PurchaseEntry) {
     kind: MoveKind; quantity: number; value: string; source_type: string; source_id: number; day: string; dropped: boolean;
   }>(
     `select m.kind, m.quantity, m.value_piastres::text as value, m.source_type, m.source_id,
-            coalesce(m.corrects_on, m.doc_date)::text as day, coalesce(p.reversed_on is not null, false) as dropped
+            coalesce(m.corrects_on, m.doc_date)::text as day, coalesce(p.reversed_on, o.reversed_on) is not null as dropped
        from packing_moves m
        left join packing_purchases p on m.source_type = 'PackingPurchase' and p.id = m.source_id
+       left join opening_items o on m.source_type = 'OpeningStock' and o.id = m.source_id
       where m.item_id = $1
       order by coalesce(m.corrects_on, m.doc_date),
                case when m.kind in ('Bought', 'FromCharcoal') then 0 when m.source_type = 'PackingCount' then 2 else 1 end, m.id`,
@@ -472,6 +492,30 @@ async function revalueItem(q: Q, itemId: number, entry: PurchaseEntry) {
     );
     await chargeBags(q, doc, cost, entry);
   }
+}
+
+/**
+ * Empty bags typed for a day before others pay the price of that day, and the ones after them are
+ * priced again. Call it before the work, and what it returns after the work.
+ */
+export async function watchLateBags(q: Q): Promise<(createdBy: string) => Promise<void>> {
+  const { last } = await one<{ last: number }>(q, `select coalesce(max(id), 0) as last from packing_moves`);
+  return async (createdBy) => {
+    const late = await q<{ item_id: number; day: string }>(
+      `select m.item_id, min(coalesce(m.corrects_on, m.doc_date))::text as day from packing_moves m
+        where m.id > $1 and m.quantity <> 0
+          and exists (select 1 from packing_moves o where o.item_id = m.item_id and o.id <= $1
+                                                      and coalesce(o.corrects_on, o.doc_date) > coalesce(m.corrects_on, m.doc_date))
+        group by m.item_id`,
+      [last],
+    );
+    for (const { item_id, day } of late) {
+      const on = await correctionDay(q, day.slice(0, 10));
+      await withSetting(q, "app.corrects_on", on.correctsOn ?? "", () =>
+        revalueItem(q, item_id, { docDate: on.date, createdBy, reason: "Empty bags typed late" }),
+      );
+    }
+  };
 }
 
 /** Empty bags cost a document more than it was charged, or less when `cost` is below zero. */

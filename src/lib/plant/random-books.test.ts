@@ -28,9 +28,11 @@ import {
   correctBankFee,
   correctCharcoalPurchase,
   correctExportInvoice,
+  correctLoad,
   correctPacking,
   correctPlain,
   correctSale,
+  correctSorting,
   correctWoodDelivery,
   countCharcoal,
   countPacking,
@@ -405,6 +407,13 @@ const ACTIONS: Record<string, Action> = {
     const run = await openRun(w, r);
     return run && cancelLoad(w.q, { batchId: run.id, userId: "test" });
   },
+  fixLoad: async (w, r, docDate) => {
+    const run = await openRun(w, r);
+    return run && correctLoad(w.q, {
+      batchId: run.id, chamberId: 1 + r.below(8), startDocDate: docDate, createdBy: "test",
+      species: (r.chance(0.4) ? w.woods : [r.pick(w.woods)]).map((woodTypeId) => ({ woodTypeId, tons: r.tons(6) })),
+    });
+  },
   cost: async (w, r, docDate) => {
     const run = await openRun(w, r);
     const { batchId: _none, chamberId: _no, ...typed } = expense(w, r, docDate, null);
@@ -455,6 +464,16 @@ const ACTIONS: Record<string, Action> = {
   unsort: async (w, r) => {
     const order = r.pick(await rows<{ id: number }>(w.q, `select id from preparation_batches where status = 'Closed'`));
     return order && cancelDocument(w.q, { kind: "Sorting", id: order.id, createdBy: "test", reason: "x" });
+  },
+  fixSort: async (w, r, docDate) => {
+    const [order] = [r.pick(await rows<{ id: number; lot: number; bags: number }>(
+      w.q,
+      `select b.id, i.lot_id as lot, i.bags::float8 as bags from preparation_batches b join preparation_inputs i on i.batch_id = b.id where b.status = 'Closed'`,
+    ))];
+    return order && correctSorting(w.q, order.id, {
+      ...by, docDate, inputs: [{ lotId: order.lot, bags: Math.max(1, order.bags - r.below(3)) }],
+      kilos: { natural: r.money(900), dars: r.money(90), sinn: "0", turaab: r.money(40) },
+    });
   },
   sell: async (w, r, docDate) => postSale(w.q, await sale(w, r, docDate)),
   buyCharcoal: (w, r, docDate) => postCharcoalPurchase(w.q, purchase(w, r, docDate)),
@@ -563,7 +582,7 @@ const ACTIONS: Record<string, Action> = {
 /** How often each kind of document is typed. */
 const DIARY = [
   "deliver", "deliver", "load", "load", "load", "countWood", "cost", "spend", "labor", "labor", "labor", "laborAgain",
-  "finish", "finish", "finish", "finish", "finish", "reopen", "reopen", "cancelLoad", "sort", "sort", "sort", "unsort", "sell", "sell", "sell",
+  "finish", "finish", "finish", "finish", "finish", "reopen", "reopen", "cancelLoad", "fixLoad", "fixLoad", "sort", "sort", "sort", "unsort", "fixSort", "sell", "sell", "sell",
   "buyCharcoal", "buyCharcoal", "purchaseCost", "purchaseCost", "buyBags", "countEmpty", "countStore", "countStore", "receive", "paySale",
   "paySupplier", "owner", "correct", "correct", "correct", "correct", "correctFirstDay", "correctFirstDay", "cancel", "cancel", "box", "box", "boxBags", "ship", "ship",
   "ship", "unship", "dropBox", "pay", "invoiceBox", "invoiceBox", "invoiceBox", "payBox", "payBox", "payBox", "boxCost", "boxCost",
@@ -602,7 +621,7 @@ async function countsNow(w: World) {
   const last = new Map<string, { day: string; gap: number; held: number; open: boolean }>();
   for (const c of await countDays(w.q)) {
     const key = `${c.what}:${c.id}:${c.kg}`;
-    last.set(key, { day: c.day, gap: Number(c.gap) / 10_000, held: stock.get(key) ?? 0, open: c.runOpen });
+    last.set(key, { day: c.day, gap: Number(c.gap) / 10_000, held: stock.get(key) ?? 0, open: c.runsOpen > 0 });
   }
   return last;
 }

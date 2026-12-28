@@ -13,7 +13,9 @@ import {
   buyPacking,
   cancelDocument,
   correctCharcoalPurchase,
+  correctLoad,
   correctPacking,
+  correctSorting,
   correctWoodDelivery,
   countCharcoal,
   countPacking,
@@ -231,6 +233,37 @@ describe("a count stands", () => {
     await assertBooksSurviveBackup(b.q);
   });
 
+  it("for a load and a sorting order of a closed month, which keep their day when they are put right", async () => {
+    /** On 30 March 5 tons went in kiln 2, and 30 bags were sorted. Or he typed it wrong, and sees it in April. */
+    const month = async (wrong: boolean) => {
+      const b = await books();
+      await b.truck(2, "10", "1000");
+      const [lot] = await b.q<{ id: number }>(`select id from charcoal_lots where purchase_id = $1`, [await b.buy(2, 100, "100")]);
+      const [natural] = await b.q<{ id: number }>(`select id from charcoal_grades where code = 'natural'`);
+      const order = (bags: number, lump: string) =>
+        ({ ...by, docDate: on(30), inputs: [{ lotId: lot!.id, bags }], kilos: { natural: lump, dars: "120", sinn: "36", turaab: "24" } });
+      const batchId = await b.burn(30, wrong ? "6" : "5", wrong ? 1 : 2);
+      const { id } = await b.keep(() => postSortingOrder(b.q, wrong ? order(40, "560") : order(30, "420")));
+      await b.countWood(31, "5");
+      await b.countBags(31, "69");
+      await countCharcoal(b.q, { docDate: on(31), gradeId: natural!.id, bagWeightKg: "1", counted: "415", userId: "test", role: "Admin" });
+      await b.closeMarch();
+      if (wrong) {
+        const species = [{ woodTypeId: b.lemon, tons: "5" }];
+        const load = await b.keep(() => correctLoad(b.q, { batchId, chamberId: 2, species, startDocDate: on(30), createdBy: "test" }));
+        assert.deepEqual(told(load.counts), ["Wood · Lemon 2026-03-31: 1000 → 0"]);
+        const sorted = await b.keep(() => correctSorting(b.q, id, order(30, "420")));
+        assert.deepEqual(told(sorted.counts), ["Store · Guava · 20 kg 2026-03-31: 9 → -1", "Store · Lump charcoal 2026-03-31: -145 → -5"]);
+        assert.deepEqual(await b.q(`select doc_date::text as day, replaces_id from preparation_batches where status = 'Closed'`), [{ day: on(30), replaces_id: id }]);
+      }
+      await assertBooksSurviveBackup(b.q);
+      return { lost: await b.lost(), stock: await b.stock(), again: await b.again(), money: await b.money(A.WoodInventory, A.WIP, A.CharcoalInventory) };
+    };
+    const right = await month(false);
+    assert.deepEqual(right.stock, { wood: 5, bags: 69, sacks: 0 });
+    assert.deepEqual(await month(true), right);
+  });
+
   it("for goods that nobody used, however often they were counted", async () => {
     const b = await books();
     await b.buy(2, 100, "100");
@@ -283,7 +316,7 @@ describe("a count stands", () => {
     assert.deepEqual([await b.lost(), await b.stock(), await b.again()], [["2026-03 2025"], { wood: 0, bags: 0, sacks: 10 }, []]);
     // More than there was on that day is another mistake.
     await assertRefused(b.q, () => b.sell(8, 11), "INSUFFICIENT_BAGS");
-    await assertRefused(b.q, () => b.burn(8, "2", 2), "INSUFFICIENT_WOOD", "2000 kg are missing");
+    await assertRefused(b.q, () => b.burn(8, "2", 2), "INSUFFICIENT_WOOD", "1000 kg are missing");
     await assertBooksSurviveBackup(b.q);
   });
 

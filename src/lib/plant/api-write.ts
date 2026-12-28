@@ -5,6 +5,7 @@ import { PlantError } from "./errors";
 import {
   addBatchDirectCost,
   cancelLoad,
+  correctLoad,
   correctCharcoalPurchase,
   correctPlain,
   correctSale,
@@ -32,7 +33,7 @@ import { costTrace, loadCounts } from "./cost-trace";
 import { LABOR_KINDS } from "./labor-targets";
 import { deleteRate, RATE_KINDS, type RateKind, saveRate } from "./rates";
 import { can } from "./rbac";
-import { getQ, withTx } from "./tx";
+import { getQ, withTx, withTxIf } from "./tx";
 import {
   ATTENDANCE,
   CASH_METHODS,
@@ -282,9 +283,8 @@ export const getWoodTakePreview = createServerFn({ method: "GET" })
   }))
   .handler(async ({ context, data }) => {
     try {
-      const q = await getQ();
-      const s = await actorAny(q, context.userId, ["startBatch", "wood"]);
-      const p = await previewWoodConsume(q, data);
+      const s = await actorAny(await getQ(), context.userId, ["startBatch", "wood"]);
+      const p = await withTxIf((q) => previewWoodConsume(q, data), () => false);
       if (!can(s.role, "seeCost")) return { ...p, fifoWoodCost: null };
       return p;
     } catch (e) {
@@ -308,10 +308,9 @@ export const getClosePreview = createServerFn({ method: "GET" })
   )
   .handler(async ({ context, data }) => {
     try {
-      const q = await getQ();
-      const s = await actor(q, context.userId, "closeBatch");
+      const s = await actor(await getQ(), context.userId, "closeBatch");
       const { batchId, ...input } = data;
-      const p = await previewCloseBatch(q, batchId, input);
+      const p = await withTxIf((q) => previewCloseBatch(q, batchId, input), () => false);
       if (can(s.role, "seeCost")) return p;
       return {
         ...p,
@@ -434,6 +433,27 @@ export const saveStepDate = createServerFn({ method: "POST" })
         const s = await actor(q, context.userId, "startBatch");
         await setStepDate(q, { ...data, userId: s.userId });
         return { ok: true };
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const saveCorrectLoad = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(
+    z.object({
+      batchId: z.number(),
+      chamberId: z.number(),
+      species: z.array(z.object({ woodTypeId: z.number(), tons: z.string() })).min(1),
+      startDocDate: z.string(),
+    }),
+  )
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actor(q, context.userId, "startBatch");
+        return letCountsStand(q, s.userId, () => correctLoad(q, { ...data, createdBy: s.userId }));
       });
     } catch (e) {
       fail(e);
