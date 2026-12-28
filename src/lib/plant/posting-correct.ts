@@ -8,16 +8,18 @@
  */
 import { type AssetArgs, assertAssetFree, moveDepreciation, postAsset } from "./assets.ts";
 import type { Cents } from "./decimal.ts";
-import { formatCents, parseCents } from "./decimal.ts";
+import { formatCents, parseCents, parseScaled } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
 import { correctionDay } from "./periods.ts";
 import {
   type DeliveryArgs,
   type PurchaseArgs,
+  bagsWereCounted,
   charcoalIsUsed,
   correctUsedDelivery,
   correctUsedPurchase,
   deliveryIsUsed,
+  neverCame,
   postCharcoalPurchase,
   postWoodDelivery,
   purchaseIsUsed,
@@ -26,6 +28,7 @@ import {
   reverseCharcoalPurchase,
   reverseWoodDelivery,
   takeBackPurchaseCost,
+  usersOfCharcoal,
 } from "./posting-buy.ts";
 import {
   type Q,
@@ -40,6 +43,7 @@ import {
   withSetting,
 } from "./posting-core.ts";
 import { type BankFeeArgs, postOtherBankFee } from "./posting-cash.ts";
+import { letStoreCountsStand } from "./posting-ops.ts";
 import {
   type ExportInvoiceArgs,
   postExportInvoice,
@@ -219,16 +223,22 @@ async function takeBackOpeningItem(q: Q, args: TakeBack) {
   );
   const value = money(item.value);
   if (item.kind === "Wood") {
-    const lot = await one<{ whole: boolean }>(
+    const lot = await one<{ id: number; woodTypeId: number; day: string; used: boolean }>(
       q,
-      `select tons_remaining = tons_original and value_piastres = $2::bigint as whole from wood_lots where id = $1 for update`,
+      `select id, wood_type_id as "woodTypeId", doc_date::text as day, (tons_remaining <> tons_original or value_piastres <> $2::bigint) as used
+         from wood_lots where id = $1 for update`,
       [item.ref_id, value.toString()],
     );
-    if (!lot.whole) throw new PlantError("STOCK_USED", "Some of this wood was already used or counted.");
+    const source = { sourceType: "OpeningCorrection", sourceId: args.id, docDate: args.docDate, createdBy: args.createdBy };
+    if (!(await neverCame(q, source, args.reason, [lot]))) {
+      throw new PlantError("STOCK_USED", "The kilns burned this wood, and there is not enough other wood.");
+    }
     await q(`update wood_lots set tons_remaining = 0, value_piastres = 0, cancelled_on = $2 where id = $1`, [item.ref_id, args.docDate]);
   } else if (item.kind === "Charcoal") {
+    const source = { sourceType: "OpeningCorrection", sourceId: args.id, docDate: args.docDate, createdBy: args.createdBy };
+    await letStoreCountsStand(q, item.ref_id, -parseScaled(item.quantity, 3), { ...source, reason: args.reason });
     if (await charcoalIsUsed(q, item.ref_id, value)) {
-      throw new PlantError("STOCK_USED", "Some of this charcoal was already used or counted.");
+      throw new PlantError("STOCK_USED", `These bags were already used by ${await usersOfCharcoal(q, [item.ref_id])}.`);
     }
     await q(
       `update charcoal_lots set bags_remaining = 0, tons_remaining = 0, value_piastres = 0, cancelled_on = $2 where id = $1`,
@@ -374,35 +384,22 @@ async function cameOn(q: Q, kind: "WoodDelivery" | "CharcoalPurchase", id: numbe
 
 export async function correctWoodDelivery(q: Q, id: number, args: DeliveryArgs) {
   const typed = { ...args, receivedOn: await cameOn(q, "WoodDelivery", id, args.docDate) };
-  const used = await deliveryIsUsed(q, id);
-  const made = (await replace(q, { kind: "WoodDelivery", id, createdBy: args.createdBy }, {
+  const used = await deliveryIsUsed(q, id, typed.receivedOn);
+  return (await replace(q, { kind: "WoodDelivery", id, createdBy: args.createdBy }, {
     args: typed,
     ownUndo: used,
     post: (_, a, entry) => (used ? correctUsedDelivery(q, id, a, entry) : postWoodDelivery(q, a)),
   }))!;
-  const [pile] = await q<{ same: boolean }>(
-    `select was.weight_tons = now.weight_tons and was.wood_type_id = now.wood_type_id as same
-       from wood_deliveries was join wood_deliveries now on now.id = $2 where was.id = $1`,
-    [id, made.id],
-  );
-  // Another price leaves the pile as it was counted.
-  return { ...made, countAgain: made.countAgain === true && !pile?.same };
 }
 
 export async function correctCharcoalPurchase(q: Q, id: number, args: PurchaseArgs) {
   const typed = { ...args, receivedOn: await cameOn(q, "CharcoalPurchase", id, args.docDate) };
-  const own = (await purchaseIsUsed(q, id)) || (await hasExtraCosts(q, id));
-  const made = (await replace(q, { kind: "CharcoalPurchase", id, createdBy: args.createdBy }, {
+  const own = (await purchaseIsUsed(q, id)) || (await hasExtraCosts(q, id)) || (await bagsWereCounted(q, id));
+  return (await replace(q, { kind: "CharcoalPurchase", id, createdBy: args.createdBy }, {
     args: typed,
     ownUndo: own,
     post: (_, a, entry) => (own ? correctUsedPurchase(q, id, a, entry) : postCharcoalPurchase(q, a)),
   }))!;
-  const [store] = await q<{ same: boolean }>(
-    `select was.bags = now.bags and was.grade_id = now.grade_id and was.bag_weight_kg = now.bag_weight_kg as same
-       from charcoal_purchases was join charcoal_purchases now on now.id = $2 where was.id = $1`,
-    [id, made.id],
-  );
-  return { ...made, countAgain: made.countAgain && !store?.same };
 }
 
 async function hasExtraCosts(q: Q, purchaseId: number): Promise<boolean> {

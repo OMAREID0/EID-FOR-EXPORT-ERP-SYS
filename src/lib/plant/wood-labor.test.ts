@@ -4,6 +4,7 @@ import { backupBooks, restoreBooks } from "./backup-tables.ts";
 import { companyPnl } from "./company-pnl.ts";
 import { PlantError } from "./errors.ts";
 import type { LaborTarget } from "./labor-targets.ts";
+import { oldCounts } from "./old-counts.ts";
 import {
   accountBalance,
   addBatchDirectCost,
@@ -152,7 +153,7 @@ describe("counting a wood pile at the end of the day", () => {
     assert.deepEqual([r.tonsDifference, r.valueDifference], ["5.0000", "6250.00"]);
     const run = await load(b, 1, "20", "2026-03-05");
     assert.equal(run.fifoWoodCost, "22500.00");
-    assert.equal(run.countAgain, false);
+    assert.deepEqual(await oldCounts(b.q), []);
     assert.deepEqual(await pile(b.q), { tons: 0, value: 0n });
     assert.equal(await accountBalance(b.q, A.WoodVariance), -6_250_00n);
     await assertBooksSurviveBackup(b.q);
@@ -187,14 +188,13 @@ describe("counting a wood pile at the end of the day", () => {
     assert.deepEqual(await pile(b.q), { tons: 10, value: 10_000_00n });
   });
 
-  it("asks for a new count when a delivery was forgotten, and the new count puts it right", async () => {
+  it("knows that wood a count found came with a truck that is typed later", async () => {
     const b = await books();
     await deliver(b, "2026-03-02", "50", "1000");
     const count = { ...by, docDate: "2026-03-04", woodTypeId: b.wood, tonsCounted: "60" };
     await settleWoodPile(b.q, count);
-    const late = await deliver(b, "2026-03-04", "10", "1000");
-    assert.equal(late.countAgain, true);
-    await settleWoodPile(b.q, count);
+    await deliver(b, "2026-03-04", "10", "1000");
+    assert.deepEqual(await oldCounts(b.q), []);
     assert.deepEqual(await pile(b.q), { tons: 60, value: 60_000_00n });
     assert.equal(await accountBalance(b.q, A.WoodVariance), 0n);
     const [day] = await settledCostPerBag(b.q);
@@ -227,8 +227,11 @@ describe("counting a wood pile at the end of the day", () => {
     const b = await books();
     await deliver(b, "2026-03-01", "60", "1000");
     await settleWoodPile(b.q, { ...by, docDate: "2026-03-02", woodTypeId: b.wood, tonsCounted: "40", tonsToLoad: "20" });
-    assert.equal((await load(b, 1, "15", "2026-03-02")).countAgain, false);
-    assert.equal((await load(b, 2, "15", "2026-03-02")).countAgain, true);
+    const left = async () => (await oldCounts(b.q)).map((c) => [c.gap, c.waits]);
+    await load(b, 1, "15", "2026-03-02");
+    assert.deepEqual(await left(), [["5", true]]);
+    await load(b, 2, "15", "2026-03-02");
+    assert.deepEqual(await left(), [["-10", false]]);
   });
 
   it("shares the difference over the runs since the last count, without changing them", async () => {

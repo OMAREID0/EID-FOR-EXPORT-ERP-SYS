@@ -1,4 +1,4 @@
-import { errorText, isolate } from "@/components/language";
+import { countName, errorText, isolate } from "@/components/language";
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { RunningKilns } from "@/components/chamber-board";
@@ -150,7 +150,10 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
           {allow("seeMoney") && watch.uninvested ? (
             <p className="mt-2 text-sm">{tr("uninvested")}: <Money value={watch.uninvested} /></p>
           ) : null}
-          {watch.lowWood.length === 0 && watch.lowYield.length === 0 ? (
+          {watch.countAgain.length ? (
+            <p className="mt-2 text-sm text-warn">{tr("countAgain").replace("{what}", watch.countAgain.map(countName).join("، "))}</p>
+          ) : null}
+          {watch.lowWood.length === 0 && watch.lowYield.length === 0 && watch.countAgain.length === 0 ? (
             <p className="mt-2 text-sm text-ink-soft">{tr("noAlerts")}</p>
           ) : null}
           {watch.lowWood.map((row) => (

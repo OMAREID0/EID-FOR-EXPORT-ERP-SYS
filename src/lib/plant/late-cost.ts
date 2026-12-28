@@ -102,9 +102,9 @@ async function takersOf(q: Q, lotId: number) {
        from preparation_inputs i join preparation_batches p on p.id = i.batch_id
       where i.lot_id = $1 and p.status = 'Closed' group by i.batch_id, p.id
      union all
-     select null, null, null, max(a.id), (-sum(a.bags_delta))::text, a.doc_date::text, null, false
+     select null, null, null, max(a.id), (-sum(a.bags_delta))::text, a.doc_date::text, a.corrects_on::text, false
        from inventory_adjustments a
-      where a.lot_id = $1 and a.reversed_on is null group by a.doc_date having sum(a.bags_delta) <> 0`,
+      where a.lot_id = $1 and a.reversed_on is null group by a.doc_date, a.corrects_on having sum(a.bags_delta) <> 0`,
     [lotId],
   );
 }
@@ -431,7 +431,8 @@ export async function returnLateCosts(
     `update late_costs set returned = true, expensed = false
       where not returned
         and (sale_id = $1 or shipment_id = $2
-             or adjustment_id in (select id from inventory_adjustments where lot_id = any($3::int[]) and ($4::date is null or doc_date = $4)))
+             or adjustment_id in (select id from inventory_adjustments
+                                   where lot_id = any($3::int[]) and ($4::date is null or coalesce(corrects_on, doc_date) = $4)))
       returning id, lot_id, amount_piastres::text as amount, internal_piastres::text as internal, asset_account as account`,
     [taker.saleId ?? null, taker.shipmentId ?? null, taker.countsOfLots ?? [], taker.countedOn ?? null],
   );
@@ -452,17 +453,21 @@ export async function returnLateCosts(
   return waited;
 }
 
-/** Bags that a count missed or found come back to their lots, each on the day of its count. `day` picks one count. */
+/**
+ * Bags that a count missed or found come back to their lots, each on the day of its count. `day`
+ * picks the counts of one day.
+ */
 export async function undoCounts(q: Q, lotIds: number[], source: CostSource & { reason: string }, day?: string) {
   await returnLateCosts(q, source, { countsOfLots: lotIds, countedOn: day });
   const counts = await q<{ id: number; lot_id: number; day: string; bags: string; cost: string; internal: string }>(
-    `select a.id, a.lot_id, a.doc_date::text as day, m.bags::text as bags, m.cost::text as cost, m.internal::text as internal
+    `select a.id, a.lot_id, coalesce(a.corrects_on, a.doc_date)::text as day, m.bags::text as bags, m.cost::text as cost,
+            m.internal::text as internal
        from inventory_adjustments a
        cross join lateral (select coalesce(sum(bags), 0) as bags, coalesce(sum(cost_piastres), 0) as cost,
                                   coalesce(sum(internal_piastres), 0) as internal
                              from internal_moves where source_type = 'Adjustment' and source_id = a.id) m
       where a.lot_id = any($1::int[]) and a.reversed_on is null and m.bags = a.bags_delta
-        and ($2::date is null or a.doc_date = $2) order by a.id`,
+        and ($2::date is null or coalesce(a.corrects_on, a.doc_date) = $2) order by a.id`,
     [lotIds, day ?? null],
   );
   for (const count of counts) {

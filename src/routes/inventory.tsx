@@ -1,5 +1,5 @@
 import { displayMoney, errorText } from "@/components/language";
-import { CorrectNote, PayField, RowActions, SupplierField, useSave } from "@/components/form-kit";
+import { CorrectNote, PayField, RowActions, SupplierField, sayCountAgain, useSave } from "@/components/form-kit";
 import { stepName } from "@/components/kiln-forms";
 import { ListHead } from "@/components/month-choice";
 import { PackingPanel } from "@/components/packing-panel";
@@ -472,7 +472,7 @@ function BuyCharcoalForm({ correct, onDone }: { correct?: Purchase; onDone: () =
             },
           });
           toast.success(tr("success"));
-          if (saved.countAgain) toast.warning(tr("countStoreAgain"));
+          sayCountAgain(tr, saved.countAgain);
           onDone();
         });
       }}

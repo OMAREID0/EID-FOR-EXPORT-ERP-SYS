@@ -210,25 +210,6 @@ async function adjustLot(
   return row.id;
 }
 
-/**
- * Whether the store was counted on this day or later, and the count found a difference. Goods typed
- * only now were in that count, so they are in the books twice until the next one.
- */
-export async function storeWasCounted(
-  q: Q,
-  docDate: string,
-  what: { gradeId: number; bagWeightKg: string } | { itemId: number },
-): Promise<boolean> {
-  const counts = await ("itemId" in what
-    ? q(`select 1 from packing_moves where item_id = $1 and kind = 'Count' and doc_date >= $2 limit 1`, [what.itemId, docDate])
-    : q(
-        `select 1 from inventory_adjustments a join charcoal_lots l on l.id = a.lot_id
-          where l.grade_id = $1 and l.bag_weight_kg = $2 and a.doc_date >= $3 and a.reversed_on is null limit 1`,
-        [what.gradeId, what.bagWeightKg, docDate],
-      ));
-  return counts.length > 0;
-}
-
 type HeldLot = { remaining: string; rate: string; value: string; internal: string };
 
 function loadHeld(q: Q, lotId: number) {
@@ -265,55 +246,65 @@ async function foundIn(q: Q, lotId: number, bags: bigint): Promise<LotChange> {
 }
 
 /**
- * Fewer bags came than were typed, so a count missed bags that never were there. They go first,
- * the earliest count first, and the store stays as he counted it. Returns how many. For wood it
- * is neverCame.
+ * The counts since the bags of a lot came saw the store as it was. When fewer bags came than were
+ * typed, they missed bags that never were there, and when more came, they found bags that were
+ * there all along. So what they missed or found gets less, the first count first: in this lot, then
+ * in the others of its kind. `change` is what the lot holds more. Returns what comes to this lot, or
+ * leaves it below zero. For wood see letCountsStand.
  */
-export async function bagsNeverCame(
-  q: Q,
-  lotId: number,
-  less: bigint,
-  source: CostSource & { reason: string },
-): Promise<bigint> {
-  if (less <= 0n) return 0n;
-  const days = await q<{ day: string }>(
-    `select doc_date::text as day from inventory_adjustments where lot_id = $1 and reversed_on is null
-      group by doc_date having sum(bags_delta) < 0 order by doc_date`,
+export async function letStoreCountsStand(q: Q, lotId: number, change: bigint, source: CostSource & { reason: string }): Promise<bigint> {
+  if (change === 0n) return 0n;
+  const counts = await q<{ lot: number; day: string; off: string }>(
+    `select a.lot_id as lot, a.day::text as day, sum(a.bags_delta)::text as off
+       from (select lot_id, coalesce(corrects_on, doc_date) as day, bags_delta from inventory_adjustments where reversed_on is null) a
+       join charcoal_lots l on l.id = a.lot_id and l.cancelled_on is null
+       join charcoal_lots own on own.id = $1 and own.grade_id = l.grade_id and own.bag_weight_kg = l.bag_weight_kg
+      where a.day >= own.closed_doc_date
+      group by a.lot_id, a.day having sum(a.bags_delta) <> 0 order by a.day, a.lot_id <> $1, a.lot_id desc`,
     [lotId],
   );
-  const inStore = async () => parseScaled((await loadHeld(q, lotId)).remaining, 3);
-  let need = less;
-  for (const { day } of days) {
-    const before = await inStore();
-    await undoCounts(q, [lotId], source, day);
-    need -= (await inStore()) - before;
-    if (need < 0n) {
-      // The rest of them is still missing on that day.
+  const size = (bags: bigint) => (bags < 0n ? -bags : bags);
+  const inStore = async (lot: number) => parseScaled((await loadHeld(q, lot)).remaining, 3);
+  let need = size(change);
+  let own = 0n;
+  for (const { lot, day, off } of counts) {
+    const was = parseScaled(off, 3);
+    if (was < 0n !== change < 0n) continue;
+    const before = await inStore(lot);
+    // Found bags that were sold since cannot go. The next count says what is there.
+    if (was > before) continue;
+    await undoCounts(q, [lot], source, day);
+    const back = (await inStore(lot)) - before;
+    const rest = size(back) - need;
+    if (rest > 0n) {
+      // The rest of them was still missed, or found, on that day.
       const on = await correctionDay(q, day.slice(0, 10));
       const doc = { docDate: on.date, reason: "Recount", userId: source.createdBy };
-      const rest = await missingFrom(q, lotId, -need);
-      await withSetting(q, "app.corrects_on", on.correctsOn ?? "", () => adjustLot(q, doc, rest));
-      need = 0n;
+      const again = change < 0n ? await missingFrom(q, lot, rest) : await foundIn(q, lot, rest);
+      await withSetting(q, "app.corrects_on", on.correctsOn ?? "", () => adjustLot(q, doc, again));
     }
+    const part = rest > 0n ? need : size(back);
+    need -= part;
+    if (lot === lotId) own += change < 0n ? part : -part;
     if (need === 0n) break;
   }
-  return less - need;
+  return own;
 }
 
 /** What the last count of this charcoal still holds in each lot, at its cost of today. See undoLastCount for wood. */
 async function lastCountLines(q: Q, args: { gradeId: number; bagKg: string; docDate: string }) {
   const rows = await q<{ lot_id: number; bags: string; cost: string; internal: string }>(
     `with counts as (
-       select m.lot_id, m.doc_date, m.bags, m.cost_piastres, m.internal_piastres
+       select m.lot_id, coalesce(m.corrects_on, m.doc_date) as counted_on, m.bags, m.cost_piastres, m.internal_piastres
          from internal_moves m join charcoal_lots l on l.id = m.lot_id
         where m.kind = 'Count' and l.grade_id = $1 and l.bag_weight_kg = $2::numeric
           and l.cancelled_on is null and m.doc_date <= $3::date),
-     last as (select max(doc_date) as day from counts),
+     last as (select max(counted_on) as day from counts),
      held as (
-       select lot_id, bags, cost_piastres, internal_piastres from counts join last on day = doc_date
+       select lot_id, bags, cost_piastres, internal_piastres from counts join last on day = counted_on
        union all
        select c.lot_id, 0, -c.amount_piastres, c.internal_piastres
-         from late_costs c join inventory_adjustments a on a.id = c.adjustment_id join last on day = a.doc_date
+         from late_costs c join inventory_adjustments a on a.id = c.adjustment_id join last on day = coalesce(a.corrects_on, a.doc_date)
         where not c.returned and c.lot_id in (select lot_id from counts))
      select lot_id, sum(bags)::text as bags, sum(cost_piastres)::text as cost, sum(internal_piastres)::text as internal
        from held group by lot_id having sum(bags) <> 0 order by lot_id desc`,
@@ -401,6 +392,9 @@ export async function countCharcoal(
     }
     await apply(await foundIn(q, newest[0].id, rest));
   }
+  await q(`insert into stock_counts (doc_date, grade_id, bag_weight_kg, counted, created_by) values ($1,$2,$3,$4,$5)`, [
+    args.docDate, args.gradeId, bagKg, formatScaled(counted, 3), args.userId,
+  ]);
   return { difference: formatScaled(difference, 3), valueDifference: formatCents(value) };
 }
 

@@ -5,6 +5,7 @@
 import { type DayBody, type DayProblem, type DayRow, type DaySection, type DayWarning, DAY_FIELDS } from "./day-rows.ts";
 import { parseScaled, plainNumber } from "./decimal.ts";
 import { runStructuralChecks } from "./invariants.ts";
+import { type OldCount, namingOldCounts } from "./old-counts.ts";
 import { type Q, assertNoWalletBelowZero, withSetting } from "./posting.ts";
 
 export type Said = DayWarning["what"] | { what: DayWarning["what"]; text: string };
@@ -130,9 +131,17 @@ const failingChecks = async (q: Q) => (await runStructuralChecks(q)).filter((c) 
 
 /**
  * Posts the lines and runs the book checks once at the end. A check that failed before these lines
- * does not stop them. When there are problems the caller rolls back.
+ * does not stop them. When there are problems the caller rolls back. `at` is the table of the page
+ * where a count stands that does not fit any more.
  */
-export async function postAndCheck(q: Q, read: () => Read): Promise<Posted> {
+export async function postAndCheck(q: Q, read: () => Read, at: (what: OldCount["what"]) => DaySection): Promise<Posted> {
+  const { problems, warnings, countAgain } = await namingOldCounts(q, () => postChecked(q, read));
+  if (problems.length) return { problems, warnings };
+  const old = countAgain.map((count) => ({ section: at(count.what), key: "", what: "countAgain" as const, count }));
+  return { problems, warnings: [...warnings, ...old] };
+}
+
+async function postChecked(q: Q, read: () => Read): Promise<Posted> {
   await q("savepoint page");
   const done = await postLines(q, read());
   if (done.problems.length) return done;

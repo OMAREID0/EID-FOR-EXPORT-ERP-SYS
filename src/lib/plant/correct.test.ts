@@ -5,6 +5,7 @@ import { companyPnl } from "./company-pnl.ts";
 import { dashboardViews } from "./dashboard.ts";
 import { customerMoves, supplierBalanceCents, supplierMoves } from "./party-balance.ts";
 import { inMonth, paperDay } from "./month-list.ts";
+import { oldCounts } from "./old-counts.ts";
 import { closePeriod } from "./periods.ts";
 import {
   accountBalance,
@@ -81,6 +82,9 @@ async function books() {
   return { ...b, closeMarch, net };
 }
 type Books = Awaited<ReturnType<typeof books>>;
+
+/** What has to be counted again. */
+const again = async (b: Books) => (await oldCounts(b.q)).map((c) => `${c.en}, ${c.day}`);
 
 const truck = (b: Books, more: object = {}) => ({
   ...by, docDate: "2026-03-02", supplierId: b.s1, woodTypeId: b.lemon, weightTons: "10", pricePerTon: "1000", ageUnit: "NOW",
@@ -256,12 +260,12 @@ describe("correcting a truck of wood after it was burned", () => {
     await count("10");
     await count("13");
     await correctWoodDelivery(b.q, id, truck(b, { weightTons: "21", pricePerTon: "1100" }));
-    // 21 came, 5 burned, 2 are missing.
-    assert.equal(await accountBalance(b.q, A.WoodInventory), 15_400_00n);
-    assert.equal(await accountBalance(b.q, A.WoodVariance), 2_200_00n);
+    // 21 came, 5 burned, and 13 were there at the last count: 3 are missing.
+    assert.equal(await accountBalance(b.q, A.WoodInventory), 14_300_00n);
+    assert.equal(await accountBalance(b.q, A.WoodVariance), 3_300_00n);
     assert.equal(await accountBalance(b.q, A.CharcoalInventory), 5_500_00n);
     const [counts] = await b.q(`select sum(value_difference)::text as v from wood_settlements`);
-    assert.deepEqual(counts, { v: "-2200.00" });
+    assert.deepEqual([counts, await again(b)], [{ v: "-3300.00" }, []]);
     await assertBooksSurviveBackup(b.q);
   });
 
@@ -272,7 +276,7 @@ describe("correcting a truck of wood after it was burned", () => {
     await settleWoodPile(b.q, { ...by, docDate: "2026-03-02", woodTypeId: b.lemon, tonsCounted: "17" });
     assert.equal(await accountBalance(b.q, A.WoodVariance), -20_000_00n);
     const fixed = await correctWoodDelivery(b.q, id, truck(b));
-    assert.equal(fixed.countAgain, false);
+    assert.deepEqual(await again(b), []);
     assert.equal(await accountBalance(b.q, A.WoodVariance), -2_000_00n);
     assert.equal(await accountBalance(b.q, A.WoodInventory), 16_500_00n);
     // 16 of the 17 tons burn: 5 at 900, 10 at 1,000 and 1 of the two that were found.
@@ -312,15 +316,15 @@ describe("correcting a truck of wood after it was burned", () => {
     await count("2026-03-20", "0.5");
     const fixed = await correctWoodDelivery(b.q, id, truck(b, { weightTons: "11" }));
     // 11 came, 9 are burned, and he saw half a ton.
-    assert.equal(fixed.countAgain, false);
+    assert.deepEqual(await again(b), []);
     assert.deepEqual([await accountBalance(b.q, A.WoodVariance), await accountBalance(b.q, A.WoodInventory)], [1_500_00n, 500_00n]);
     await b.closeMarch();
     const before = await b.net(march);
-    const again = await correctWoodDelivery(b.q, fixed.id, truck(b, { weightTons: "10" }));
-    assert.equal(again.countAgain, false);
+    const right = await correctWoodDelivery(b.q, fixed.id, truck(b, { weightTons: "10" }));
+    assert.deepEqual(await again(b), []);
     assert.deepEqual([await accountBalance(b.q, A.WoodVariance), await accountBalance(b.q, A.WoodInventory)], [500_00n, 500_00n]);
     assert.deepEqual([await b.net(march), await b.net(april)], [before, 1_000_00n]);
-    await assertRefused(b.q, () => correctWoodDelivery(b.q, again.id, truck(b, { weightTons: "8" })), "STOCK_USED", "Keep the 10000 kg and type the price 0.80 instead");
+    await assertRefused(b.q, () => correctWoodDelivery(b.q, right.id, truck(b, { weightTons: "8" })), "STOCK_USED", "Keep the 10000 kg and type the price 0.80 instead");
     await assertBooksSurviveBackup(b.q);
   });
 
@@ -328,8 +332,8 @@ describe("correcting a truck of wood after it was burned", () => {
     const b = await books();
     const { id } = await postWoodDelivery(b.q, truck(b));
     await settleWoodPile(b.q, { ...by, docDate: "2026-03-20", woodTypeId: b.lemon, tonsCounted: "9" });
-    const fixed = await correctWoodDelivery(b.q, id, truck(b, { weightTons: "11" }));
-    assert.equal(fixed.countAgain, true);
+    await correctWoodDelivery(b.q, id, truck(b, { weightTons: "11" }));
+    assert.deepEqual(await again(b), ["Wood · Lemon, 2026-03-20"]);
     await settleWoodPile(b.q, { ...by, docDate: "2026-03-20", woodTypeId: b.lemon, tonsCounted: "9" });
     assert.equal(await accountBalance(b.q, A.WoodInventory), 9_000_00n);
     await assertBooksSurviveBackup(b.q);
@@ -387,7 +391,7 @@ describe("correcting bought charcoal after some was sold", () => {
 });
 
 describe("a purchase that was counted and then corrected", () => {
-  it("asks for the charcoal to be counted again, and that puts the books right", async () => {
+  it("finds as many bags less as more of them came", async () => {
     const b = await books();
     const buy = (bags: number, pricePerBag = "100") => ({
       ...by, docDate: "2026-03-05", supplierId: b.s1, gradeId: b.grade, bagWeightKg: "20", bags, pricePerBag, paymentMethod: "CreditOnAccount" as const,
@@ -396,10 +400,9 @@ describe("a purchase that was counted and then corrected", () => {
     const { id } = await postCharcoalPurchase(b.q, buy(90));
     await count();
     const priced = await correctCharcoalPurchase(b.q, id, buy(90, "110"));
-    assert.equal(priced.countAgain, false);
-    const made = await correctCharcoalPurchase(b.q, priced.id, buy(100));
-    assert.equal(made.countAgain, true);
-    await count();
+    assert.deepEqual(await again(b), []);
+    await correctCharcoalPurchase(b.q, priced.id, buy(100));
+    assert.deepEqual(await again(b), []);
     const [store] = await b.q(`select sum(bags_remaining)::float8 as bags, sum(value_piastres)::text as value from charcoal_lots`);
     assert.deepEqual(store, { bags: 100, value: "1000000" });
     assert.equal(await b.net(), 0n);
@@ -417,19 +420,19 @@ describe("a purchase that was counted and then corrected", () => {
     // A price that came right later lies on the counted bags too, and goes back with them.
     const priced = await correctCharcoalPurchase(b.q, id, { ...buy(120), pricePerBag: "90" });
     const fixed = await correctCharcoalPurchase(b.q, priced.id, buy(110));
-    assert.equal(fixed.countAgain, false);
+    assert.deepEqual(await again(b), []);
     assert.deepEqual([await accountBalance(b.q, A.StockCount), await accountBalance(b.q, A.CharcoalInventory)], [1_200_00n, 800_00n]);
     await b.closeMarch();
     const before = await b.net(march);
-    const again = await correctCharcoalPurchase(b.q, fixed.id, buy(100));
-    assert.equal(again.countAgain, false);
+    const right = await correctCharcoalPurchase(b.q, fixed.id, buy(100));
+    assert.deepEqual(await again(b), []);
     assert.deepEqual([await accountBalance(b.q, A.StockCount), await accountBalance(b.q, A.CharcoalInventory)], [200_00n, 800_00n]);
     assert.deepEqual([await b.net(march), await b.net(april)], [before, 1_000_00n]);
-    await assertRefused(b.q, () => correctCharcoalPurchase(b.q, again.id, buy(80)), "STOCK_USED", "Keep the number 100 and type the price 80 instead");
+    await assertRefused(b.q, () => correctCharcoalPurchase(b.q, right.id, buy(80)), "STOCK_USED", "Keep the number 100 and type the price 80 instead");
     await assertBooksSurviveBackup(b.q);
   });
 
-  it("asks for the empty bags to be counted again", async () => {
+  it("misses as many empty bags less as fewer of them came, also when all were used", async () => {
     const b = await books();
     const { id: itemId } = await savePackingItem(b.q, { name: "sack", bagTypeId: null });
     const buy = (quantity: number, totalAmount = "4000") => ({
@@ -439,12 +442,16 @@ describe("a purchase that was counted and then corrected", () => {
     const { id } = await buyPacking(b.q, buy(500));
     await count();
     const priced = await correctPacking(b.q, id, buy(500, "3000"));
-    assert.equal(priced.countAgain, false);
-    const made = await correctPacking(b.q, priced.id, buy(400));
-    assert.equal(made.countAgain, true);
-    await count();
+    assert.deepEqual(await again(b), []);
+    const fewer = await correctPacking(b.q, priced.id, buy(400));
+    assert.deepEqual(await again(b), []);
     assert.deepEqual(await b.q(`select quantity, value_piastres::text as value from packing_items`), [{ quantity: 400, value: "400000" }]);
     assert.equal(await b.net(), 0n);
+    // Fewer came than the count found. He has to count again, on the last day or later.
+    await correctPacking(b.q, fewer.id, buy(350));
+    assert.deepEqual(await again(b), ["Empty bags · sack, 2026-03-10"]);
+    await buyPacking(b.q, { ...buy(10), docDate: "2026-03-12" });
+    await assertRefused(b.q, count, "LATER_STOCK", "2026-03-12");
     await assertBooksSurviveBackup(b.q);
   });
 });

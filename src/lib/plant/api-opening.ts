@@ -7,6 +7,7 @@ import { backupSoon, emptyAfterBackup } from "./backup-run";
 import { dayLists } from "./daily";
 import { type DayBody, OPENING_SECTIONS } from "./day-rows";
 import { localTodayISO } from "./dates";
+import { namingOldCounts } from "./old-counts";
 import {
   assertNotPosted,
   correctFirstBalance,
@@ -124,7 +125,7 @@ export const saveFirstStock = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "openings");
-        return correctFirstStock(q, { ...data, createdBy: s.userId });
+        return namingOldCounts(q, () => correctFirstStock(q, { ...data, createdBy: s.userId }));
       });
     } catch (e) {
       fail(e);

@@ -1,5 +1,5 @@
 import { displayMoney, errorText, isolate } from "@/components/language";
-import { PackingPicker, type PackingRow, PayField, RowActions, SupplierField, packingRows, packingUses, useSave } from "@/components/form-kit";
+import { PackingPicker, type PackingRow, PayField, RowActions, SupplierField, packingRows, packingUses, sayCountAgain, useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import {
   Button,
@@ -96,7 +96,7 @@ function StartForm({ kilns, onClose, onSaved }: { kilns: number[]; onClose: () =
             },
           });
           toast.success(tr("success"));
-          if (started.countAgain) toast.warning(tr("countAgain"));
+          sayCountAgain(tr, started.countAgain);
           if (started.tooEarly) toast.warning(tr("tooEarly"));
           onSaved();
         } catch (err) {
@@ -348,7 +348,7 @@ function OpenRun({
               void save(async () => {
                 const r = await saveCancelLoad({ data: { batchId } });
                 toast.success(tr("success"));
-                if (r.countAgain) toast.warning(tr("countAgain"));
+                sayCountAgain(tr, r.countAgain);
                 onSaved();
               });
             }}

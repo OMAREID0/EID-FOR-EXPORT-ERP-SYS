@@ -2,6 +2,7 @@
 import * as plain from "@/lib/plant/decimal";
 import type { Lang } from "@/lib/plant/i18n";
 import { inArabic } from "@/lib/plant/messages-ar";
+import type { OldCount } from "@/lib/plant/old-counts";
 import { useSyncExternalStore } from "react";
 
 /** The page reads the same key before it is drawn, in __root.tsx. */
@@ -24,6 +25,9 @@ export const useLang = (): Lang => useSyncExternalStore(never, currentLang, () =
 
 /** Keeps a number in one piece inside Arabic text, with its minus in front. */
 export const isolate = (number: string) => (currentLang() === "ar" && number !== "—" ? `\u2066${number}\u2069` : number);
+
+/** "Wood · Lemon (2026-03-31)" */
+export const countName = (count: OldCount) => `${count[currentLang()]} (${isolate(count.day)})`;
 
 /** "1,250.00 EGP" is "1,250.00 ج.م" in Arabic. */
 function localMoney(text: string): string {

@@ -1,6 +1,6 @@
 import { displayMoney, errorText, isolate } from "@/components/language";
 import { AppShell } from "@/components/shell";
-import { CorrectNote, PayField, RowActions, SupplierField, useSave } from "@/components/form-kit";
+import { CorrectNote, PayField, RowActions, SupplierField, sayCountAgain, useSave } from "@/components/form-kit";
 import { ListHead } from "@/components/month-choice";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, CardGrid, DateInput, DropItem, DropMenu, Field, Input, Modal, Money, PageHead, PageStack, Select, WeightInput, WeightPair, nonce, onEnterNext, todayISO } from "@/components/ui";
@@ -76,7 +76,7 @@ function WoodInner() {
                 </p>
                 {pile ? (
                   <p className="mt-3 text-xs text-ink-faint">
-                    {tr("lastCount")}: {pile.lastCount ?? tr("neverCounted")} · {tr("usedSinceCount")}:{" "}
+                    {tr("lastCount")}: {pile.lastCount ? isolate(pile.lastCount) : tr("neverCounted")} · {tr("usedSinceCount")}:{" "}
                     <WeightPair tons={pile.tonsSince} kgLabel={tr("kg")} tonLabel={tr("ton")} />
                   </p>
                 ) : null}
@@ -316,7 +316,7 @@ export function DeliveryForm({
             },
           });
           toast.success(tr("success"));
-          if (saved.countAgain) toast.warning(tr("countAgain"));
+          sayCountAgain(tr, saved.countAgain);
           onDone();
         });
       }}

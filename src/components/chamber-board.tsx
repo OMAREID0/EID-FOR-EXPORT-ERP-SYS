@@ -200,7 +200,7 @@ function ChamberCard({
       ) : null}
       {running && start ? (
         <p className="text-xs text-ink-soft">
-          {tr("startDate")} {start} · {runDays} {tr("daysRunning")}
+          {tr("startDate")} {isolate(start)} · {runDays} {tr("daysRunning")}
         </p>
       ) : null}
     </article>

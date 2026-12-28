@@ -44,7 +44,6 @@ import {
   audit,
   cashBankLines,
   kg,
-  lastWoodCount,
   money,
   one,
   postJournal,
@@ -226,23 +225,7 @@ export async function startBatch(
       ],
     });
   }
-  let countAgain = false;
-  for (const load of loads) {
-    const count = await lastWoodCount(q, load.woodTypeId);
-    if (!count) continue;
-    if (count.docDate > args.startDocDate) countAgain = true;
-    if (count.docDate !== args.startDocDate) continue;
-    // Every load typed after that count took part of the tons it left for the kilns.
-    const loaded = await one<{ t: string }>(
-      q,
-      `select coalesce(sum(s.tons), 0)::text as t
-         from batch_species s join production_batches b on b.id = s.batch_id
-        where s.wood_type_id = $1 and b.created_at_utc >= $2::timestamptz`,
-      [load.woodTypeId, count.typedAt],
-    );
-    if (count.toLoad < tons(loaded.t)) countAgain = true;
-  }
-  return { id: batch.id, fifoWoodCost: formatCents(fifoWoodCost), countAgain, tooEarly };
+  return { id: batch.id, fifoWoodCost: formatCents(fifoWoodCost), tooEarly };
 }
 
 /** Start several kilns together, each with the same load. All of them start, or none does. */
@@ -254,11 +237,7 @@ export async function startLine(
   const runs = [];
   for (const chamberId of args.chamberIds) runs.push(await startBatch(q, { ...args, chamberId }));
   await shareLineWages(q, { from: args.startDocDate, createdBy: args.createdBy });
-  return {
-    ids: runs.map((r) => r.id),
-    countAgain: runs.some((r) => r.countAgain),
-    tooEarly: runs.some((r) => r.tooEarly),
-  };
+  return { ids: runs.map((r) => r.id), tooEarly: runs.some((r) => r.tooEarly) };
 }
 
 /** The day a step began. Going back to a step keeps its first day. */
@@ -406,14 +385,8 @@ export async function cancelLoad(q: Q, args: { batchId: number; userId: string }
       lines: [signedLine(ACCOUNTS.WoodInventory, cost), signedLine(ACCOUNTS.WIP, -cost)],
     });
   }
-  const woods = await q<{ wood_type_id: number }>(`select wood_type_id from batch_species where batch_id = $1`, [args.batchId]);
   await dropRun(q, { ...b, id: args.batchId }, { from, userId: args.userId });
-  let countAgain = false;
-  for (const w of woods) {
-    const count = await lastWoodCount(q, w.wood_type_id);
-    if (count && count.docDate >= from) countAgain = true;
-  }
-  return { countAgain };
+  return { ok: true };
 }
 
 /** A kiln that was full on the first day of the books is emptied again, with the wood it held. */

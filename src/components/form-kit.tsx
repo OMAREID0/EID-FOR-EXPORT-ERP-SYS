@@ -1,9 +1,11 @@
 /** Small parts shared by the entry forms. */
-import { errorText } from "@/components/language";
+import { countName, errorText } from "@/components/language";
 import { usePlant } from "@/components/plant-state";
 import { Button, Field, Input, Select, confirmAction, nonce } from "@/components/ui";
 import { methodOptions, type PayMethod, walletOptions } from "@/components/wallet-options";
 import { listPacking, saveCancelDocument } from "@/lib/plant/api";
+import type { DictKey } from "@/lib/plant/i18n";
+import type { OldCount } from "@/lib/plant/old-counts";
 import type { PaymentMethod, Wallet } from "@/lib/plant/types";
 import { savedNumber } from "@/lib/plant/units";
 import { History, Pencil, Trash2 } from "lucide-react";
@@ -28,6 +30,11 @@ export function useSave() {
     }
   }, []);
   return { busy, save };
+}
+
+/** What he counted before does not fit the books any more. */
+export function sayCountAgain(tr: (key: DictKey) => string, counts: OldCount[]) {
+  if (counts.length) toast.warning(tr("countAgain").replace("{what}", counts.map(countName).join("، ")), { duration: 15_000 });
 }
 
 type DocKind = Parameters<typeof saveCancelDocument>[0]["data"]["kind"];
@@ -72,8 +79,9 @@ export function RowActions({
           onClick={() => {
             if (!confirmAction(tr("confirmCancelDoc"))) return;
             void save(async () => {
-              await saveCancelDocument({ data: { kind, id, reason: "" } });
+              const { countAgain } = await saveCancelDocument({ data: { kind, id, reason: "" } });
               toast.success(tr("success"));
+              sayCountAgain(tr, countAgain);
               await onDone();
             });
           }}

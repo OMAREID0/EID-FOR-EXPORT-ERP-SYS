@@ -11,6 +11,7 @@ import { centerPnl } from "./center-pnl.ts";
 import { containerFigures } from "./container-books.ts";
 import { PlantError } from "./errors.ts";
 import { runStructuralChecks } from "./invariants.ts";
+import { lastCounts } from "./old-counts.ts";
 import type { LaborTarget } from "./labor-targets.ts";
 import { correctFirstStock, postOpeningPage } from "./opening-stock.ts";
 import { closePeriod } from "./periods.ts";
@@ -94,6 +95,8 @@ function random(seed: number) {
 }
 type Random = ReturnType<typeof random>;
 
+/** Counts on this day come after every document. */
+const LAST_DAY = "2026-06-30";
 const by = { createdBy: "test", notes: "" };
 const dayOf = (n: number) => new Date(Date.UTC(2026, 2, 2 + n)).toISOString().slice(0, 10);
 
@@ -162,6 +165,7 @@ async function world(r: Random) {
     grades: (await q<{ id: number }>(
       `select g.id from charcoal_grades g join wood_types w on w.code = g.code order by w.id limit 2`,
     )).map((g) => g.id),
+    dust: await id(`select id from charcoal_grades where code = 'fines'`),
   };
 }
 type World = Awaited<ReturnType<typeof world>>;
@@ -395,7 +399,7 @@ const ACTIONS: Record<string, Action> = {
   },
   countWood: (w, r, docDate) =>
     settleWoodPile(w.q, {
-      ...by, docDate: r.chance(0.5) ? docDate : "2026-06-30", woodTypeId: r.pick(w.woods), tonsCounted: r.tons(30), pricePerTon: "777.77",
+      ...by, docDate: r.chance(0.5) ? docDate : LAST_DAY, woodTypeId: r.pick(w.woods), tonsCounted: r.tons(30), pricePerTon: "777.77",
     }),
   cancelLoad: async (w, r) => {
     const run = await openRun(w, r);
@@ -463,7 +467,7 @@ const ACTIONS: Record<string, Action> = {
   countStore: (w, r, docDate) => {
     const sorted = r.chance(0.6);
     return countCharcoal(w.q, {
-      docDate: r.chance(0.5) ? docDate : "2026-06-30", gradeId: r.pick(sorted ? w.sorted : w.grades),
+      docDate: r.chance(0.5) ? docDate : LAST_DAY, gradeId: r.pick(sorted ? w.sorted : [...w.grades, w.dust]),
       bagWeightKg: sorted ? "1" : "20", counted: (r.below(600_000) / 1000).toFixed(3), userId: "test", role: "Admin",
     });
   },
@@ -588,6 +592,31 @@ async function assertExact(w: World, step: string) {
   }
 }
 
+/** What the store holds of everything that was counted, and by how much the last count of it is off. */
+async function countsNow(w: World) {
+  const stock = new Map((await w.q<{ key: string; held: number }>(
+    `select 'wood:' || wood_type_id || ':' as key, sum(tons_remaining)::float8 as held from wood_lots group by wood_type_id
+     union all select 'charcoal:' || grade_id || ':' || bag_weight_kg, sum(bags_remaining)::float8 from charcoal_lots group by grade_id, bag_weight_kg
+     union all select 'bags:' || id || ':', quantity::float8 from packing_items`,
+  )).map((s) => [s.key, s.held]));
+  return new Map((await lastCounts(w.q)).map((c) => [c.key, { day: c.day, gap: Number(c.gap), held: stock.get(c.key) ?? 0 }]));
+}
+
+/** What was typed for a day up to a count changes what that count should have found, and nothing else does. */
+async function assertCountsFollow(w: World, before: Awaited<ReturnType<typeof countsNow>>, action: string, docDate: string, step: string) {
+  const oneDay = ["deliver", "load", "finish", "sort", "sell", "buyCharcoal", "buyBags", "ship", "boxBags"].includes(action);
+  for (const [key, now] of await countsNow(w)) {
+    const was = before.get(key);
+    if (action.startsWith("count")) {
+      if (was?.day !== now.day || was.held !== now.held) assert.equal(now.gap, 0, `${step}: ${key} was counted just now`);
+      continue;
+    }
+    if (!was || (!oneDay && now.day !== LAST_DAY)) continue;
+    const moved = !oneDay || docDate <= now.day ? now.held - was.held : 0;
+    assert.equal((now.gap - was.gap).toFixed(4), moved.toFixed(4), `${step} on ${docDate}: ${key}, counted on ${now.day}`);
+  }
+}
+
 describe("random months", () => {
   for (const seed of SEEDS) {
     it(`stays exact after every document (seed ${seed})`, async () => {
@@ -607,6 +636,7 @@ describe("random months", () => {
         }
         const action = r.pick(DIARY);
         const docDate = dayOf(Math.max(0, Math.floor((step * 55) / STEPS) + r.below(5) - 2));
+        const counts = await countsNow(w);
         await w.q("begin");
         try {
           await ACTIONS[action]!(w, r, docDate);
@@ -620,6 +650,7 @@ describe("random months", () => {
           continue;
         }
         await assertExact(w, `step ${step} ${action}`);
+        await assertCountsFollow(w, counts, action, docDate, `step ${step} ${action}`);
         if (closed) assert.deepEqual(await centerPnl(w.q, march), closed, `step ${step} ${action}: a closed month moved`);
       }
       if (process.env.RANDOM_BOOKS_TELL) console.log(JSON.stringify([...tally].sort(), null, 1));

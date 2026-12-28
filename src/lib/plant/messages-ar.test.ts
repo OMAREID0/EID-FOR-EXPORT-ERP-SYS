@@ -60,8 +60,8 @@ describe("messages in Arabic", () => {
   it("finds the message and turns what is inside it", () => {
     assert.equal(inArabic("Month 2026-03 is closed. Nothing can be added to it."), "شهر 2026-03 مقفل. لا يمكن إضافة شيء إليه.");
     assert.equal(
-      inArabic("This wood was already used by kiln run 5 (10 tons), the count of 2026-03-02 (1.5 tons). You can still correct its price, supplier, unloading and weight."),
-      "هذا الخشب استُخدم بالفعل في: التشغيلة 5 (10 طن), جرد 2026-03-02 (1.5 طن). يمكنك تصحيح السعر والمورد والتفريغ والوزن.",
+      inArabic("This wood was already used by kiln run 5 (10 tons), the count of 2026-03-02 (1.5 tons), and there is not enough other wood. You can still correct its price, supplier, unloading and weight."),
+      "هذا الخشب استُخدم بالفعل في: التشغيلة 5 (10 طن), جرد 2026-03-02 (1.5 طن)، ولا يوجد خشب آخر يكفي. يمكنك تصحيح السعر والمورد والتفريغ والوزن.",
     );
     assert.equal(inArabic("The shop cash box would end 12.50 EGP below zero."), "خزنة المحل ستصبح أقل من صفر بمقدار 12.50 ج.م.");
     const names = new Map([["Lemon", "ليمون"]]);

@@ -4,13 +4,12 @@ import { authMiddleware } from "@/lib/auth/middleware";
 import { SOLE_ADMIN_USERNAME } from "@/lib/auth/sole-admin";
 import { z } from "zod";
 import { actor, fail } from "./api-shared";
-import { isPlantDemo } from "./persist";
 import { getQ } from "./tx";
 
 /** What the sign-in page has to know before anybody is signed in. */
 export const getSignInPage = createServerFn({ method: "GET" }).handler(async () => {
   const { needsFirstPassword } = await import("@/lib/auth/sole-admin.server");
-  return { demo: isPlantDemo(), firstTime: await needsFirstPassword(), username: SOLE_ADMIN_USERNAME };
+  return { firstTime: await needsFirstPassword(), username: SOLE_ADMIN_USERNAME };
 });
 
 export const saveFirstPassword = createServerFn({ method: "POST" })

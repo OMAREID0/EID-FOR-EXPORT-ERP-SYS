@@ -176,10 +176,7 @@ function readDay(day: Day): { jobs: Job[]; problems: DayProblem[]; body: DayBody
       unloadingCost: line.zeroOrMore("unloading"),
       unloadingMethod: (line.text("unloadingPaid") || "CashVault") as PaymentMethod,
     };
-    add(line, 10, async (q) => {
-      const saved = await postWoodDelivery(q, { ...args, weightTons: kgInputToTons(kg), pricePerTon: kgPriceToPerTon(price) });
-      return saved.countAgain ? ["countAgain"] : [];
-    });
+    add(line, 10, async (q) => void (await postWoodDelivery(q, { ...args, weightTons: kgInputToTons(kg), pricePerTon: kgPriceToPerTon(price) })));
   }
 
   for (const line of linesOf("charcoal")) {
@@ -190,7 +187,7 @@ function readDay(day: Day): { jobs: Job[]; problems: DayProblem[]; body: DayBody
       ...by, supplierId: line.id("supplier"), gradeId, bagWeightKg, bags: Number(line.number("quantity")),
       pricePerBag: line.number("price"), paymentMethod: line.pick("paid") as PaymentMethod,
     };
-    add(line, 11, async (q) => ((await postCharcoalPurchase(q, args)).countAgain ? ["countStoreAgain"] : []));
+    add(line, 11, async (q) => void (await postCharcoalPurchase(q, args)));
   }
 
   for (const line of linesOf("sacks")) {
@@ -198,7 +195,7 @@ function readDay(day: Day): { jobs: Job[]; problems: DayProblem[]; body: DayBody
       ...by, supplierId: line.id("supplier"), itemId: line.id("item"), quantity: line.whole("quantity"),
       totalAmount: line.number("total"), paymentMethod: line.pick("paid") as PaymentMethod,
     };
-    add(line, 12, async (q) => ((await buyPacking(q, args)).countAgain ? ["countStoreAgain"] : []));
+    add(line, 12, async (q) => void (await buyPacking(q, args)));
   }
 
   // A kiln that was emptied and filled again on the same day is emptied first.
@@ -221,7 +218,7 @@ function readDay(day: Day): { jobs: Job[]; problems: DayProblem[]; body: DayBody
       if (!chamberIds.length) continue;
       add(line, order, async (q) => {
         const started = await startLine(q, { chamberIds, species, startDocDate: docDate, createdBy });
-        return [...(started.countAgain ? ["countAgain" as const] : []), ...(started.tooEarly ? ["tooEarly" as const] : [])];
+        return started.tooEarly ? ["tooEarly"] : [];
       });
     }
   }
@@ -443,7 +440,7 @@ export async function postDay(q: Q, args: { docDate: string; createdBy: string; 
   await assertPeriodOpen(q, args.docDate);
   const day: Day = { ...args, lists: await loadLists(q) };
   const empty = DAY_SECTIONS.filter((s) => !typedRows(args.body, s).length);
-  const done = await postAndCheck(q, () => readDay(day));
+  const done = await postAndCheck(q, () => readDay(day), () => "counts");
   if (done.problems.length) return { ...done, figures: null, empty };
   const figures = await dayFigures(q, args.docDate);
   // The box holds enough today, or the day was refused. A day that is typed late can still be short.

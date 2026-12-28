@@ -21,6 +21,7 @@ const ITEM: Record<Item, { good: DictKey; open: DictKey; to: string }> = {
   days: { good: "ckDays", open: "ckDaysOpen", to: "/daily" },
   drafts: { good: "ckDrafts", open: "ckDraftsOpen", to: "/daily" },
   wood: { good: "ckWood", open: "ckWoodOpen", to: "/wood" },
+  counts: { good: "ckCounts", open: "ckCountsOpen", to: "/daily" },
   rates: { good: "ckRates", open: "ckRatesOpen", to: "/settings" },
   assets: { good: "ckAssets", open: "ckAssetsOpen", to: "/assets" },
   runs: { good: "ckRuns", open: "ckRunsOpen", to: "/chambers" },
@@ -64,7 +65,7 @@ function Inner() {
   const ready = month?.over && missing.every((c) => reasons[c.item]?.trim());
   const say = (m: Missing, item: Item) => {
     const what = m.word ? tr(m.word) : m.name ? m.name[lang] : (m.text ?? "");
-    if (item !== "wood") return what;
+    if (item !== "wood" && item !== "counts") return what;
     return `${what} (${m.day ? tr("countedOnDay").replace("{day}", isolate(m.day)) : tr("neverCounted")})`;
   };
 

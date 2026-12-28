@@ -44,6 +44,7 @@ import {
 } from "./types";
 import { parseCents } from "./decimal";
 import { actor, actorAny, fail } from "./api-shared";
+import { namingOldCounts } from "./old-counts";
 import { assertBagName, assertBagWeightKg } from "./validate";
 
 const cashMethodZ = z.enum(CASH_METHODS);
@@ -86,7 +87,7 @@ export const saveWoodDelivery = createServerFn({ method: "POST" })
         const s = await actor(q, context.userId, "wood");
         const { corrects, ...typed } = data;
         const args = { ...typed, notes: data.notes ?? "", createdBy: s.userId };
-        return corrects ? correctWoodDelivery(q, corrects, args) : postWoodDelivery(q, args);
+        return namingOldCounts(q, () => (corrects ? correctWoodDelivery(q, corrects, args) : postWoodDelivery(q, args)));
       });
     } catch (e) {
       fail(e);
@@ -223,7 +224,7 @@ export const saveStartBatch = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "startBatch");
-        return startLine(q, { ...data, createdBy: s.userId });
+        return namingOldCounts(q, () => startLine(q, { ...data, createdBy: s.userId }));
       });
     } catch (e) {
       fail(e);
@@ -446,7 +447,7 @@ export const saveCancelLoad = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "startBatch");
-        return cancelLoad(q, { ...data, userId: s.userId });
+        return namingOldCounts(q, () => cancelLoad(q, { ...data, userId: s.userId }));
       });
     } catch (e) {
       fail(e);
@@ -702,7 +703,7 @@ export const saveCharcoalPurchase = createServerFn({ method: "POST" })
         const s = await actorAny(q, context.userId, ["wood", "sales"]);
         const { corrects, ...typed } = data;
         const args = { ...typed, notes: data.notes ?? "", createdBy: s.userId };
-        return corrects ? correctCharcoalPurchase(q, corrects, args) : postCharcoalPurchase(q, args);
+        return namingOldCounts(q, () => (corrects ? correctCharcoalPurchase(q, corrects, args) : postCharcoalPurchase(q, args)));
       });
     } catch (e) {
       fail(e);

@@ -1,6 +1,6 @@
 /** The stock of empty bags: what is there, buying more, counting them. */
 import { displayMoney, errorText } from "@/components/language";
-import { CorrectNote, PayField, RowActions, SupplierField, useSave } from "@/components/form-kit";
+import { CorrectNote, PayField, RowActions, SupplierField, sayCountAgain, useSave } from "@/components/form-kit";
 import { ListHead } from "@/components/month-choice";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, DateInput, Field, Input, Modal, Money, Select, nonce, todayISO } from "@/components/ui";
@@ -135,7 +135,7 @@ function BuyForm({ items, correct, onDone }: { items: Item[]; correct?: Purchase
             },
           });
           toast.success(tr("success"));
-          if (saved.countAgain) toast.warning(tr("countStoreAgain"));
+          sayCountAgain(tr, saved.countAgain);
           await onDone();
         });
       }}

@@ -2,7 +2,7 @@
 
 The program: [README.md](README.md). On the factory PC: [DESKTOP_README.md](DESKTOP_README.md). The books: [DOCS.md](DOCS.md).
 
-## 11.0.0 — 2026-12-27 — the first day, and the program for the factory PC
+## 11.0.0 — 2026-12-28 — the first day, and the program for the factory PC
 
 - **The first day of the books.** One page for what the factory had: money, debts, wood with its age, kilns that are full, charcoal, empty bags, machines and cars. It stands against the opening balances, so it is never profit. New names of suppliers and customers are added by themselves. Until the first month is closed a line can be added or taken back, and money, debts, wood and charcoal can be corrected although some of it was used since. Days before the first day are locked.
 - **Empty the books after a test.** The books are saved first. Names, prices, settings and the page of the first day stay, and the numbers start at 1 again.
@@ -57,8 +57,14 @@ Found by the review of this step and fixed:
 - New books are on the disk before the first line is typed. When the disk fails, the program ends at once instead of standing still.
 - A slow start after a power cut was taken for damaged books after five minutes.
 - Wood that a count found before the first truck lost the price of the piles when one of them was added, cancelled or corrected.
-- Too much wood or charcoal typed, and a count that showed it: the program refused to correct it. What the count missed never was there, and goes first now.
-- Bought charcoal corrected after a count of other bags of its kind: nothing said to count the store again.
+- Goods typed wrong and then counted could not be put right, or were counted as a loss twice: too much or too little, twice, late, another kind or another day, also in a closed month. The count stands now, and what it missed or found gets less. In a comparison of random weeks, books with such mistakes ended like books without them, but for a few piastres of rounding.
+- Wood that was typed twice could not be cancelled once a kiln had burned some of it. The kiln gets the wood of the next truck now.
+- Nothing said that a count does not fit the books any more. Home, the day page and the list for closing the month name what to count again.
+- Empty bags could be counted on a day before their last move.
+- A refused correction of the number names the price that gives the right cost.
+- Books that could not be put aside, because another program held them, were replaced by the older backup at the next start.
+- The program ended while it put a backup back, and the next start showed empty books. It goes on with it now, up to three times.
+- A paper that was damaged on the USB stick replaced the good one on the PC.
 
 ---
 

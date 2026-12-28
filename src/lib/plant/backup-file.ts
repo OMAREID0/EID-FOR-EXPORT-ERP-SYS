@@ -333,6 +333,10 @@ export function saveBeforeRestore(dump: Dump, folder: string, now = new Date()):
   return writeBooks(dump, folder, stampOf(now), "-before-restore");
 }
 
+/** Since version 11 every paper has a name that no other one gets. */
+const isOwnName = (name: string) => /^\d+-[0-9a-f]{8}$/.test(name);
+const isThere = (file: string) => existsSync(file) && statSync(file).size > 0;
+
 /**
  * The scans of a restored file, from the folders that may have them. Returns the ones that are
  * nowhere. The books are back already, so a paper that cannot be read never stops this.
@@ -342,6 +346,8 @@ export function bringScansBack(dump: Dump, folders: string[], scans: string, now
   for (const row of scansOf(dump)) {
     const place = [String(row.shipment_id), row.stored_name] as const;
     const target = join(scans, ...place);
+    // The copy of a paper that is here can only be the same, or damaged.
+    if (isOwnName(row.stored_name) && isThere(target)) continue;
     for (const source of folders.map((folder) => join(folder, SCANS, ...place)).filter((file) => existsSync(file))) {
       try {
         copyScan(source, target, stampOf(now));

@@ -259,7 +259,7 @@ export async function tonsSinceSettled(q: Q, woodTypeId: number): Promise<bigint
     `select coalesce(sum(s.tons), 0)::text as t
        from batch_species s join production_batches b on b.id = s.batch_id
       where s.wood_type_id = $1 and ($2::date is null or b.start_doc_date > $2::date) and ${FROM_THE_PILE}`,
-    [woodTypeId, last?.docDate ?? null],
+    [woodTypeId, last],
   );
   return tons(rows[0]?.t);
 }

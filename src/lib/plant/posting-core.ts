@@ -736,16 +736,8 @@ export async function postOpening(
   return row.id;
 }
 
-/**
- * The last time this species was counted. Wood typed later with the same or an earlier date was
- * already in that count, so the pile must be counted again to put the books right.
- */
-export async function lastWoodCount(q: Q, woodTypeId: number) {
-  const rows = await q<{ doc_date: string; tons_to_load: string; typed_at: string }>(
-    `select doc_date::text as doc_date, tons_to_load::text as tons_to_load, created_at_utc::text as typed_at
-       from wood_settlements where wood_type_id = $1 order by doc_date desc, id desc limit 1`,
-    [woodTypeId],
-  );
-  const row = rows[0];
-  return row ? { docDate: row.doc_date.slice(0, 10), toLoad: tons(row.tons_to_load), typedAt: row.typed_at } : null;
+/** The day this species was counted the last time. */
+export async function lastWoodCount(q: Q, woodTypeId: number): Promise<string | null> {
+  const [row] = await q<{ day: string | null }>(`select max(doc_date)::text as day from wood_settlements where wood_type_id = $1`, [woodTypeId]);
+  return row?.day?.slice(0, 10) ?? null;
 }

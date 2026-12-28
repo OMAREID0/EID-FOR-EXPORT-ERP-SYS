@@ -260,6 +260,19 @@ describe("backup files", () => {
     assert.ok(existsSync(join(place.second, "container-files", "7", "4")));
   });
 
+  it("keeps the good paper of this PC when its copy is damaged, and brings the one that is damaged here", async () => {
+    const { place } = folders();
+    const { withScan } = await books();
+    const names = ["8-0a1b2c3d", "9-0a1b2c3d"];
+    const dump = await seal({ ...withScan, export_container_files: names.map((stored_name) => ({ shipment_id: 7, stored_name })) });
+    for (const [folder, texts] of [[place.scans, ["an invoice", ""]], [join(place.second, "container-files"), ["AN INVOICE", "a list"]]] as const) {
+      mkdirSync(join(folder, "7"), { recursive: true });
+      names.forEach((name, i) => writeFileSync(join(folder, "7", name), texts[i]!));
+    }
+    assert.deepEqual(bringScansBack(dump, [place.second], place.scans), []);
+    assert.deepEqual(names.map((name) => readFileSync(join(place.scans, "7", name), "utf8")), ["an invoice", "a list"]);
+  });
+
   it("refuses a damaged file and a file that is not a backup", async () => {
     const { place } = folders();
     const { dump } = await books();

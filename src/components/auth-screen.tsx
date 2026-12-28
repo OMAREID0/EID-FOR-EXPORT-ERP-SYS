@@ -114,7 +114,7 @@ function LoginForm({ lang }: { lang: Lang }) {
   }, []);
   if (page === undefined) return <p className="mt-6 text-sm">{t(lang, "openingBooks")}</p>;
   if (page?.firstTime) return <FirstPassword lang={lang} username={page.username} />;
-  return <SignInForm lang={lang} demo={page?.demo ?? false} />;
+  return <SignInForm lang={lang} only={page?.username ?? ""} />;
 }
 
 function FirstPassword({ lang, username }: { lang: Lang; username: string }) {
@@ -162,8 +162,9 @@ function FirstPassword({ lang, username }: { lang: Lang; username: string }) {
   );
 }
 
-function SignInForm({ lang, demo }: { lang: Lang; demo: boolean }) {
-  const [username, setUsername] = useState("");
+/** There is one user, so his name is there already and he types the password. */
+function SignInForm({ lang, only }: { lang: Lang; only: string }) {
+  const [username, setUsername] = useState(only);
   const [password, setPassword] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [userErr, setUserErr] = useState<string | null>(null);
@@ -208,6 +209,7 @@ function SignInForm({ lang, demo }: { lang: Lang; demo: boolean }) {
             onChange={(e) => setUsername(e.target.value)}
             autoComplete="username"
             type="text"
+            dir="ltr"
             required
           />
         </Field>
@@ -218,11 +220,11 @@ function SignInForm({ lang, demo }: { lang: Lang; demo: boolean }) {
             onChange={(e) => setPassword(e.target.value)}
             autoComplete="current-password"
             spellCheck={false}
+            autoFocus
             required
           />
         </Field>
         {err ? <p className="text-sm text-ember">{err}</p> : null}
-        {demo ? <p className="text-xs text-rail-muted">{t(lang, "demoLoginHint")}</p> : null}
         <Button type="submit" className="w-full" disabled={busy}>
           {t(lang, "signIn")}
         </Button>

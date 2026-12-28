@@ -87,6 +87,7 @@ export const MOVEMENT_TABLES = [
   "day_drafts",
   "month_snapshots",
   "opening_items",
+  "stock_counts",
 ] as const;
 
 /**

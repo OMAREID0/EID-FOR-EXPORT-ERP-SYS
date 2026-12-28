@@ -3,6 +3,7 @@ import { authMiddleware } from "@/lib/auth/middleware";
 import { z } from "zod";
 import { actor, actorAny, fail, monthZ } from "./api-shared";
 import { inMonth, newestOnly, paperDay } from "./month-list";
+import { namingOldCounts } from "./old-counts";
 import {
   CORRECT_KINDS,
   addPurchaseCost,
@@ -32,7 +33,7 @@ export const saveCancelDocument = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "reopen");
-        return cancelDocument(q, { ...data, createdBy: s.userId });
+        return namingOldCounts(q, () => cancelDocument(q, { ...data, createdBy: s.userId }));
       });
     } catch (e) {
       fail(e);
@@ -272,7 +273,7 @@ export const savePackingPurchase = createServerFn({ method: "POST" })
         const s = await actorAny(q, context.userId, ["wood", "sales"]);
         const { corrects, ...typed } = data;
         const args = { ...typed, notes: data.notes ?? "", createdBy: s.userId };
-        return corrects ? correctPacking(q, corrects, args) : buyPacking(q, args);
+        return namingOldCounts(q, () => (corrects ? correctPacking(q, corrects, args) : buyPacking(q, args)));
       });
     } catch (e) {
       fail(e);

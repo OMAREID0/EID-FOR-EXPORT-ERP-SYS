@@ -94,7 +94,7 @@ export const listWood = createServerFn({ method: "GET" })
       for (const type of types) {
         piles.push({
           woodTypeId: type.id,
-          lastCount: (await lastWoodCount(q, type.id))?.docDate ?? null,
+          lastCount: await lastWoodCount(q, type.id),
           tonsSince: formatTons(await tonsSinceSettled(q, type.id)),
         });
       }
