@@ -420,7 +420,6 @@ function OpenRun({
         <FinishForm
           key={preview.batch.reopened ? "again" : "first"}
           batchId={batchId}
-          costs={preview.costs.map((c) => c.amount).join()}
           run={preview}
           onSaved={onSaved}
         />
@@ -496,15 +495,17 @@ function StepDate({ name, saved, onSave }: { name: string; saved: string; onSave
   );
 }
 
+/** The market prices that he typed for the charcoal of this run. Its load can be another one now. */
+const pricesOf = (run: Preview, typed: Record<number, string>) =>
+  run.species.flatMap(({ woodTypeId }) => (typed[woodTypeId] == null ? [] : [{ woodTypeId, price: typed[woodTypeId] }]));
+
 function FinishForm({
   batchId,
-  costs,
   run,
   onSaved,
 }: {
   batchId: number;
-  /** Changes with the costs of the run, so the figures are worked out again. */
-  costs: string;
+  /** Read again after every change of the run, so the figures are worked out again. */
   run: Preview;
   onSaved: () => void;
 }) {
@@ -538,7 +539,7 @@ function FinishForm({
           averageBagKg: average || undefined,
           endDocDate: date,
           overheadRate: overhead ?? undefined,
-          marketPrices: Object.entries(prices).map(([id, price]) => ({ woodTypeId: Number(id), price })),
+          marketPrices: pricesOf(run, prices),
           packing: packingUses(packing),
         },
       });
@@ -554,7 +555,7 @@ function FinishForm({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [batchId, bags, bag?.weight_kg, average, date, overhead, prices, packing, costs]);
+  }, [batchId, bags, bag?.weight_kg, average, date, overhead, prices, packing, run]);
 
   return (
     <form
@@ -572,7 +573,7 @@ function FinishForm({
               averageBagKg: average || undefined,
               endDocDate: date,
               overheadRate: overhead ?? undefined,
-              marketPrices: Object.entries(prices).map(([id, price]) => ({ woodTypeId: Number(id), price })),
+              marketPrices: pricesOf(run, prices),
               packing: packingUses(packing),
             },
           });

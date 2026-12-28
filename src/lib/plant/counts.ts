@@ -36,7 +36,7 @@ export type CountDay = Goods & {
   gap: bigint;
   /** Wood that he was going to load that day, and did not type yet. It is no part of the gap. */
   toLoad: bigint;
-  /** Runs with this charcoal that were opened again. Their bags come back when they are finished. */
+  /** Runs that were opened again, and had bags here on that evening. They come back when they are finished. */
   runsOpen: number;
 };
 
@@ -84,8 +84,18 @@ const MOVES = `
      union all
     select 'bags', item_id, 0, coalesce(corrects_on, doc_date), quantity from packing_moves where quantity <> 0)`;
 
+/** What the runs had made that are open again: the bags that went back when each was opened last. */
+const OPEN_AGAIN = `
+  open_again(run, good, kg, day) as (
+    select b.id, l.grade_id, l.bag_weight_kg, l.closed_doc_date
+      from production_batches b
+      join internal_moves m on m.batch_id = b.id and m.kind = 'Reopen'
+      join charcoal_lots l on l.id = m.lot_id
+     where b.reopened and b.status <> 'Closed'
+       and m.id > coalesce((select max(h.id) from internal_moves h where h.batch_id = b.id and h.kind = 'HandOver' and h.bags > 0), 0))`;
+
 const COUNTS = `
-  with ${MOVES},
+  with ${MOVES}, ${OPEN_AGAIN},
   counts(what, good, kg, count, day, counted, to_load) as (
     (select distinct on (wood_type_id, doc_date) 'wood', wood_type_id, 0::numeric, id, doc_date, tons_counted, tons_waiting
        from wood_settlements order by wood_type_id, doc_date, id desc)
@@ -108,9 +118,8 @@ const COUNTS = `
          coalesce(d.n, 0)::text as off,
          (coalesce(h.n, 0) - coalesce((select s.n from since s where s.what = c.what and s.good = c.good and s.kg = c.kg and s.day > c.day
                                         order by s.day limit 1), 0) - c.counted - c.to_load)::text as gap,
-         case when c.what = 'charcoal' then (
-           select count(distinct b.id) from charcoal_lots l join production_batches b on b.id = l.batch_id and b.reopened and b.status <> 'Closed'
-            where l.grade_id = c.good and l.bag_weight_kg = c.kg)::int else 0 end as runs_open,
+         (select count(distinct o.run) from open_again o
+           where c.what = 'charcoal' and o.good = c.good and o.kg = c.kg and o.day <= c.day)::int as runs_open,
          coalesce(w.name_en, g.name_en, p.name) as name_en, coalesce(w.name_ar, g.name_ar, p.name) as name_ar
     from wanted c
     left join now h on h.what = c.what and h.good = c.good and h.kg = c.kg
@@ -224,14 +233,17 @@ export async function letCountsStand<T extends object>(
     const was = before.get(nameOf(c).key);
     return was?.count === c.count ? was : undefined;
   };
-  /**
-   * The gap now and before. While a run is open again its bags are not in the books, and only what
-   * else changed since is the business of the counts. The rest is, when it is finished.
-   */
-  const gaps = (c: CountDay): [now: bigint, was: bigint] => {
+  /** While a run is open again, the gap of a count says nothing: its bags are not in the books. */
+  const gapBefore = (c: CountDay) => {
     const was = sameBefore(c);
-    if (c.runsOpen) return [was?.runsOpen === c.runsOpen ? c.gap - was.gap : 0n, 0n];
-    return [c.gap, was?.gap ?? 0n];
+    return was && !was.runsOpen ? was.gap : 0n;
+  };
+  /** What a count has to take, and what it could not take before. Null while it waits for a run. */
+  const due = (c: CountDay): [now: bigint, before: bigint] | null => {
+    if (!c.runsOpen) return [c.gap, gapBefore(c)];
+    const was = sameBefore(c);
+    // Only what else changed is the business of the count. The rest is, when the run is finished.
+    return was?.runsOpen === c.runsOpen ? [c.gap - was.gap, 0n] : null;
   };
   const priceLateBags = await watchLateBags(q);
   const done = await work();
@@ -240,8 +252,8 @@ export async function letCountsStand<T extends object>(
   let after = await countDays(q);
   const touched = new Set<string>();
   for (const c of after) {
-    const [now, was] = gaps(c);
-    if (now !== was) touched.add(goodsKey(c));
+    const take = due(c);
+    if (take && take[0] !== take[1]) touched.add(goodsKey(c));
   }
   if (touched.size) {
     let goods = "";
@@ -250,8 +262,9 @@ export async function letCountsStand<T extends object>(
     let known = 0n;
     for (const c of after) {
       if (goodsKey(c) !== goods) [goods, from, known] = [goodsKey(c), false, 0n];
-      if (!touched.has(goods)) continue;
-      const [now, was] = gaps(c);
+      const take = touched.has(goods) && due(c);
+      if (!take) continue;
+      const [now, was] = take;
       // Older counts, before the first one that this work changed, stay as they are.
       from ||= now !== was;
       if (!from || now === known) continue;
@@ -262,7 +275,7 @@ export async function letCountsStand<T extends object>(
   }
   const counts = after.flatMap((c) => {
     const was = sameBefore(c);
-    if (c.gap !== 0n && !c.runsOpen && c.gap !== (was?.gap ?? 0n)) return [newsOf(c, was?.off ?? c.off)];
+    if (c.gap !== 0n && !c.runsOpen && c.gap !== gapBefore(c)) return [newsOf(c, was?.off ?? c.off)];
     return was && c.off !== was.off ? [newsOf(c, was.off)] : [];
   });
   return { ...done, counts };

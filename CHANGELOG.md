@@ -64,6 +64,10 @@ Found by the review of this step and fixed:
 - Wood that was typed twice could not be cancelled once a kiln had burned some of it. The kiln gets the wood of the next truck now.
 - A message says which counts missed or found something else now. When a count does not fit the books any more, Home, the day page and the list for closing the month name it.
 - The buttons to finish a kiln and to ship a container stayed off, although a count had missed what they needed.
+- A container without an invoice could not keep its day when it was taken back after its month was closed, and a kiln that was open again when its month was closed neither. The counts of that month were wrong then. The empty bags of a container can be corrected now.
+- Two kilns with the same charcoal, opened again at the same time: the loss of the first count came into a later month.
+- After a load was corrected, the form to finish the kiln still showed the old wood, cost and yield.
+- The sorting page did not offer bags that a count had missed.
 - Sorting of a day before the bags came was refused. It is taken now, and the program says that a date looks wrong, like for a sale.
 - Empty bags could be counted on a day before their last move.
 - A refused correction of the number names the price that gives the right cost.

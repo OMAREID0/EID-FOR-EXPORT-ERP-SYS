@@ -481,20 +481,35 @@ async function takeForContainer(q: Q, shipmentId: number, by: { docDate: string;
   return { netKg: plan.netKg, taken: await applyCharcoalTakes(q, takes) };
 }
 
+/** The real days of a container: when its charcoal left last, and of its last invoice that was taken back. */
+async function daysBefore(q: Q, shipmentId: number): Promise<{ ship: string | null; invoice: string | null }> {
+  const { ship, invoice } = await one<{ ship: string | null; invoice: string | null }>(
+    q,
+    `select (select coalesce(m.corrects_on, m.doc_date)::text from internal_moves m
+              where m.source_type = 'Shipment' and m.source_id = $1 and m.lot_id is not null and m.bags < 0
+              order by m.id desc limit 1) as ship,
+            (select plant_day_of('ExportInvoice', i.id, i.doc_date)::text from export_invoices i
+              where i.shipment_id = $1 and i.reversed_on is not null order by i.id desc limit 1) as invoice`,
+    [shipmentId],
+  );
+  return { ship: ship?.slice(0, 10) ?? null, invoice: invoice?.slice(0, 10) ?? null };
+}
+
 /**
  * The day a container's step is posted. A container that was taken back out of a closed month may
- * keep its old dates: it posts on the first day of the oldest open month, as a correction.
+ * keep its old dates: it posts on the first day of the oldest open month, as a correction. `was` is
+ * the day of this step before that. An invoice that never was has none, so it is new.
  */
-async function stepDay(q: Q, box: Container, date: string) {
+async function stepDay(q: Q, was: string | null, date: string) {
   assertDocumentDate(date);
-  if (!box.correctsOn) {
+  if (!was) {
     await assertPeriodOpen(q, date);
     return { date, correctsOn: await correctsOn(q) };
   }
   const day = await correctionDay(q, date);
   // On the day the program itself put it on, it still stands for its old date. Any other open day is real.
-  const putOn = (await correctionDay(q, box.correctsOn)).date;
-  return { date: day.date, correctsOn: day.correctsOn ?? (date === putOn ? box.correctsOn : null) };
+  const old = await correctionDay(q, was);
+  return { date: day.date, correctsOn: day.correctsOn ?? (await correctsOn(q)) ?? (date === old.date ? old.correctsOn : null) };
 }
 
 /**
@@ -502,23 +517,17 @@ async function stepDay(q: Q, box: Container, date: string) {
  * number right, so it keeps its shipping day and its invoice day until he types others.
  */
 export async function daysToOffer(q: Q, shipmentId: number): Promise<{ ship: string | null; invoice: string | null }> {
-  const old = await one<{ held: boolean; ship: string | null; invoice: string | null }>(
+  const { held } = await one<{ held: boolean }>(
     q,
-    `select s.corrects_on is not null as held,
-            (select coalesce(e.corrects_on, e.doc_date)::text from journal_entries e
-              where e.source_type = 'Shipment' and e.source_id = s.id and e.reversal_of_id is null
-              order by e.id desc limit 1) as ship,
-            (select plant_day_of('ExportInvoice', i.id, i.doc_date)::text from export_invoices i
-              where i.shipment_id = s.id and i.reversed_on is not null order by i.id desc limit 1) as invoice
-       from export_shipments s where s.id = $1`,
+    `select corrects_on is not null as held from export_shipments where id = $1`,
     [shipmentId],
   );
-  // stepDay takes a day of a closed month only from a container that was in the profit of that month.
-  const offer = async (date: string | null) =>
-    date == null || old.held ? (date?.slice(0, 10) ?? null) : (await correctionDay(q, date.slice(0, 10))).date;
-  const ship = await offer(old.ship);
-  const invoice = await offer(old.invoice);
-  return { ship, invoice: invoice && ship && invoice < ship ? ship : (invoice ?? ship) };
+  const old = await daysBefore(q, shipmentId);
+  // stepDay takes a day of a closed month only from a container that was taken back out of one.
+  const open = async (date: string | null) => date && (await correctionDay(q, date)).date;
+  const ship = held ? old.ship : await open(old.ship);
+  const invoice = held && old.invoice ? old.invoice : await open(old.invoice ?? ship);
+  return { ship, invoice: invoice && ship && invoice < ship ? ship : invoice };
 }
 
 /** The charcoal leaves the store and waits in the account of containers without an invoice. */
@@ -530,7 +539,10 @@ export async function shipContainer(
   if (box.status !== "Preparing") {
     throw new PlantError("IMMUTABLE", box.status === "Void" ? "This container was cancelled." : "Container is already shipped.");
   }
-  const day = await stepDay(q, box, args.shipDate);
+  // Also when it was taken back before that month was closed.
+  const { ship: before } = await daysBefore(q, box.id);
+  const held = before && (await correctionDay(q, before)).correctsOn;
+  const day = await stepDay(q, held ?? box.correctsOn, args.shipDate);
   const { netKg, taken } = await withSetting(q, "app.corrects_on", day.correctsOn ?? "", () =>
     takeForContainer(q, box.id, { docDate: day.date, createdBy: args.createdBy }),
   );
@@ -653,14 +665,8 @@ export async function unshipContainer(
       takeBackExportInvoice(q, { ...doc, id: box.invoice!.id, docDate: day.date }),
     );
   }
-  const { corrects_on } = await one<{ corrects_on: string | null }>(
-    q,
-    `select corrects_on::text as corrects_on from export_shipments where id = $1`,
-    [box.id],
-  );
-  const day = await correctionDay(q, box.shipDate!);
-  const heldFor = day.correctsOn ?? corrects_on;
-  await withSetting(q, "app.corrects_on", heldFor ?? "", async () => {
+  const day = await correctionDay(q, (await daysBefore(q, box.id)).ship ?? box.shipDate!);
+  await withSetting(q, "app.corrects_on", day.correctsOn ?? "", async () => {
     const source = { docDate: day.date, sourceType: "ShipmentReverse", sourceId: box.id };
     const goods = await returnCharcoal(q, box, { ...doc, docDate: day.date });
     const late = await returnLateCosts(q, { ...source, ...doc }, { shipmentId: box.id });
@@ -691,10 +697,10 @@ export async function unshipContainer(
   });
   await q(
     `update export_shipments
-        set status = 'Preparing', ship_date = null, cost_held = false, product_cogs = 0, logistics_cogs = 0, corrects_on = $2
+        set status = 'Preparing', ship_date = null, cost_held = false, product_cogs = 0, logistics_cogs = 0,
+            corrects_on = coalesce($2, corrects_on)
       where id = $1`,
-    // Without an invoice nothing of it was in a profit yet, so there is nothing to put right.
-    [box.id, box.invoice || !box.costHeld || corrects_on ? heldFor : null],
+    [box.id, day.correctsOn],
   );
   await audit(q, args.createdBy, "ExportShipment", box.id, "Unship", { shipDate: box.shipDate }, { status: "Preparing" });
   return { id: box.id };
@@ -738,7 +744,7 @@ export async function postExportInvoice(q: Q, args: ExportInvoiceArgs) {
   const box = await loadContainer(q, args.shipmentId);
   if (box.status !== "Shipped") throw new PlantError("IMMUTABLE", "Ship the container first, then type its invoice.");
   if (box.invoice) throw new PlantError("IMMUTABLE", "This container has an invoice already.");
-  const day = await stepDay(q, box, args.docDate);
+  const day = await stepDay(q, box.correctsOn && (await daysBefore(q, box.id)).invoice, args.docDate);
   if (day.date < box.shipDate!) {
     throw new PlantError("VALIDATION", `The invoice cannot be older than the shipping day, ${box.shipDate}.`);
   }

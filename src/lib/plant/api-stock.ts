@@ -104,11 +104,15 @@ type RawLot = {
   made_on: string;
   batch_id: number | null;
   supplier: string | null;
+  /** The last count that missed some of it. What was sorted up to that day gets them back. */
+  missed_on: string | null;
 };
 const RAW_LOT = `l.id, g.name_en as grade, g.name_ar as grade_ar, round(l.tons_original * 1000 / l.bags_original, 3)::text as average_kg,
-  l.bags_remaining::float8 as bags, l.closed_doc_date::text as made_on, l.batch_id, s.name as supplier`;
+  l.bags_remaining::float8 as bags, l.closed_doc_date::text as made_on, l.batch_id, s.name as supplier, c.day::text as missed_on`;
 const RAW_LOT_NAMES = `from charcoal_lots l join charcoal_grades g on g.id = l.grade_id
-  left join charcoal_purchases p on p.id = l.purchase_id left join suppliers s on s.id = p.supplier_id`;
+  left join charcoal_purchases p on p.id = l.purchase_id left join suppliers s on s.id = p.supplier_id
+  left join (select lot_id, max(coalesce(corrects_on, doc_date)) as day from inventory_adjustments
+              where reversed_on is null and bags_delta < 0 group by lot_id) c on c.lot_id = l.id`;
 
 /** Raw lots to sort from, and the orders so far. */
 export const listSorting = createServerFn({ method: "GET" })
@@ -120,7 +124,7 @@ export const listSorting = createServerFn({ method: "GET" })
       const s = await actorAny(q, context.userId, ["chambers", "wood"]);
       const lots = await q<RawLot>(
         `select ${RAW_LOT} ${RAW_LOT_NAMES}
-          where l.bags_remaining > 0 and g.code <> 'fines' and g.code <> all($1::text[])
+          where l.cancelled_on is null and (l.bags_remaining > 0 or c.day is not null) and g.code <> 'fines' and g.code <> all($1::text[])
           order by l.closed_doc_date, l.id`,
         [[...SORTED_GRADES]],
       );
@@ -319,13 +323,18 @@ export const saveLotToPacking = createServerFn({ method: "POST" })
 
 export const saveContainerPacking = createServerFn({ method: "POST" })
   .middleware([authMiddleware])
-  .validator(z.object({ shipmentId: z.number(), docDate: z.string(), uses: usesZ, notes: z.string().optional() }))
+  .validator(z.object({
+    shipmentId: z.number(), docDate: z.string(), uses: usesZ, notes: z.string().optional(), corrects: z.number().int().positive().optional(),
+  }))
   .handler(async ({ context, data }) => {
     try {
       return await withTx(async (q) => {
         const s = await actorAny(q, context.userId, ["export", "chambers"]);
-        const args = { ...data, notes: data.notes ?? "", createdBy: s.userId };
-        const r = await letCountsStand(q, s.userId, () => packContainerBags(q, args));
+        const { corrects, ...typed } = data;
+        const args = { ...typed, notes: data.notes ?? "", createdBy: s.userId };
+        const r = await letCountsStand(q, s.userId, () =>
+          corrects ? correctPlain(q, "ContainerCost", corrects, args, packContainerBags) : packContainerBags(q, args),
+        );
         return can(s.role, "seeCost") ? r : { ...r, amount: null };
       });
     } catch (e) {

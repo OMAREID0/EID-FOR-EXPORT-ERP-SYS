@@ -355,23 +355,30 @@ describe("a container that is taken back after its month closed", () => {
     return [p.operatingProfit, p.corrections];
   };
 
-  it("is this month's own work when it was not invoiced yet", async () => {
-    const b = await books();
-    const box = await b.container();
-    await b.cost(box, "2026-03-20", "2000");
-    await b.ship(box, "2026-03-28");
-    await b.close("2026-03");
-    await unshipContainer(b.q, { shipmentId: box, createdBy: "test" });
-    // The month it left in is closed, so the form offers the first open day.
-    assert.deepEqual(await daysToOffer(b.q, box), { ship: "2026-04-01", invoice: "2026-04-01" });
-    await replacePackLines(b.q, box, [{ packSizeKg: "5", bags: 220, unitPrice: "5" }]);
-    await b.ship(box, "2026-04-10");
-    assert.deepEqual(await daysToOffer(b.q, box), { ship: "2026-04-10", invoice: "2026-04-10" });
-    await b.invoice(box, "2026-04-12", "18");
-    // 1,100 kg: 19,800 − 11,000 of charcoal − 2,000 of freight.
-    assert.deepEqual(await own(b, "2026-04"), [6_800_00n, 0n]);
-    assert.deepEqual(await own(b, "2026-03"), [0n, 0n]);
-    await assertBooksSurviveBackup(b.q);
+  it("is this month's own work when its invoice is of this month, also on the first day", async () => {
+    for (const invoiced of ["", "2026-04-01"]) {
+      for (const left of ["2026-03-28", "2026-04-10"]) {
+        const b = await books();
+        const box = await b.container();
+        await b.cost(box, "2026-03-20", "2000");
+        await b.ship(box, "2026-03-28");
+        await b.close("2026-03");
+        if (invoiced) await b.invoice(box, invoiced, "18");
+        await unshipContainer(b.q, { shipmentId: box, createdBy: "test" });
+        // It keeps its day, because the counts since then saw that it was gone. An invoice of a closed month would be new.
+        assert.deepEqual(await daysToOffer(b.q, box), { ship: "2026-03-28", invoice: "2026-04-01" });
+        await replacePackLines(b.q, box, [{ packSizeKg: "5", bags: 220, unitPrice: "5" }]);
+        await b.ship(box, left);
+        const offer = await daysToOffer(b.q, box);
+        assert.deepEqual(offer, { ship: left, invoice: left < "2026-04-01" ? "2026-04-01" : left });
+        if (!invoiced) await assertRefused(b.q, () => b.invoice(box, "2026-03-29", "18"), "PERIOD_HARD_CLOSED");
+        await b.invoice(box, offer.invoice!, "18");
+        // 1,100 kg: 19,800 − 11,000 of charcoal − 2,000 of freight.
+        assert.deepEqual(await own(b, "2026-04"), [6_800_00n, 0n], `${invoiced} ${left}`);
+        assert.deepEqual(await own(b, "2026-03"), [0n, 0n]);
+        await assertBooksSurviveBackup(b.q);
+      }
+    }
   });
 
   it("stays the work of its old month with the days the forms offer, and moves with other days", async () => {

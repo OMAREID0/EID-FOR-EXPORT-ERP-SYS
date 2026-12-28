@@ -288,7 +288,7 @@ export const MESSAGES: readonly (readonly [en: string, ar: string])[] = [
   ["{} of these bags were already used.", "استُخدم {1} من هذه الأكياس بالفعل."],
   ["{} of these bags were already used. Keep the number {} and correct the amount instead: the cost is right then.", "استُخدم {1} من هذه الأكياس بالفعل. اترك العدد {2} وصحح المبلغ بدلًا من ذلك، فتصبح التكلفة صحيحة."],
   ["{} tons are missing. Type today's kiln loads first, then the count.", "ينقص {1} طن. اكتب تعبئة الغرف اليوم أولًا ثم الجرد."],
-  ["{} tons of it were already used by {}. Keep the {} kg and type the price {} instead: the cost is right then. When a load is wrong too, cancel that load first.", "استُخدم منه {1} طن بالفعل في: {2}. اترك الوزن {3} كجم واكتب السعر {4} بدلًا من ذلك، فتصبح التكلفة صحيحة. وإذا كان التحميل خطأ أيضًا فألغِ ذلك التحميل أولًا."],
+  ["{} tons of it were already used by {}. Keep the {} kg and type the price {} instead: the cost is right then. When a load is wrong too, correct that load first.", "استُخدم منه {1} طن بالفعل في: {2}. اترك الوزن {3} كجم واكتب السعر {4} بدلًا من ذلك، فتصبح التكلفة صحيحة. وإذا كانت تعبئة الغرفة خطأ أيضًا فصحّحها أولًا."],
   ["{} would end {} EGP below zero.", "{1} ستصبح أقل من صفر بمقدار {2} ج.م."],
   // The first day of the books.
   ["There is no worker named {}. Add him with his day rate first.", "لا يوجد عامل باسم {1}. أضفه بيوميته أولًا."],

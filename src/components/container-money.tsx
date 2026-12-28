@@ -1,5 +1,5 @@
 /** The money of a container: what it cost, its invoice, what the customer paid, rebates, and its profit. */
-import { CorrectNote, PackingPicker, type PackingRow, PayField, RowActions, SupplierField, packingUses, sayCounts, useSave } from "@/components/form-kit";
+import { CorrectNote, PackingPicker, type PackingRow, PayField, RowActions, SupplierField, packingRows, packingUses, sayCounts, useSave } from "@/components/form-kit";
 import { usePlant } from "@/components/plant-state";
 import { Button, Card, DateInput, Field, Input, Money, Select, nonce, todayISO } from "@/components/ui";
 import { type PayMethod, methodName, walletName, walletOptions } from "@/components/wallet-options";
@@ -65,6 +65,7 @@ const Line = ({ name, children, strong }: { name: string; children: ReactNode; s
 export function CostsCard({ doc, onReload }: { doc: Doc; onReload: Reload }) {
   const { tr, allow } = usePlant();
   const form = useRowForm<Cost>();
+  const bags = useRowForm<Cost>();
   const open = doc.ship.status !== "Void" && allow("expenses");
   if (!open && !doc.costs.length) return null;
   return (
@@ -98,7 +99,7 @@ export function CostsCard({ doc, onReload }: { doc: Doc; onReload: Reload }) {
                       kind="ContainerCost"
                       id={c.id}
                       replaces={c.replaces_id}
-                      onCorrect={c.payment_method === "Stock" ? undefined : () => form.open(c)}
+                      onCorrect={() => (c.payment_method === "Stock" ? bags : form).open(c)}
                       onDone={onReload}
                     />
                   ) : null}
@@ -121,7 +122,16 @@ export function CostsCard({ doc, onReload }: { doc: Doc; onReload: Reload }) {
               await onReload();
             }}
           />
-          <BagsForm shipmentId={doc.ship.id} onDone={onReload} />
+          <BagsForm
+            key={bags.key}
+            shipmentId={doc.ship.id}
+            correct={bags.row}
+            onBack={() => bags.open(null)}
+            onDone={async () => {
+              bags.open(null);
+              await onReload();
+            }}
+          />
         </>
       ) : null}
     </Card>
@@ -178,10 +188,10 @@ function CostForm({ shipmentId, clientNonce, correct, onBack, onDone }: FormProp
 }
 
 /** Empty bags taken from stock for this container. */
-function BagsForm({ shipmentId, onDone }: { shipmentId: number; onDone: Reload }) {
+function BagsForm({ shipmentId, correct, onBack, onDone }: Omit<FormProps<Cost>, "clientNonce">) {
   const { tr } = usePlant();
   const { busy, save } = useSave();
-  const [rows, setRows] = useState<PackingRow[]>([]);
+  const [rows, setRows] = useState<PackingRow[]>(() => packingRows(correct?.packing));
   return (
     <form
       className="form-grid mt-4"
@@ -189,19 +199,21 @@ function BagsForm({ shipmentId, onDone }: { shipmentId: number; onDone: Reload }
         e.preventDefault();
         const docDate = String(new FormData(e.currentTarget).get("docDate"));
         void save(async () => {
-          const { counts } = await saveContainerPacking({ data: { shipmentId, docDate, uses: packingUses(rows) } });
+          const { counts } = await saveContainerPacking({
+            data: { shipmentId, docDate, uses: packingUses(rows), notes: correct?.notes, corrects: correct?.id },
+          });
           toast.success(tr("success"));
           sayCounts(tr, counts);
-          setRows([]);
           await onDone();
         });
       }}
     >
+      <CorrectNote show={correct != null} />
       <PackingPicker rows={rows} onChange={setRows} />
-      {rows.length ? (
+      {rows.length || correct ? (
         <>
-          <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={todayISO()} /></Field>
-          <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
+          <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={correct?.doc_date ?? todayISO()} /></Field>
+          <FormEnd busy={busy} correcting={correct != null} onBack={onBack} label={tr("confirm")} />
         </>
       ) : null}
     </form>

@@ -2,7 +2,7 @@
  * eid erp desktop shell.
  * Window + local API on 127.0.0.1 only. Data stays in AppData or .\data.
  */
-import { app, BrowserWindow, dialog, ipcMain, Menu, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, session, shell } from "electron";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { request } from "node:http";
@@ -467,8 +467,6 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      // It would fetch a word list from the internet, and mark names as wrong.
-      spellcheck: false,
     },
   });
   mainWindow.setMenuBarVisibility(false);
@@ -548,6 +546,8 @@ if (!gotLock) {
       app.quit();
       return;
     }
+    // The spell checker would fetch a word list from the internet, and mark names as wrong.
+    session.defaultSession.setSpellCheckerLanguages([]);
     try {
       await createWindow();
       if (await openBooks()) {

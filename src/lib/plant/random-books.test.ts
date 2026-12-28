@@ -613,15 +613,18 @@ async function assertExact(w: World, step: string) {
 
 /** What the store holds of everything that was counted, and by how much the last count of it is off. */
 async function countsNow(w: World) {
-  const stock = new Map((await w.q<{ key: string; held: number }>(
-    `select 'wood:' || wood_type_id || ':0' as key, sum(tons_remaining)::float8 as held from wood_lots group by wood_type_id
-     union all select 'charcoal:' || grade_id || ':' || bag_weight_kg, sum(bags_remaining)::float8 from charcoal_lots group by grade_id, bag_weight_kg
-     union all select 'bags:' || id || ':0', quantity::float8 from packing_items`,
-  )).map((s) => [s.key, s.held]));
-  const last = new Map<string, { day: string; gap: number; held: number; open: boolean }>();
+  const stock = new Map((await w.q<{ key: string; held: number; ready: number }>(
+    `select 'wood:' || wood_type_id || ':0' as key, sum(tons_remaining)::float8 as held,
+            coalesce(sum(tons_remaining) filter (where stage = 'Ready'), 0)::float8 as ready from wood_lots group by wood_type_id
+     union all select 'charcoal:' || grade_id || ':' || bag_weight_kg, sum(bags_remaining)::float8, sum(bags_remaining)::float8
+                 from charcoal_lots group by grade_id, bag_weight_kg
+     union all select 'bags:' || id || ':0', quantity::float8, quantity::float8 from packing_items`,
+  )).map((s) => [s.key, s]));
+  const last = new Map<string, { day: string; gap: number; held: number; ready: number; open: boolean }>();
   for (const c of await countDays(w.q)) {
     const key = `${c.what}:${c.id}:${c.kg}`;
-    last.set(key, { day: c.day, gap: Number(c.gap) / 10_000, held: stock.get(key) ?? 0, open: c.runsOpen > 0 });
+    const { held, ready } = stock.get(key) ?? { held: 0, ready: 0 };
+    last.set(key, { day: c.day, gap: Number(c.gap) / 10_000, held, ready, open: c.runsOpen > 0 });
   }
   return last;
 }
@@ -644,8 +647,8 @@ async function assertCountsFollow(
     if (!was || (!oneDay && now.day !== LAST_DAY)) continue;
     const moved = !oneDay || docDate <= now.day ? now.held - was.held : 0;
     assert.equal((now.gap - was.gap).toFixed(4), moved.toFixed(4), `${step} on ${docDate}: ${key}, counted on ${now.day}`);
-    // More was used since the count than he saw then.
-    if (now.gap > 0 && now.gap !== was.gap && !now.open) assert.ok(now.held <= was.held, `${step}: ${key} did not fit, and there is enough in the store`);
+    // More was used since the count than he saw then. A kiln does not burn wood that is still drying.
+    if (now.gap > 0 && now.gap !== was.gap && !now.open) assert.ok(now.ready <= was.ready, `${step}: ${key} did not fit, and there is enough in the store`);
   }
 }
 

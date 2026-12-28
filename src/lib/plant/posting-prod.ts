@@ -167,15 +167,28 @@ async function chooseWood(q: Q, args: Load) {
   };
 }
 
-/** Puts it in the kiln. `postedOn` is another day than the day of the load when that month is closed. */
-async function putWoodIn(q: Q, batchId: number, wood: Awaited<ReturnType<typeof chooseWood>>, args: Load & { postedOn: string }) {
+/** The first count of a species ($1) on a day or after it. */
+const countSince = (day: string) =>
+  `(select id from wood_settlements where wood_type_id = $1 and doc_date >= ${day}::date order by doc_date, id desc limit 1)`;
+
+/**
+ * Puts it in the kiln. `postedOn` is another day than the day of the load when that month is closed.
+ * `had` is what the load was before, when this puts it right.
+ */
+async function putWoodIn(
+  q: Q,
+  batchId: number,
+  wood: Awaited<ReturnType<typeof chooseWood>>,
+  args: Load & { postedOn: string; had?: { day: string; tons: Map<number, string> } },
+) {
   for (const load of wood.loads) {
-    // The first count since that day knew that this wood was going to be loaded.
+    // The first count since that day knew that this wood was going to be loaded. It waits for less
+    // now, but not for the part that was typed already.
     await q(
-      `update wood_settlements set tons_waiting = greatest(tons_waiting - $3::numeric, 0)
-        where tons_waiting > 0 and id = (select id from wood_settlements where wood_type_id = $1 and doc_date >= $2::date
-                                          order by doc_date, id desc limit 1)`,
-      [load.woodTypeId, args.startDocDate, formatTons(load.need)],
+      `update wood_settlements
+          set tons_waiting = greatest(tons_waiting - greatest($3::numeric - case when id = ${countSince("$4")} then $5::numeric else 0 end, 0), 0)
+        where tons_waiting > 0 and id = ${countSince("$2")}`,
+      [load.woodTypeId, args.startDocDate, formatTons(load.need), args.had?.day ?? null, args.had?.tons.get(load.woodTypeId) ?? "0"],
     );
     await q(`insert into batch_species (batch_id, wood_type_id, tons, wood_cost) values ($1,$2,$3,$4)`, [
       batchId,
@@ -300,6 +313,11 @@ export async function correctLoad(q: Q, args: Load & { batchId: number; chamberI
   if (next?.day && args.startDocDate > next.day.slice(0, 10)) {
     throw new PlantError("INVALID_DATE", `This would put the step on the wrong side of ${next.day.slice(0, 10)}.`);
   }
+  const from = b.start_doc_date.slice(0, 10);
+  const tonsBefore = await q<{ wood: number; tons: string }>(
+    `select wood_type_id as wood, tons::text as tons from batch_species where batch_id = $1`,
+    [args.batchId],
+  );
   await takeWoodOut(q, args.batchId, b, args.createdBy);
   // A run that was opened again is not in its kiln any more. The next load can be there.
   if (args.chamberId !== b.chamber_id && !b.reopened) {
@@ -314,9 +332,9 @@ export async function correctLoad(q: Q, args: Load & { batchId: number; chamberI
       where id = $1`,
     [args.batchId, args.chamberId, wood.main.woodTypeId, formatTons(wood.total), formatCents(wood.cost), args.startDocDate],
   );
-  await putWoodIn(q, args.batchId, wood, { ...args, postedOn: on.date });
+  const had = { day: from, tons: new Map(tonsBefore.map((s) => [s.wood, s.tons])) };
+  await putWoodIn(q, args.batchId, wood, { ...args, postedOn: on.date, had });
   await q(`update batch_steps set doc_date = $2 where batch_id = $1 and status = 'Loading'`, [args.batchId, args.startDocDate]);
-  const from = b.start_doc_date.slice(0, 10);
   await shareLineWages(q, { from: from < args.startDocDate ? from : args.startDocDate, createdBy: args.createdBy });
   const { species, chamberId, startDocDate } = args;
   await audit(q, args.createdBy, "ProductionBatch", args.batchId, "Correct", b, { species, chamberId, startDocDate });
@@ -559,8 +577,6 @@ type BatchRow = {
   end_doc_date: string | null;
   /** Finished once and opened again to put it right. */
   reopened: boolean;
-  /** Set while it is open again: the date of the closed month it was finished in. */
-  corrects_on: string | null;
   /** Set while it is open again: the empty bags it was packed in. */
   packed_in: PackingUse[] | null;
 };
@@ -570,18 +586,24 @@ function loadBatch(q: Q, batchId: number) {
     q,
     `select status, chamber_id, start_doc_date::text as start_doc_date, wood_consumed_tons, fifo_wood_cost,
             total_direct_cost, total_batch_cost, total_bags_produced, bag_weight_kg, average_bag_kg,
-            end_doc_date::text as end_doc_date, reopened, corrects_on::text as corrects_on, packed_in
+            end_doc_date::text as end_doc_date, reopened, packed_in
        from production_batches where id = $1`,
     [batchId],
   );
 }
 
 /**
- * The day the finish of a run is posted. A run of a closed month that was opened again may keep
- * its old date: it posts on the first day of the oldest open month, as a correction.
+ * The day the finish of a run is posted. A run that was opened again may keep its old day when that
+ * month is closed by now: it posts on the first day of the oldest open month, as a correction.
  */
-async function finishDay(q: Q, b: BatchRow, date: string) {
-  return b.corrects_on ? correctionDay(q, date) : { date, correctsOn: null };
+async function finishDay(q: Q, batchId: number, date: string) {
+  const [before] = await q<{ day: string }>(
+    `select coalesce(corrects_on, doc_date)::text as day from internal_moves
+      where batch_id = $1 and kind in ('HandOver', 'Reopen') and bags <> 0 order by id desc limit 1`,
+    [batchId],
+  );
+  const held = before && (await correctionDay(q, before.day.slice(0, 10))).correctsOn;
+  return held ? correctionDay(q, date) : { date, correctsOn: null };
 }
 
 type SpeciesPlan = {
@@ -876,7 +898,7 @@ export async function finishBatch(
     endDocDate: args.endDocDate,
   });
   await advanceBatchToUnloading(q, args.batchId, args.closedBy);
-  const day = await finishDay(q, b, args.endDocDate);
+  const day = await finishDay(q, args.batchId, args.endDocDate);
   await withSetting(q, "app.corrects_on", day.correctsOn ?? "", () =>
     packRun(q, { batchId: args.batchId, uses: args.packing ?? [], docDate: day.date, createdBy: args.closedBy }),
   );
@@ -991,7 +1013,7 @@ export async function closeBatch(
   }
 
   const cpb = costPerBag6(plan.total, bags);
-  const day = await finishDay(q, b, args.endDocDate);
+  const day = await finishDay(q, args.batchId, args.endDocDate);
   await withSetting(q, "app.corrects_on", day.correctsOn ?? "", async () => {
     if (plan.overhead !== 0n) {
       await q(
@@ -1069,7 +1091,6 @@ export async function closeBatch(
           accept_abnormal_yield = $8,
           overhead_rate = $9,
           reopened = false,
-          corrects_on = null,
           packed_in = null,
           end_doc_date = $10,
           closed_at = now(),
@@ -1166,7 +1187,6 @@ export async function reopenBatch(
     sourceType: "BatchReopen", sourceId: args.batchId, docDate: day.date, createdBy: args.userId, reason: args.reason,
   });
   await withSetting(q, "app.corrects_on", heldFor ?? "", () => takeRunBack(q, args, b, day.date));
-  await q(`update production_batches set corrects_on = $2 where id = $1`, [args.batchId, heldFor]);
   await audit(q, args.userId, "ProductionBatch", args.batchId, "Reopen", b, { status: "Unloading" }, args.reason);
 }
 

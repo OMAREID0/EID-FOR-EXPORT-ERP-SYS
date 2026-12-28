@@ -14,13 +14,17 @@ import {
   buyPacking,
   cancelDocument,
   correctCharcoalPurchase,
+  correctLoad,
   correctPacking,
+  correctPlain,
   correctSale,
   correctSorting,
   countCharcoal,
   countPacking,
   createContainer,
+  daysToOffer,
   finishBatch,
+  packContainerBags,
   postCharcoalPurchase,
   postSale,
   postSortingOrder,
@@ -29,6 +33,7 @@ import {
   previewContainerTake,
   previewWoodConsume,
   reopenBatch,
+  replacePackLines,
   savePackingItem,
   settleWoodPile,
   shipContainer,
@@ -85,6 +90,9 @@ async function books() {
       (await keep(() => startLine(q, { chamberIds: [kiln], species: [{ woodTypeId: lemon, tons }], startDocDate: on(day), createdBy: "test" }))).ids[0]!,
     finish: (batchId: number, day: number, totalBags: number, sacks = 0) =>
       keep(() => finishBatch(q, { batchId, totalBags, bagTypeId: bag, endDocDate: on(day), closedBy: "test", packing: pack(sacks) })),
+    /** The load of a run was typed wrong. */
+    load: (batchId: number, day: number, tons: string, chamberId: number) =>
+      keep(() => correctLoad(q, { batchId, chamberId, species: [{ woodTypeId: lemon, tons }], startDocDate: on(day), createdBy: "test" })),
     reopen: (batchId: number) => keep(async () => ((await reopenBatch(q, { batchId, reason: "Typed wrong", userId: "test" })), {})),
     sold: (day: number, quantityBags: number, sacks = 0, gradeId = guava) => ({
       ...by, docDate: on(day), customerId, gradeId, bagWeightKg: "20", quantityBags, unitPrice: "300", amountPaid: "0",
@@ -202,6 +210,31 @@ const STORIES: Record<string, (b: Books, right: boolean) => Promise<unknown>> = 
     await (right ? b.countWood(10, "7") : b.countWood(10, "7", "3"));
     if (!right) await b.burn(9, "3");
   },
+  "a load whose kiln was typed wrong, while the count waits for another one": async (b, right) => {
+    await b.truck(2, "20");
+    await b.countWood(10, "12", "8");
+    const run = await b.burn(10, "3", right ? 1 : 2);
+    if (!right) await b.load(run, 10, "3", 1);
+    assert.deepEqual((await oldCounts(b.q)).map((c) => [c.toLoad, c.gap]), [[50000n, 0n]]);
+    await b.burn(10, "5", 3);
+  },
+  "two kilns opened again at once to correct their loads, when the charcoal of both was counted": async (b, right) => {
+    await b.truck(2, "30");
+    const tons = right ? "9" : "10";
+    const march = await b.burn(3, tons, 1);
+    await b.finish(march, 8, 60);
+    await b.countBags(31, "55", b.made);
+    const april = await b.burn(33, tons, 2);
+    await b.finish(april, 40, 60);
+    await b.countBags(50, "108", b.made);
+    if (right) return;
+    await b.reopen(march);
+    await b.reopen(april);
+    await b.load(march, 3, "9", 1);
+    await b.load(april, 33, "9", 2);
+    await b.finish(march, 8, 60);
+    await b.finish(april, 40, 60);
+  },
   "a sale typed late while a run is open again": async (b, right) => {
     await b.truck(2, "20");
     await b.finish(await b.burn(3, "10"), 8, 60);
@@ -293,6 +326,48 @@ const STORIES: Record<string, (b: Books, right: boolean) => Promise<unknown>> = 
     await b.buySacks(30, 100, 9);
     await b.sell(33, 10, 60);
     if (!right) await late();
+  },
+  "a kiln and a container that were taken back, and not finished when their month was closed": async (b, right) => {
+    await b.truck(2, "10");
+    const run = await b.burn(3, "10");
+    await b.finish(run, 10, right ? 90 : 95);
+    await b.sort(3, (await b.buy(2, 100)).id, 100);
+    const box = await b.container(4, right ? 190 : 200);
+    await b.ship(box, 30);
+    await b.countBags(31, "88", b.made);
+    await b.countBags(31, "440", b.lump);
+    if (!right) {
+      await b.reopen(run);
+      await b.unship(box);
+      await replacePackLines(b.q, box, b.lines(190));
+    }
+    await b.closeMarch();
+    if (right) return;
+    await b.finish(run, 10, 90);
+    await b.ship(box, 30);
+  },
+  "a container without an invoice, with too many bags, taken back after its month was closed": async (b, right) => {
+    const { id } = await b.buy(2, 200);
+    await b.sort(3, id, 100);
+    const box = await b.container(4, right ? 190 : 200);
+    await b.ship(box, 30);
+    await b.countBags(31, "450", b.lump);
+    await b.closeMarch();
+    await b.sort(35, id, 100);
+    if (right) return;
+    await b.unship(box);
+    await replacePackLines(b.q, box, b.lines(190));
+    assert.equal((await daysToOffer(b.q, box)).ship, on(30));
+    await b.ship(box, 30);
+  },
+  "empty bags of a container, more than there were, put right after the month was closed": async (b, right) => {
+    await b.buySacks(2, 100);
+    const box = await b.container(4, 10);
+    const used = (quantity: number) => ({ ...by, shipmentId: box, docDate: on(30), uses: b.pack(quantity) });
+    const { id } = await b.keep(() => packContainerBags(b.q, used(right ? 50 : 60)));
+    await b.countSacks(31, 50);
+    await b.closeMarch();
+    if (!right) await b.keep(() => correctPlain(b.q, "ContainerCost", id, used(50), packContainerBags));
   },
   "empty bags of the first day, ten times too many, used and counted": async (b, right) => {
     await b.firstDay(sacksHad(right ? "100" : "1000"));

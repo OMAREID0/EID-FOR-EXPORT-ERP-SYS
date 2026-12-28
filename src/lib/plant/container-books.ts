@@ -31,7 +31,7 @@ export type Container = {
   currency: Currency;
   costHeld: boolean;
   shipDate: string | null;
-  /** The date of a closed month being put right, after its invoice was taken back. */
+  /** The day of a closed month being put right, after the container or its invoice was taken back. */
   correctsOn: string | null;
   invoice: ContainerInvoice | null;
 };

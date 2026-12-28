@@ -93,7 +93,7 @@ Rarely the stock of today is too small for the difference. The count does not fi
 
 **What was used stays used.** A kiln keeps the trucks that it took its wood from, also when an older truck is typed late. When a truck brought less, came later or was another kind, the kiln gets the rest from the next truck, or a count since then has found it. Only when neither can give it is the correction refused. Bags of charcoal that were sold or sorted stay with their own purchase, so fewer bags than that, another kind, or a later day is refused. The refusal names the price that gives the right cost on the number that was typed. Empty bags have one average price: a document typed late pays the average of its own day, and the ones after it are priced again.
 
-**A load that is put right keeps its run:** the number, the steps, the wages and the costs. A finished run is opened again first. In a closed month a load and a sorting order also keep their day. Do not cancel one and type it again in the next month, because it would come after the counts then.
+**A load that is put right keeps its run:** the number, the steps, the wages and the costs. A finished run is opened again first. In a closed month a load, a finished run, a sorting order, a container that left and its empty bags also keep their day. Do not cancel one and type it again in the next month, because it would come after the counts then.
 
 A document of a closed month is taken back and posted again on the first day of the oldest open month. Its profit is shown apart as a correction, with its tax, and does not change the markup of that month.
 

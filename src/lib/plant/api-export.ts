@@ -518,9 +518,14 @@ export const getContainer = createServerFn({ method: "GET" })
         worker: string | null;
         notes: string;
         replaces_id: number | null;
+        /** Empty bags from the stock. */
+        packing: { itemId: number; quantity: number }[] | null;
       }>(
         `select c.id, c.kind, ${paperDay("ContainerCost", "c")}::text as doc_date, c.amount::text as amount, c.payment_method, c.supplier_id,
-                s.name as supplier, w.name as worker, c.notes, c.replaces_id
+                s.name as supplier, w.name as worker, c.notes, c.replaces_id,
+                (select json_agg(m) from (
+                   select item_id as "itemId", -sum(quantity)::int as quantity from packing_moves
+                    where source_type = 'ContainerCost' and source_id = c.id group by item_id having sum(quantity) < 0 order by item_id) m) as packing
            from export_container_costs c
            left join suppliers s on s.id = c.supplier_id
            left join daily_labor_logs l on l.id = c.labor_log_id

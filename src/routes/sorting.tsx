@@ -147,6 +147,8 @@ function SortForm({ lots, order, onDone }: { lots: Lot[]; order: Order | null; o
   const expected = lots.reduce((sum, l) => sum + number(taken[l.id] ?? "") * Number(l.average_kg), 0);
   const scale = SORTED_GRADES.reduce((sum, code) => sum + number(kilos[code]), 0);
   const off = expected > 0 && scale > 0 && Math.abs(scale - expected) > expected * 0.05;
+  // An empty lot is offered up to the day of the count that missed its bags.
+  const offered = lots.filter((l) => l.bags > 0 || taken[l.id] || (l.missed_on != null && docDate <= l.missed_on.slice(0, 10)));
   if (!lots.length) return <p className="text-sm text-ink-soft">{tr("noRawBags")}</p>;
   return (
     <form
@@ -186,7 +188,7 @@ function SortForm({ lots, order, onDone }: { lots: Lot[]; order: Order | null; o
             </tr>
           </thead>
           <tbody>
-            {lots.map((l) => (
+            {offered.map((l) => (
               <tr key={l.id} className="border-t border-line">
                 <td>{l.id}<p className="text-xs text-ink-faint">{l.made_on.slice(0, 10)}</p></td>
                 <td>
@@ -208,6 +210,7 @@ function SortForm({ lots, order, onDone }: { lots: Lot[]; order: Order | null; o
             ))}
           </tbody>
         </table>
+        {offered.length ? null : <p className="mt-3 text-sm text-ink-soft">{tr("noRawBags")}</p>}
       </div>
       <p className="span-all mt-2 text-sm font-medium">{tr("scaleKg")}</p>
       {SORTED_GRADES.map((code) => (

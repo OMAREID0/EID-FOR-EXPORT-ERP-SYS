@@ -273,7 +273,7 @@ async function deliveryLots(q: Q, deliveryId: number): Promise<WoodLot[]> {
 /** All the wood there was is burned, and more than that. The right cost on the weight in the books is right too. */
 const moreWasUsed = (used: bigint, users: string, keep: { tons: bigint; cost: Cents }) => {
   const price = perTonToKgPrice(formatCents(divAway(keep.cost * 10_000n, keep.tons)));
-  return `${Number(formatTons(used))} tons of it were already used by ${users}. Keep the ${Number(formatKg(tonsToKg(keep.tons)))} kg and type the price ${price} instead: the cost is right then. When a load is wrong too, cancel that load first.`;
+  return `${Number(formatTons(used))} tons of it were already used by ${users}. Keep the ${Number(formatKg(tonsToKg(keep.tons)))} kg and type the price ${price} instead: the cost is right then. When a load is wrong too, correct that load first.`;
 };
 const moreBagsWereUsed = (used: bigint, users: string, keep: { bags: bigint; cost: Cents }) => {
   const price = trimTrailingZeros(formatPrice(divAway(keep.cost * 1_000_000n, keep.bags)));
