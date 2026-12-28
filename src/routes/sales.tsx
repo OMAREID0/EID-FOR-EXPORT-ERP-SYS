@@ -61,8 +61,8 @@ function SalesInner() {
         {(data?.balances ?? []).map((b) => (
           <Card key={b.id}>
             <p className="text-sm text-ink-soft">{b.name}</p>
-            <p className="font-display text-2xl"><Money value={b.balance} /></p>
-            <p className="text-xs text-ink-faint">{tr("balance")}</p>
+            <p className="font-display text-2xl"><Money value={b.balance.replace("-", "")} /></p>
+            <p className="text-xs text-ink-faint">{tr(b.balance.startsWith("-") ? "paidAhead" : "balance")}</p>
           </Card>
         ))}
       </CardGrid>
@@ -201,6 +201,7 @@ function ReceiptForm({ correct, onDone }: { correct?: Receipt; onDone: () => voi
               amount: String(fd.get("amount")),
               paymentMethod: String(fd.get("paymentMethod")) as CashMethod,
               notes: String(fd.get("notes") ?? ""),
+              advance: fd.get("advance") === "on",
               clientNonce,
               corrects: correct?.id,
             },
@@ -222,6 +223,7 @@ function ReceiptForm({ correct, onDone }: { correct?: Receipt; onDone: () => voi
         <Select name="paymentMethod" defaultValue={correct?.payment_method ?? "CashVault"}>{methodOptions(tr)}</Select>
       </Field>
       <Field label={tr("notes")}><Input name="notes" defaultValue={correct?.notes} /></Field>
+      <label className="span-all flex items-center gap-2 text-sm"><input type="checkbox" name="advance" />{tr("advanceToo")}</label>
       <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
     </form>
   );

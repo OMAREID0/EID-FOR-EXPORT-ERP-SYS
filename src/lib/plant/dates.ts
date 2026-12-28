@@ -12,6 +12,8 @@ export function daysBefore(iso: string, days: number): string {
   return d.toISOString().slice(0, 10);
 }
 
+export const laterOf = (a: string, b: string) => (a > b ? a : b);
+
 export function addYearsISO(iso: string, years: number): string {
   const [y, m, d] = iso.split("-").map(Number);
   const targetY = (y ?? 0) + years;

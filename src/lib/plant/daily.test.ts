@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import { companyPnl } from "./company-pnl.ts";
 import { closeDraft, dayFigures, dayLists, dayStatuses, markNoWork, postDay, saveDraft } from "./daily.ts";
 import { answered, type DayBody, type DayRow, type DaySection } from "./day-rows.ts";
+import { customerBalanceCents, supplierBalanceCents } from "./party-balance.ts";
 import { closePeriod } from "./periods.ts";
 import {
   accountBalance,
@@ -10,6 +11,7 @@ import {
   createContainer,
   postExpense,
   postOpening,
+  postSupplierPayment,
   type Q,
   savePackingItem,
   walletBalance,
@@ -215,6 +217,48 @@ describe("posting a whole day", () => {
     assert.match(refused.problems[1]!.text!, /Kiln 3 had no wood in it on 2026-03-10/);
     assert.equal(refused.figures, null);
     assert.deepEqual(await f.q(`select count(*)::int as n from journal_entries`), before);
+  });
+
+  it("takes money above the debt as an advance, from both sides, and says so", async () => {
+    const f = await factory();
+    const day = await f.post({
+      cash: [
+        { what: "supplier", who: f.supplier, amount: "5000", box: "CashVault" },
+        { what: "customer", who: f.shopBuyer, amount: "700", box: "Shop" },
+      ],
+    });
+    assert.deepEqual([day.problems, day.warnings.map((w) => [w.key, w.what])], [[], [["cash1", "advance"], ["cash2", "paidAhead"]]]);
+    assert.deepEqual([await supplierBalanceCents(f.q, Number(f.supplier)), await customerBalanceCents(f.q, Number(f.shopBuyer))], [-5_000_00n, -700_00n]);
+    // What he brings and takes later is taken off it.
+    await f.post({
+      wood: [{ supplier: f.supplier, wood: f.lemon, kg: "8000", price: "1", ageUnit: "NOW" }],
+      cash: [{ what: "supplier", who: f.supplier, amount: "3000", box: "CashVault" }],
+    }, "2026-03-11");
+    assert.equal(await supplierBalanceCents(f.q, Number(f.supplier)), 0n);
+    assert.equal((await companyPnl(f.q, all)).netProfit, 0n);
+    // On its own page he has to say that it is an advance.
+    const pay = { docDate: "2026-03-12", supplierId: Number(f.supplier), amount: "1", paymentMethod: "CashVault" as const, notes: "", createdBy: "test" };
+    await assertRefused(f.q, () => postSupplierPayment(f.q, pay), "INSUFFICIENT_PAYABLE", "Mark it as an advance");
+    await postSupplierPayment(f.q, { ...pay, advance: true });
+    await assertBooksSurviveBackup(f.q);
+  });
+
+  it("says when a count is far from the books, because a loss is booked at once", async () => {
+    const f = await factory();
+    const charcoal = { supplier: f.supplier, bag: f.bag, price: "100", paid: "CreditOnAccount" };
+    const bought = await f.post({
+      charcoal: [{ ...charcoal, grade: f.raw, quantity: "120" }],
+      sacks: [{ supplier: f.supplier, item: f.sack, quantity: "500", total: "6000", paid: "CreditOnAccount" }],
+    });
+    assert.deepEqual(bought.problems, []);
+    const count = async (docDate: string, bags: string, sacks: string) => {
+      const day = await f.post({ counts: [{ what: `store:${f.raw}:20.000`, counted: bags }, { what: `sacks:${f.sack}`, counted: sacks }] }, docDate);
+      assert.deepEqual(day.problems, []);
+      return day.warnings.map((w) => [w.key, w.what, w.text]);
+    };
+    // Up to 5% is normal. A zero that was forgotten is not.
+    assert.deepEqual(await count("2026-03-11", "114", "475"), []);
+    assert.deepEqual(await count("2026-03-12", "12", "4750"), [["counts1", "countGap", "-102"], ["counts2", "countGap", "4275"]]);
   });
 
   it("asks the cash boxes once, at the end of the day", async () => {

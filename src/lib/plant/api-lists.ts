@@ -491,6 +491,7 @@ export const listDust = createServerFn({ method: "GET" })
       );
       const sales = await q<{
         id: number;
+        paper_number: number;
         doc_date: string;
         customer_id: number;
         customer: string;
@@ -504,7 +505,7 @@ export const listDust = createServerFn({ method: "GET" })
         payment_method: PaymentMethod;
         replaces_id: number | null;
       }>(
-        `select st.id, ${paperDay("Sale", "st")}::text as doc_date, st.customer_id, c.name as customer,
+        `select st.id, plant_paper_number('Sale', st.id) as paper_number, ${paperDay("Sale", "st")}::text as doc_date, st.customer_id, c.name as customer,
                 st.bag_weight_kg::text as bag_weight_kg, st.quantity_bags::float8 as quantity_bags,
                 trim_scale(st.unit_price)::text as unit_price, st.revenue, st.amount_paid,
                 coalesce(p.amount, 0)::text as paid_with_sale, p.wallet as paid_wallet, st.payment_method, st.replaces_id

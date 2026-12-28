@@ -3,10 +3,11 @@ import { authMiddleware } from "@/lib/auth/middleware";
 import { z } from "zod";
 import { dashboardViews } from "./dashboard";
 import { localTodayISO } from "./dates";
-import { audit, ensureStaff, type Json, requireRole } from "./posting";
+import { audit, ensureStaff, type Json, requireRole, walletBalance } from "./posting";
 import { rateOn } from "./rates";
-import { bookOpenMonths, closedMonths, monthFigures, openMonths } from "./month-close";
+import { bookOpenMonths, closedMonths, monthFigures } from "./month-close";
 import { openingState } from "./opening-stock";
+import { openMonths } from "./periods";
 import { getQ, withTx, withTxIf } from "./tx";
 import { formatCents, parseCents } from "./decimal";
 import { PlantError } from "./errors";
@@ -127,12 +128,16 @@ export const getDashboard = createServerFn({ method: "GET" })
       // Open months are shown as if they closed today, with their depreciation and tax. Nothing is saved.
       const views = await withTxIf(
         async (trial) => {
+          // As on the Treasury page: a count puts its difference in the books when the month closes.
+          const vault = formatCents(await walletBalance(trial, "Vault"));
           await bookOpenMonths(trial);
           const open = await openMonths(trial, today);
           const now = open.at(-1);
           const [closed] = await closedMonths(trial);
+          const views = await dashboardViews(trial, { year: data.year, month: data.month }, data.seriesYear);
           return {
-            ...(await dashboardViews(trial, { year: data.year, month: data.month }, data.seriesYear)),
+            ...views,
+            stats: { ...views.stats, vault },
             now: now ? { code: now.code, figures: await monthFigures(trial, now) } : null,
             waiting: open.filter((m) => m.to < today).map((m) => m.code),
             lastClosed: closed ? { code: closed.code, markup: closed.figures.markup } : null,

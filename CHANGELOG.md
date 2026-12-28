@@ -2,6 +2,23 @@
 
 The program: [README.md](README.md). On the factory PC: [DESKTOP_README.md](DESKTOP_README.md). The books: [DOCS.md](DOCS.md).
 
+## 11.1.0 — 2026-12-28 — nothing hides a loss
+
+A review of every decision in the program found ways in which a bad month could look good.
+
+- **Cash that is missing is a cost.** The last count of each box in a month stands: what is still missing or too much when the month closes goes in its profit. Home shows it as soon as he counts. Before, it stayed in the profit for good.
+- **An export rebate does not hide a losing month.** It is profit when its money arrives, on its own line and after its own tax, outside the percent of that month.
+- **The percent of three months and of the year counts everything,** also mistakes of closed months that were put right later. Before, they were in no percent at all.
+- **The overhead price is compared with what was really spent.** When the kilns were charged more, the profit looks too high, and the list for closing a month says so. It also gives the price that fits the last three months, with one button to use it.
+- **The list for closing a month asks for what is easily forgotten:** days with work and without wages, a cost that came in both months before, containers with an invoice and without their costs, cash and charcoal that were not counted.
+- **Money in advance** for a supplier, or from a local customer, can be typed. The day page says that it is an advance.
+- **A count of charcoal or empty bags** that is more than 5% away from the books gives a warning, like wood.
+- **Kilns with two woods** are left out of the report of yields, because their bags are shared by tons.
+- **Finished kiln runs of every month** are on the Chambers page, so an old one can be opened again. It showed only the last 60.
+- **An invoice of the Dust page** keeps its number when it is corrected, like the others.
+- **Reports of a part of a month** say that the machines and the tax stand on its last day.
+- **The page of the first day** says to try two or three old kiln runs first.
+
 ## 11.0.0 — 2026-12-28 — the first day, and the program for the factory PC
 
 - **The first day of the books.** One page for what the factory had: money, debts, wood with its age, kilns that are full, charcoal, empty bags, machines and cars. It stands against the opening balances, so it is never profit. New names of suppliers and customers are added by themselves. Until the first month is closed a line can be added or taken back, and money, debts, wood, charcoal and empty bags can be corrected although some of it was used since. Days before the first day are locked.

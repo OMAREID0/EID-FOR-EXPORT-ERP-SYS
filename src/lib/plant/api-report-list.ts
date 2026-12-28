@@ -3,13 +3,15 @@ import { authMiddleware } from "@/lib/auth/middleware";
 import { z } from "zod";
 import { actor, boot, fail } from "./api-shared";
 import { centerPnl } from "./center-pnl";
-import { monthlyMarkup } from "./company-pnl";
+import { markupOf } from "./company-pnl";
+import { daysBefore, localTodayISO } from "./dates";
 import { formatCents } from "./decimal";
 import { PlantError } from "./errors";
 import { can } from "./rbac";
 import { REPORT_IDS, type ReportId } from "./report-list";
 import { REPORT_RUN, wholeRange } from "./report-queries";
-import { bookOpenMonths, openMonths } from "./month-close";
+import { bookOpenMonths } from "./month-close";
+import { openMonths } from "./periods";
 import type { Q } from "./posting-core";
 import { getQ, withTxIf } from "./tx";
 import { WALLETS } from "./types";
@@ -25,6 +27,11 @@ const withMonthEnd = <T>(work: (q: Q) => Promise<T>) =>
     () => false,
   );
 const anyOpen = async (q: Q, from: string, to: string) => (await openMonths(q, to)).some((m) => m.to >= from);
+/** Reports of what a time cost. Its machines and tax stand on the last day of each month. */
+const COSTS: readonly ReportId[] = ["profit", "spending"];
+/** A month that began with the books, or that still runs, is as whole as it can be. */
+const partOfMonth = (range: { from: string; to: string }, books: { from: string }) =>
+  (range.from > books.from && !range.from.endsWith("-01")) || (range.to < localTodayISO() && !daysBefore(range.to, -1).endsWith("-01"));
 
 const dayZ = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable();
 
@@ -51,7 +58,10 @@ export const getReport = createServerFn({ method: "GET" })
       if (range.from > range.to) throw new PlantError("VALIDATION", "The first date is after the last one.");
       const run = (books: Q) => REPORT_RUN[data.id](books, { ...range, partyId: data.partyId, wallet: data.wallet });
       const open = WITH_MONTH_END.includes(data.id) && (await anyOpen(q, range.from, range.to));
-      return { ...range, open, ...(open ? await withMonthEnd(run) : await run(q)) };
+      const report = open ? await withMonthEnd(run) : await run(q);
+      const notes = [...(open ? ["openMonthsNote" as const] : []), ...(report.notes ?? [])];
+      if (COSTS.includes(data.id) && partOfMonth(range, whole)) notes.push("partMonthNote");
+      return { ...range, ...report, notes };
     } catch (e) {
       fail(e);
     }
@@ -86,7 +96,7 @@ export const getCenterProfit = createServerFn({ method: "GET" })
         admin: formatCents(c.admin),
         internalChange: formatCents(c.internalChange),
         company: formatCents(c.company),
-        markup: monthlyMarkup(c.pnl),
+        markup: markupOf(c.pnl, data),
       };
     } catch (e) {
       fail(e);

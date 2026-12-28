@@ -1,5 +1,6 @@
 import { displayMoney, errorText, isolate } from "@/components/language";
 import { PackingPicker, type PackingRow, PayField, RowActions, SupplierField, packingRows, packingUses, sayCounts, useSave } from "@/components/form-kit";
+import { ListHead } from "@/components/month-choice";
 import { usePlant } from "@/components/plant-state";
 import {
   Button,
@@ -698,18 +699,19 @@ const PART_NAME: Record<CostPart["kind"], DictKey> = {
 export function KilnRuns({ refresh, onReopened }: { refresh: number; onReopened: () => void }) {
   const { tr, lang, allow } = usePlant();
   const [runs, setRuns] = useState<KilnRun[]>([]);
+  const [month, setMonth] = useState("");
   const [open, setOpen] = useState<KilnRun | null>(null);
   const seeCost = allow("seeCost");
   useEffect(() => {
     if (!seeCost) return;
-    void listKilnRuns({ data: { limit: 60 } })
+    void listKilnRuns({ data: { month: month || undefined } })
       .then(setRuns)
       .catch((e) => toast.error(errorText(e)));
-  }, [seeCost, refresh]);
-  if (!seeCost || !runs.length) return null;
+  }, [seeCost, refresh, month]);
+  if (!seeCost || (!runs.length && !month)) return null;
   return (
     <Card className="overflow-x-auto">
-      <h2 className="mb-3 font-medium">{tr("closedRuns")}</h2>
+      <ListHead title={tr("closedRuns")} month={month} onMonth={setMonth} />
       <table className="w-full text-sm">
         <thead className="text-start text-ink-faint">
           <tr>

@@ -5,7 +5,8 @@ import { companyPnl } from "./company-pnl.ts";
 import { containerFigures } from "./container-books.ts";
 import { dashboardViews } from "./dashboard.ts";
 import { customerBalanceCents, customerMoves, supplierBalanceCents } from "./party-balance.ts";
-import { closePeriod } from "./periods.ts";
+import { closeChecks } from "./close-checks.ts";
+import { closePeriod, openMonths } from "./periods.ts";
 import {
   type AssetArgs,
   accountBalance,
@@ -112,6 +113,21 @@ describe("a container and its cost", () => {
     assert.equal(await b.waiting(), 0n);
     assert.equal((await b.figures(box)).profit, 37_000_00n);
     await assertBooksSurviveBackup(b.q);
+  });
+
+  it("is on the list before closing until its costs are there", async () => {
+    const b = await books();
+    const box = await b.container();
+    await b.ship(box);
+    await b.invoice(box);
+    const march = (await openMonths(b.q))[0]!;
+    const open = async () => (await closeChecks(b.q, march)).find((c) => c.item === "containers")!.missing.map((m) => [m.name!.en, m.word]);
+    assert.deepEqual(await open(), [[`#${box}`, "noCostsYet"]]);
+    await b.cost(box, "2026-03-14", "700", "LocalShipping");
+    assert.deepEqual(await open(), [[`#${box}`, "noFreightYet"]]);
+    // A bill that comes in the next month counts there, and ends the question.
+    await b.cost(box, "2026-04-14", "2000");
+    assert.deepEqual(await open(), []);
   });
 
   it("gives the same months whatever is typed first", async () => {
@@ -501,7 +517,8 @@ describe("rebates, transfers and the bank's fee", () => {
     assert.equal((await companyPnl(b.q, all)).revenue, 50_000_00n);
     const rebate = { ...by, docDate: "2026-04-10", shipmentId: box, amount: "850", wallet: "Bank" as const };
     const { id } = await postRebate(b.q, rebate);
-    assert.equal((await companyPnl(b.q, month("2026-04"))).revenue, 850_00n);
+    const april = await companyPnl(b.q, month("2026-04"));
+    assert.deepEqual([april.revenue, april.separate, april.netProfit], [0n, 850_00n, 850_00n]);
     assert.equal((await b.figures(box)).profit, 40_850_00n);
     await correctPlain(b.q, "Rebate", id, { ...rebate, amount: "800" }, postRebate);
     assert.equal(await walletBalance(b.q, "Bank"), 100_800_00n);

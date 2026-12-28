@@ -4,7 +4,9 @@ import { MonthDetails, MonthHeadline, monthName } from "@/components/month-resul
 import { usePlant } from "@/components/plant-state";
 import { AppShell } from "@/components/shell";
 import { Button, Card, confirmAction, Field, Input, Modal, Money, PageHead, PageStack } from "@/components/ui";
-import { getClose, saveClose, saveNoWork } from "@/lib/plant/api";
+import { countedBox, lastCount } from "@/components/wallet-options";
+import { getClose, saveClose, saveNoWork, saveRateValue } from "@/lib/plant/api";
+import { groupThousands } from "@/lib/plant/decimal";
 import type { DictKey } from "@/lib/plant/i18n";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { Check, CircleAlert } from "lucide-react";
@@ -20,13 +22,23 @@ type Missing = Close["checks"][number]["missing"][number];
 const ITEM: Record<Item, { good: DictKey; open: DictKey; to: string }> = {
   days: { good: "ckDays", open: "ckDaysOpen", to: "/daily" },
   drafts: { good: "ckDrafts", open: "ckDraftsOpen", to: "/daily" },
+  wages: { good: "ckWages", open: "ckWagesOpen", to: "/attendance" },
+  usual: { good: "ckUsual", open: "ckUsualOpen", to: "/expenses" },
+  containers: { good: "ckContainers", open: "ckContainersOpen", to: "/export" },
+  cash: { good: "ckCash", open: "ckCashOpen", to: "/treasury" },
   wood: { good: "ckWood", open: "ckWoodOpen", to: "/wood" },
+  charcoal: { good: "ckCharcoal", open: "ckCharcoalOpen", to: "/inventory" },
   counts: { good: "ckCounts", open: "ckCountsOpen", to: "/daily" },
+  overhead: { good: "ckOverhead", open: "ckOverheadOpen", to: "/settings" },
   rates: { good: "ckRates", open: "ckRatesOpen", to: "/settings" },
   assets: { good: "ckAssets", open: "ckAssetsOpen", to: "/assets" },
   runs: { good: "ckRuns", open: "ckRunsOpen", to: "/chambers" },
   checks: { good: "ckChecks", open: "ckChecksOpen", to: "/settings" },
 };
+
+/** These are counted, and the list says when they were counted last. */
+const COUNTED: Item[] = ["wood", "charcoal", "counts"];
+const LIST_OF_DAYS: Item[] = ["days", "drafts", "wages"];
 
 function Page() {
   return (
@@ -59,14 +71,18 @@ function Inner() {
   }, [load]);
   if (!data) return <p className="text-sm text-ink-soft">…</p>;
 
-  const { month, figures } = data;
+  const { month, figures, overhead } = data;
   const name = month ? monthName(lang, month.code) : "";
   const missing = data.checks.filter((c) => c.missing.length);
   const ready = month?.over && missing.every((c) => reasons[c.item]?.trim());
+  const egp = (amount: string) => isolate(groupThousands(amount));
   const say = (m: Missing, item: Item) => {
+    const [amount = "0", other = "0"] = m.amounts ?? [];
+    if (item === "overhead") return tr("overheadMore").replace("{charged}", egp(amount)).replace("{spent}", egp(other));
+    if (item === "containers") return `${isolate(m.name![lang])}: ${tr(m.word!)}`;
+    if (m.wallet) return countedBox(tr, m.wallet, m.day ?? null, amount);
     const what = m.word ? tr(m.word) : m.name ? m.name[lang] : (m.text ?? "");
-    if (item !== "wood" && item !== "counts") return what;
-    return `${what} (${m.day ? tr("countedOnDay").replace("{day}", isolate(m.day)) : tr("neverCounted")})`;
+    return COUNTED.includes(item) ? `${what} (${lastCount(tr, m.day ?? null)})` : what;
   };
 
   return (
@@ -87,7 +103,7 @@ function Inner() {
                   </p>
                   {list.length ? (
                     <div className="ms-6 mt-2">
-                      {item === "days" || item === "drafts" ? (
+                      {LIST_OF_DAYS.includes(item) ? (
                         <p className="tabular">{isolate(shortDays(list.map((m) => m.day!)))}</p>
                       ) : (
                         list.map((m, i) => <p key={i}>{say(m, item)}</p>)
@@ -107,6 +123,9 @@ function Inner() {
                             {tr("noWorkAll")}
                           </Button>
                         ) : null}
+                        {item === "runs" && month.over ? (
+                          <Button variant="ghost" onClick={() => setReasons({ ...reasons, runs: tr("theyAgree") })}>{tr("theyAgree")}</Button>
+                        ) : null}
                         {month.over ? (
                           <div className="min-w-64 max-w-xl flex-1">
                             <Field label={tr("whyWithout")}>
@@ -115,6 +134,26 @@ function Inner() {
                           </div>
                         ) : null}
                       </div>
+                    </div>
+                  ) : null}
+                  {item === "overhead" && overhead && overhead.fits !== overhead.now ? (
+                    <div className="ms-6 mt-2 flex flex-wrap items-center gap-3 text-ink-soft">
+                      <span>{tr("overheadFits").replace("{fits}", egp(overhead.fits)).replace("{now}", egp(overhead.now))}</span>
+                      {month.over ? (
+                        <Button
+                          variant="ghost"
+                          disabled={busy}
+                          onClick={() =>
+                            void save(async () => {
+                              await saveRateValue({ data: { kind: "Overhead", key: "", fromDate: overhead.from, value: overhead.fits } });
+                              toast.success(tr("success"));
+                              await load();
+                            })
+                          }
+                        >
+                          {tr("useFits").replace("{fits}", egp(overhead.fits)).replace("{day}", isolate(overhead.from))}
+                        </Button>
+                      ) : null}
                     </div>
                   ) : null}
                 </li>

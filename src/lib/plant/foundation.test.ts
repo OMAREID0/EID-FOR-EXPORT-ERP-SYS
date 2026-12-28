@@ -7,11 +7,12 @@ import { fileURLToPath } from "node:url";
 import { PGlite } from "@electric-sql/pglite";
 import { makeTestDb } from "./test-db.ts";
 import { backupBooks, backupChecksum, restoreBooks, VERSION_2_TABLES } from "./backup-tables.ts";
-import { companyPnl, monthlyMarkup, type CompanyPnl } from "./company-pnl.ts";
+import { companyPnl, markupOf, monthlyMarkup, wholeMarkup, type CompanyPnl } from "./company-pnl.ts";
 import { PlantError } from "./errors.ts";
 import { runStructuralChecks } from "./invariants.ts";
 import { assertPeriodOpen, closePeriod, findPeriodForDate } from "./periods.ts";
 import { postJournal, postWoodDelivery, reverseJournal, type JournalLine, type Q } from "./posting.ts";
+import { withSetting } from "./posting-core.ts";
 import { seedDemo } from "./seed.ts";
 import { ACCOUNTS as A } from "./types.ts";
 
@@ -57,9 +58,30 @@ describe("company profit from the ledger", () => {
     assert.equal(pnl.separate, 7_000n);
     assert.equal(pnl.netProfit, 17_000n);
     assert.deepEqual(pnl.expensesByCenter, { Factory: 14_000n, Trading: 0n, Admin: 5_000n });
-    const markup = monthlyMarkup(pnl);
-    assert.equal(markup.beforeTax, "26.58");
-    assert.equal(markup.afterTax, "24.05");
+    assert.equal(monthlyMarkup(pnl).afterTax, "24.05");
+  });
+
+  it("leaves what is outside a month to the percent of a longer time", async () => {
+    const q = await makeDb();
+    await post(q, "2026-04-05", [[A.AR, 100_000n, 0n], [A.SalesRevenue, 0n, 100_000n]]);
+    await post(q, "2026-04-05", [[A.SalesCOGS, 80_000n, 0n], [A.CharcoalInventory, 0n, 80_000n]]);
+    await post(q, "2026-04-09", [[A.CashVault, 30_000n, 0n], [A.ExportRebates, 0n, 30_000n]]);
+    // A bill of March that came after its month was closed, and 1,000 less for a sale of March.
+    await withSetting(q, "app.corrects_on", "2026-03-31", async () => {
+      await post(q, "2026-04-01", [[A.FactoryExpenses, 20_000n, 0n], [A.AP, 0n, 20_000n]]);
+      await post(q, "2026-04-01", [[A.SalesRevenue, 1_000n, 0n], [A.AR, 0n, 1_000n]]);
+    });
+    const pnl = await companyPnl(q, april);
+    assert.deepEqual(
+      [pnl.operatingProfit, pnl.corrections, pnl.correctedCost, pnl.separate, pnl.netProfit, pnl.expenses],
+      [20_000n, -21_000n, 20_000n, 30_000n, 29_000n, 0n],
+    );
+    assert.equal(markupOf(pnl, april).afterTax, "25.00");
+    // All the profit over all the costs: 29,000 ÷ 100,000.
+    assert.equal(wholeMarkup(pnl).afterTax, "29.00");
+    for (const range of [{ from: "2026-03-01", to: "2026-04-30" }, { from: null, to: null }]) {
+      assert.equal(markupOf(await companyPnl(q, range), range).afterTax, "29.00");
+    }
   });
 
   it("does not count unsold stock, asset purchases or cash the owner takes", async () => {
@@ -107,6 +129,7 @@ describe("monthly markup limits", () => {
     expenses: 0n,
     operatingProfit: revenue - cost,
     corrections: 0n,
+    correctedCost: 0n,
     separate: 0n,
     incomeTax,
     netProfit: revenue - cost - incomeTax,
@@ -133,9 +156,8 @@ describe("monthly markup limits", () => {
     });
   }
 
-  it("judges the after-tax figure and still shows before tax", () => {
+  it("judges the figure after tax", () => {
     const m = monthlyMarkup(month(11_100_000n, cost, 200_000n));
-    assert.equal(m.beforeTax, "11.00");
     assert.equal(m.afterTax, "9.00");
     assert.equal(m.state, "BelowMinimum");
   });

@@ -97,9 +97,9 @@ async function twoMonths() {
   const report = async (reportId: ReportId, from: string, to: string, more: { partyId?: number; wallet?: "Bank" } = {}) => {
     const r = await REPORT_RUN[reportId](q, { from, to, partyId: more.partyId ?? null, wallet: more.wallet ?? null });
     const plain = (cell: Cell) => (cell != null && typeof cell === "object" ? ("word" in cell ? cell.word : cell.en) : cell);
-    return { rows: r.rows.map((row) => row.map(plain)), total: r.total?.map(plain) };
+    return { rows: r.rows.map((row) => row.map(plain)), total: r.total?.map(plain), notes: r.notes };
   };
-  return { q, supplier, nour, euro, worker, grade, old, last, burn, report };
+  return { q, supplier, nour, euro, worker, wood, bag, grade, old, last, burn, report };
 }
 
 describe("reports", () => {
@@ -123,6 +123,22 @@ describe("reports", () => {
       ["Mango", "2026-03", "Hassan", "10.0000", "8000.00", "0.00", "800.00", "800.00"],
     ]);
     await assertBooksSurviveBackup(b.q);
+  });
+
+  it("leaves a kiln with two woods out of the yield, because nobody knows which wood gave its bags", async () => {
+    const b = await twoMonths();
+    const march = ["2026-03-01", "2026-03-31"] as const;
+    const before = await b.report("yields", ...march);
+    assert.deepEqual(before.notes, []);
+    const species = [{ woodTypeId: await b.wood("lemon"), tons: "2" }, { woodTypeId: await b.wood("mango"), tons: "1" }];
+    for (const { woodTypeId } of species) {
+      await postWoodDelivery(b.q, { ...by, docDate: "2026-03-16", supplierId: b.supplier, weightTons: "2", woodTypeId, pricePerTon: "1000" });
+    }
+    const { ids } = await startLine(b.q, { chamberIds: [2], startDocDate: "2026-03-20", createdBy: "test", species });
+    await finishBatch(b.q, { batchId: ids[0]!, totalBags: 60, bagTypeId: b.bag, endDocDate: "2026-03-28", closedBy: "test" });
+    const after = await b.report("yields", ...march);
+    assert.deepEqual([after.rows, after.total, after.notes], [before.rows, before.total, ["mixedKilnsNote"]]);
+    assert.equal((await b.report("kilnRuns", ...march)).rows.length, 3);
   });
 
   it("shows what each customer, charcoal and place earned", async () => {

@@ -164,7 +164,7 @@ function DustInner() {
       <Modal
         open={sell != null}
         onOpenChange={(o) => !o && setSell(null)}
-        title={sell && sell !== "new" ? `${tr("correct")} #${sell.id}` : tr("sellDust")}
+        title={sell && sell !== "new" ? `${tr("correct")} #${sell.paper_number}` : tr("sellDust")}
       >
         {sell ? (
           <DustSaleForm
@@ -378,7 +378,7 @@ function DustSheet({
   if (!sale) return null;
   const status = paid <= 0n ? "unpaid" : remaining <= 0n ? "paid" : "partial";
   return (
-    <Modal open onOpenChange={(o) => !o && onClose()} title={`${tr("saleLedger")} #${sale.id}`} wide>
+    <Modal open onOpenChange={(o) => !o && onClose()} title={`${tr("saleLedger")} #${sale.paper_number}`} wide>
       <div className="form-stack">
         <div className="split-row">
           <div>
@@ -495,7 +495,7 @@ function DustInvoice({
           <Button variant="ghost" onClick={onClose}>{tr("cancel")}</Button>
         </div>
       </div>
-      <h2 className="mt-5 font-display text-xl">{tr("invoice")} #{sale.id}</h2>
+      <h2 className="mt-5 font-display text-xl">{tr("invoice")} #{sale.paper_number}</h2>
       <p className="mt-2 text-sm">{tr("customer")}: {sale.customer}</p>
       <table className="mt-4 w-full text-sm">
         <thead>

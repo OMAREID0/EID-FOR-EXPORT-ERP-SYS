@@ -1,34 +1,35 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { companyPnl } from "./company-pnl.ts";
-import { markNoWork } from "./daily.ts";
+import { dayStatuses, markNoWork } from "./daily.ts";
+import { daysBefore } from "./dates.ts";
 import { formatCents } from "./decimal.ts";
-import {
-  bookMonthEnd,
-  bookOpenMonths,
-  type CloseItem,
-  closeChecks,
-  closedMonths,
-  closeMonth,
-  type Month,
-  monthFigures,
-  openMonths,
-} from "./month-close.ts";
-import { ensureFiscalYear } from "./periods.ts";
+import { CLOSE_ITEMS, type CloseItem, closeChecks, fairOverhead } from "./close-checks.ts";
+import { bookMonthEnd, bookOpenMonths, closedMonths, closeMonth, monthFigures } from "./month-close.ts";
+import { ensureFiscalYear, type Month, openMonths } from "./periods.ts";
 import {
   accountBalance,
+  correctPlain,
   correctSale,
+  countCharcoal,
+  finishBatch,
+  money,
+  plantAlerts,
   postAsset,
   postCharcoalPurchase,
   postExpense,
+  postLaborLog,
   postOpening,
   postOwnerMove,
+  postRebate,
+  postReconciliation,
   postSale,
   postWoodDelivery,
   settleWoodPile,
+  startBatch,
   walletBalance,
 } from "./posting.ts";
-import { saveRate } from "./rates.ts";
+import { percentOf, saveRate } from "./rates.ts";
 import { assertBooksSurviveBackup, assertRefused, assertReportsAgree, makeTestDb } from "./test-db.ts";
 import { ACCOUNTS as A } from "./types.ts";
 
@@ -78,12 +79,18 @@ async function books(start = "2026-03") {
       createdBy: "test", docDate, categoryId: fuel, amount, paymentMethod: "CashVault", description: "", chamberId: null, batchId: null,
     });
   const month = async (code: string): Promise<Month> => (await openMonths(q)).find((m) => m.code === code)!;
-  const reasons: Partial<Record<CloseItem, string>> = { days: "test", runs: "They match", rates: "test" };
+  const reasons = Object.fromEntries(CLOSE_ITEMS.map((item) => [item, "test"])) as Record<CloseItem, string>;
   const close = async (code: string) =>
     closeMonth(q, { periodId: (await month(code)).id, reasons, createdBy: "test", appVersion: "11.0.0" });
   const books = async () => (await q<{ v: string }>(
     `select (select count(*) from journal_entries) || '/' || (select count(*) from asset_depreciation) as v`))[0]!.v;
-  return { q, id, supplier, buyer, grade, overhead, sale, sell, spend, month, close, reasons, books };
+  /** The cash he counted on the evening of a day. */
+  const count = (evening: string, wallet: "Vault" | "Shop", countedCash: string) =>
+    postReconciliation(q, { ...by, docDate: daysBefore(evening, -1), wallet, countedCash });
+  /** What the list for closing a month says, without the good lines. */
+  const missing = async (code: string) =>
+    Object.fromEntries((await closeChecks(q, await month(code))).filter((c) => c.missing.length).map((c) => [c.item, c.missing]));
+  return { q, id, supplier, buyer, grade, overhead, sale, sell, spend, month, close, reasons, books, count, missing };
 }
 type Books = Awaited<ReturnType<typeof books>>;
 
@@ -117,19 +124,30 @@ describe("closing a month", () => {
     const look = async () => Object.fromEntries((await closeChecks(b.q, month)).map((c) => [c.item, c.missing]));
 
     const first = await look();
+    assert.deepEqual(Object.keys(first), [...CLOSE_ITEMS]);
     // The 1st holds only opening balances and his own machine, so nobody typed it.
     assert.equal(first.days!.length, 31 - 5);
     assert.deepEqual(first.wood, [{ name: { en: "Lemon", ar: "ليمون" }, day: "2026-03-12" }]);
     assert.deepEqual(first.rates, [{ word: "overheadRate" }]);
     assert.deepEqual([first.assets!.length, first.runs!.length, first.drafts!.length, first.checks!.length], [0, 1, 0, 0]);
-    await assertRefused(b.q, () => b.close("2026-03"), "REASON_REQUIRED");
+    assert.deepEqual(first.wages!.map((m) => m.day), ["2026-03-02", "2026-03-10", "2026-03-11", "2026-03-12", "2026-03-20"]);
+    assert.deepEqual(first.cash, [{ wallet: "Vault", day: null }]);
+    assert.deepEqual(first.charcoal, [{ name: { en: "Store · Lump charcoal", ar: "المخزن · فحم" }, day: null }]);
+    const close = (reasons: Partial<Record<CloseItem, string>>) =>
+      closeMonth(b.q, { periodId: month.id, reasons, createdBy: "test", appVersion: "" });
+    await assertRefused(b.q, () => close({ ...b.reasons, wood: " " }), "REASON_REQUIRED");
 
     await settleWoodPile(b.q, { docDate: "2026-03-31", woodTypeId: lemon, tonsCounted: "20", createdBy: "test" });
     await markNoWork(b.q, { days: daysOf("2026-03"), noWork: true, createdBy: "test" });
     await b.overhead();
-    const then = await look();
-    assert.deepEqual(Object.entries(then).filter(([, missing]) => missing.length).map(([item]) => item), ["runs"]);
-    await b.close("2026-03");
+    const man = await b.id(`insert into workers (name, base_daily_rate) values ('W', 100) returning id`);
+    for (const { day } of first.wages!) {
+      await postLaborLog(b.q, { ...by, workerId: man, docDate: day!, attendance: "Full", targets: [{ kind: "General" }], bonus: "0", deduction: "0" });
+    }
+    await b.count("2026-03-31", "Vault", "99000");
+    await countCharcoal(b.q, { docDate: "2026-03-31", gradeId: b.grade, bagWeightKg: "1", counted: "4000", userId: "test", role: "Admin" });
+    assert.deepEqual(Object.keys(await b.missing("2026-03")), ["runs"]);
+    await close({ runs: "They match" });
     const [log] = await b.q<{ after_json: string }>(`select after_json from audit_log where entity = 'Month'`);
     assert.deepEqual(JSON.parse(log!.after_json).reasons, { runs: "They match" });
     // The notebooks are compared once.
@@ -151,7 +169,7 @@ describe("closing a month", () => {
       [f.sales, f.cost, f.operatingProfit, f.incomeTax, f.corrections, f.netProfit],
       ["15000.00", "12000.00", "3000.00", "600.00", "0.00", "2400.00"],
     );
-    assert.deepEqual(f.markup, { afterTax: "20.00", beforeTax: "25.00", state: "OnTarget", alert: false });
+    assert.deepEqual(f.markup, { afterTax: "20.00", state: "OnTarget", alert: false });
     assert.deepEqual([f.year.from, f.year.netProfit, f.year.markup.afterTax], ["2026-03-01", "2400.00", "20.00"]);
     assert.equal(await accountBalance(b.q, A.IncomeTaxPayable), -600_00n);
     const total = (rows: { amount: string }[]) => rows.reduce((sum, r) => sum + Number(r.amount), 0);
@@ -181,6 +199,7 @@ describe("closing a month", () => {
     const b = await books();
     await march(b);
     await b.sell("2026-04-08", 1000, "15");
+    await b.count("2026-03-15", "Vault", "98900");
     const before = await b.books();
     const month = await b.month("2026-03");
     const shown = await trial(b, async () => {
@@ -197,6 +216,8 @@ describe("closing a month", () => {
     assert.deepEqual(await b.close("2026-03"), shown);
     const closed = await b.close("2026-04");
     assert.equal(formatCents(home.netProfit), closed.netProfit);
+    // Of March: 3,000, less the 100 that were missing in the vault.
+    assert.equal(shown.operatingProfit, "2900.00");
     // 5,000 less the machine, and 20% of that.
     assert.deepEqual([closed.operatingProfit, closed.incomeTax], ["4000.00", "800.00"]);
   });
@@ -233,6 +254,8 @@ describe("closing a month", () => {
       ["4000.00", "800.00", "-800.00", "2400.00"],
     );
     assert.equal(april.markup.afterTax, "29.09");
+    // The mistake is in no month, but it is in the percent of the year: 4,800 ÷ 23,000.
+    assert.deepEqual([april.year.netProfit, april.year.markup.afterTax, april.threeMonths.markup.afterTax], ["4800.00", "20.86", "20.86"]);
     // 20% of everything: 3,000 − 1,000 + 4,000.
     assert.equal(await accountBalance(b.q, A.IncomeTaxPayable), -1_200_00n);
     const again = await monthFigures(b.q, { id: 0, code: "2026-03", from: "2026-03-01", to: "2026-03-31" });
@@ -273,3 +296,229 @@ describe("closing a month", () => {
     await assertBooksSurviveBackup(b.q);
   });
 });
+
+describe("cash that is missing", () => {
+  it("is a cost of the month when it closes, less what he typed since", async () => {
+    const b = await books();
+    await march(b);
+    await b.count("2026-03-20", "Vault", "98500");
+    assert.deepEqual((await b.missing("2026-03")).cash, [{ wallet: "Vault", day: "2026-03-20", amounts: ["-500.00"] }]);
+    assert.deepEqual((await plantAlerts(b.q)).cashGaps, [{ wallet: "Vault", day: "2026-03-20", off: "-500.00" }]);
+    // A line he forgot explains a part of it. What he spends after the count has nothing to do with it.
+    await b.spend("2026-03-18", "300");
+    await b.spend("2026-03-25", "1000");
+    assert.deepEqual((await b.missing("2026-03")).cash, [{ wallet: "Vault", day: "2026-03-20", amounts: ["-200.00"] }]);
+    const f = await b.close("2026-03");
+    // 10,000 of charcoal, 2,300 of diesel, 1,000 the machine lost, 200 missing.
+    assert.deepEqual([f.cost, f.operatingProfit, f.adminCosts], ["13500.00", "1500.00", "200.00"]);
+    assert.equal(f.boxes.find((x) => x.wallet === "Vault")!.amount, "97500.00");
+    assert.equal(await walletBalance(b.q, "Vault"), 97_500_00n);
+    assert.deepEqual((await plantAlerts(b.q)).cashGaps, []);
+    // The program wrote it on the last day, when he did nothing.
+    assert.deepEqual(await dayStatuses(b.q, "2026-03-31", "2026-03-31"), [{ day: "2026-03-31", status: "Empty" }]);
+
+    // The next count fits, so nothing is charged twice.
+    await b.sell("2026-04-08", 1000, "15");
+    await b.count("2026-04-10", "Vault", "97500");
+    assert.equal((await b.missing("2026-04")).cash, undefined);
+    assert.equal((await b.close("2026-04")).operatingProfit, "4000.00");
+    await assertReportsAgree(b.q);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("is never more than the box holds, and what was found is a gain", async () => {
+    const b = await books();
+    await march(b);
+    await postOwnerMove(b.q, { ...by, docDate: "2026-03-05", direction: "PutIn", wallet: "Shop", amount: "100" });
+    await b.count("2026-03-05", "Shop", "20");
+    await postExpense(b.q, {
+      createdBy: "test", docDate: "2026-03-07", categoryId: await b.id(`select id from expense_categories where code = 'Tools'`), amount: "60",
+      paymentMethod: "Shop", description: "", chamberId: null, batchId: null,
+    });
+    await b.count("2026-03-31", "Vault", "99070");
+    assert.deepEqual((await b.missing("2026-03")).cash, [
+      { wallet: "Vault", day: "2026-03-31", amounts: ["70.00"] },
+      { wallet: "Shop", day: "2026-03-05", amounts: ["-80.00"] },
+    ]);
+    const f = await b.close("2026-03");
+    // 3,000 less 60 of tools and 40 that were left in the box, and 70 more in the vault.
+    assert.equal(f.operatingProfit, "2970.00");
+    assert.deepEqual([await walletBalance(b.q, "Shop"), await walletBalance(b.q, "Vault")], [0n, 99_070_00n]);
+    await assertReportsAgree(b.q);
+    await assertBooksSurviveBackup(b.q);
+  });
+});
+
+describe("an export rebate", () => {
+  const rebate = { ...by, docDate: "2026-03-20", wallet: "Bank" as const, amount: "5000" };
+
+  it("stands beside its month with its own tax, and counts in the percent of the year", async () => {
+    const b = await books();
+    await march(b);
+    const { id } = await postRebate(b.q, rebate);
+    const f = await b.close("2026-03");
+    assert.deepEqual(
+      [f.sales, f.operatingProfit, f.incomeTax, f.rebates, f.corrections, f.netProfit],
+      ["15000.00", "3000.00", "600.00", "4000.00", "0.00", "6400.00"],
+    );
+    assert.deepEqual([f.markup.afterTax, f.year.markup.afterTax], ["20.00", "53.33"]);
+    assert.equal(await accountBalance(b.q, A.IncomeTaxPayable), -1_600_00n);
+    await assertReportsAgree(b.q);
+
+    // It was only 4,000. That belongs to March too, so it stays out of April.
+    await correctPlain(b.q, "Rebate", id, { ...rebate, amount: "4000" }, postRebate);
+    const april = await b.close("2026-04");
+    assert.deepEqual([april.operatingProfit, april.incomeTax, april.rebates, april.corrections], ["-1000.00", "-200.00", "0.00", "-800.00"]);
+    // 20% of 3,000 − 1,000 + 4,000.
+    assert.equal(await accountBalance(b.q, A.IncomeTaxPayable), -1_200_00n);
+    await assertReportsAgree(b.q);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("does not hide a month that lost money", async () => {
+    const b = await books();
+    await march(b);
+    await b.spend("2026-03-12", "5000");
+    await postRebate(b.q, rebate);
+    const f = await b.close("2026-03");
+    assert.deepEqual([f.markup.state, f.markup.alert, f.markup.afterTax], ["Loss", true, "-11.77"]);
+    // The loss of 2,000 is taken off the rebate before its tax.
+    assert.deepEqual([f.incomeTax, f.rebates, f.netProfit], ["0.00", "4400.00", "2400.00"]);
+  });
+});
+
+describe("the list before closing", () => {
+  it("asks for wages on days when somebody usually works", async () => {
+    const b = await books();
+    for (const day of ["06", "09", "13", "16"]) await b.sell(`2026-03-${day}`, 10, "15");
+    const man = await b.id(`insert into workers (name, base_daily_rate) values ('W', 100) returning id`);
+    await postLaborLog(b.q, { ...by, workerId: man, docDate: "2026-03-09", attendance: "Full", targets: [{ kind: "General" }], bonus: "0", deduction: "0" });
+    // Two Mondays. On Fridays only the shop is open.
+    assert.deepEqual((await b.missing("2026-03")).wages, [{ day: "2026-03-02" }, { day: "2026-03-16" }]);
+  });
+
+  it("asks for a cost that came in both months before", async () => {
+    const b = await books();
+    const phones = await b.id(`select id from expense_categories where code = 'Phones'`);
+    const phone = (docDate: string) =>
+      postExpense(b.q, {
+        createdBy: "test", docDate, categoryId: phones, amount: "50", paymentMethod: "CashVault", description: "", chamberId: null, batchId: null,
+      });
+    for (const month of ["2026-03", "2026-04"]) await b.spend(`${month}-10`, "10");
+    await phone("2026-04-11");
+    assert.equal((await b.missing("2026-04")).usual, undefined);
+    assert.deepEqual((await b.missing("2026-05")).usual, [{ name: { en: "Fuel", ar: "وقود" } }]);
+    await b.spend("2026-05-10", "10");
+    assert.equal((await b.missing("2026-05")).usual, undefined);
+  });
+
+  it("compares the overhead the kilns were charged with what was spent, and gives the price that fits", async () => {
+    const b = await books();
+    const lemon = await b.id(`select id from wood_types where code = 'lemon'`);
+    const bag = await b.id(`select id from bag_types where weight_kg = 20 order by id limit 1`);
+    await postWoodDelivery(b.q, { ...by, supplierId: b.supplier, woodTypeId: lemon, weightTons: "20", pricePerTon: "1000", docDate: "2026-03-03" });
+    const { id } = await startBatch(b.q, { chamberId: 1, species: [{ woodTypeId: lemon, tons: "10" }], startDocDate: "2026-03-04", createdBy: "test" });
+    await finishBatch(b.q, {
+      batchId: id, totalBags: 100, bagTypeId: bag, endDocDate: "2026-03-12", closedBy: "test", overheadRate: "500",
+      marketPrices: [{ woodTypeId: lemon, price: "300" }],
+    });
+    // Wood that a count did not find is no overhead.
+    await settleWoodPile(b.q, { docDate: "2026-03-31", woodTypeId: lemon, tonsCounted: "9", createdBy: "test" });
+    const month = await b.month("2026-03");
+    // Only the machine: 1,000 on 10 tons.
+    assert.deepEqual((await b.missing("2026-03")).overhead, [{ amounts: ["5000.00", "1000.00"] }]);
+    assert.deepEqual(await fairOverhead(b.q, month), { fits: "100.00", now: "500.00", from: "2026-04-01" });
+    await b.spend("2026-03-15", "3600");
+    // A tenth more than was spent is left alone.
+    assert.equal((await b.missing("2026-03")).overhead, undefined);
+    assert.equal((await fairOverhead(b.q, month))!.fits, "460.00");
+    // Over three months.
+    await b.close("2026-03");
+    await b.spend("2026-04-15", "1000");
+    assert.deepEqual(await fairOverhead(b.q, await b.month("2026-04")), { fits: "660.00", now: "500.00", from: "2026-05-01" });
+    assert.equal((await b.missing("2026-04")).overhead, undefined);
+  });
+});
+
+/**
+ * Four random months: sales, expenses, rebates, counts that miss or find money, and mistakes that
+ * are put right before or after their month was closed. Whatever happened, the parts add up.
+ */
+describe("random months", () => {
+  for (const seed of (process.env.CLOSE_SEEDS ?? "1,2,3").split(",").map(Number)) {
+    it(`close right with seed ${seed}`, async () => {
+      let state = seed * 7919;
+      const upTo = (n: number) => {
+        state = (state * 48271) % 2147483647;
+        return state % n;
+      };
+      const b = await books("2025-11");
+      const lots = await b.q<{ n: string }>(`select count(*)::text as n from charcoal_lots`);
+      assert.equal(lots[0]!.n, "1");
+      const sales: { id: number; docDate: string }[] = [];
+      const rebates: { id: number; docDate: string }[] = [];
+      const nets: { year: string; net: number }[] = [];
+      for (const code of ["2025-11", "2025-12", "2026-01", "2026-02"]) {
+        const on = () => `${code}-${String(3 + upTo(24)).padStart(2, "0")}`;
+        for (let i = 0; i < 10; i += 1) {
+          const amount = String(1 + upTo(3000));
+          const rebate = { ...by, docDate: on(), wallet: "Vault" as const, amount };
+          const what = upTo(6);
+          if (what < 2) {
+            const docDate = on();
+            sales.push({ id: (await b.sell(docDate, 1 + upTo(120), String(5 + upTo(20)))).id, docDate });
+          } else if (what === 2) await b.spend(on(), amount);
+          else if (what === 3) rebates.push({ id: (await postRebate(b.q, rebate)).id, docDate: rebate.docDate });
+          else if (what === 4 && sales.length) {
+            const old = sales[upTo(sales.length)]!;
+            const { id } = await correctSale(b.q, old.id, b.sale(old.docDate, 1 + upTo(120), String(5 + upTo(20))));
+            old.id = id;
+          } else if (rebates.length) {
+            const old = rebates[upTo(rebates.length)]!;
+            const { id } = await correctPlain(b.q, "Rebate", old.id, { ...rebate, docDate: old.docDate }, postRebate);
+            old.id = id;
+          }
+        }
+        const month = await b.month(code);
+        const held = async (day: string) =>
+          money((await b.q<{ v: string }>(
+            `select coalesce(sum(case direction when 'Inflow' then amount else -amount end), 0)::text as v from treasury_ledger
+              where wallet = 'Vault' and doc_date <= $1`, [day]))[0]!.v);
+        const evening = upTo(4) ? `${code}-28` : null;
+        const counted = evening ? (await held(evening)) + BigInt(upTo(200_000) - 100_000) : 0n;
+        if (evening) await b.count(evening, "Vault", formatCents(counted > 0n ? counted : 0n));
+
+        const shown = await trial(b, async () => {
+          await bookMonthEnd(b.q, month, { docDate: month.to, createdBy: "test" });
+          return monthFigures(b.q, month);
+        });
+        const f = await b.close(code);
+        assert.deepEqual(f, shown);
+        nets.push({ year: code.slice(0, 4), net: Number(f.netProfit) });
+        // The vault holds what he counted, and what came since.
+        if (evening && counted > 0n) assert.equal(await held(month.to), counted + (await sinceThen(b, evening, month.to)));
+        const same = nets.filter((n) => n.year === code.slice(0, 4)).reduce((sum, n) => sum + n.net, 0);
+        assert.equal(f.year.netProfit, same.toFixed(2));
+        // The tax he owes for this year is the percent of everything, or nothing after a loss.
+        const year = await companyPnl(b.q, { from: f.year.from, to: f.to });
+        const [tax] = await b.q<{ v: string }>(
+          `select coalesce(sum(l.credit - l.debit), 0)::text as v from journal_lines l join journal_entries e on e.id = l.entry_id
+            where l.account_code = '${A.IncomeTaxPayable}' and e.doc_date >= $1`, [f.year.from]);
+        const before = year.netProfit + money(tax!.v);
+        assert.equal(money(tax!.v), before > 0n ? percentOf(before, "20") : 0n);
+        await assertReportsAgree(b.q);
+      }
+      await assertBooksSurviveBackup(b.q);
+    });
+  }
+});
+
+/** What the vault got and gave after an evening, without what the close of the month wrote. */
+async function sinceThen(b: Books, evening: string, to: string): Promise<bigint> {
+  const [row] = await b.q<{ v: string }>(
+    `select coalesce(sum(case direction when 'Inflow' then amount else -amount end), 0)::text as v from treasury_ledger
+      where wallet = 'Vault' and doc_date > $1 and doc_date <= $2 and source_type <> 'CashDifference'`,
+    [evening, to],
+  );
+  return money(row!.v);
+}

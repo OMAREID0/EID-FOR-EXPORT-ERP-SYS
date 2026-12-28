@@ -586,6 +586,8 @@ export async function postCustomerPayment(
     notes: string;
     createdBy: string;
     clientNonce?: string;
+    /** More than he owes: the rest is money in advance, for what he takes later. */
+    advance?: boolean;
   },
 ) {
   const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
@@ -599,9 +601,8 @@ export async function postCustomerPayment(
   if (!isCashMethod(args.paymentMethod)) {
     throw new PlantError("INVALID_METHOD", "Receive the money into a cash box or a bank.");
   }
-  const open = await customerBalanceCents(q, args.customerId);
-  if (amt > open) {
-    throw new PlantError("OVERPAY", "Amount cannot exceed the open balance.");
+  if (!args.advance && amt > (await customerBalanceCents(q, args.customerId))) {
+    throw new PlantError("OVERPAY", "This is more than he owes. Mark it as an advance to take it anyway.");
   }
   const row = await one<{ id: number }>(
     q,

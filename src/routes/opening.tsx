@@ -96,6 +96,7 @@ function OpeningSheet({ data, boot, onReload }: { data: Data; boot: PlantBoot; o
                 }}
               />
             </Field>
+            <p className="span-all text-sm text-ink-soft">{tr("tryFirst")}</p>
           </div>
         )}
       </Card>

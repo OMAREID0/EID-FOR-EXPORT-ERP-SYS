@@ -185,7 +185,7 @@ function Inner() {
       <Card className="print-sheet overflow-x-auto">
         <h2 className="font-medium">{title}</h2>
         <p className="mt-1 text-sm text-ink-soft">{report ? `${when} · ${tr("amountsInEgp")}` : "…"}</p>
-        {report?.open ? <p className="mt-1 text-sm text-ink-faint">{tr("openMonthsNote")}</p> : null}
+        {report?.notes.map((note) => <p key={note} className="mt-1 text-sm text-ink-faint">{tr(note)}</p>)}
         {report && !report.rows.length ? <p className="mt-4 text-sm text-ink-soft">{tr("nothingToShow")}</p> : null}
         {report?.rows.length ? (
           <table className="report-table mt-4 w-full text-sm">

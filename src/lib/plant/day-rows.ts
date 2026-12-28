@@ -155,7 +155,9 @@ export type DayProblem = {
 export type DayWarning = {
   section: DaySection;
   key: string;
-  what: "countAgain" | "countMoved" | "yieldOutside" | "sortGap" | "woodGap" | "advance" | "cashGap" | "tooEarly" | "newName" | "boxBelowZero";
+  what:
+    | "countAgain" | "countMoved" | "yieldOutside" | "sortGap" | "woodGap" | "countGap" | "advance" | "paidAhead" | "cashGap" | "tooEarly"
+    | "newName" | "boxBelowZero";
   /** The size of it, when it has one. */
   text?: string;
   /** The count that these lines changed, or that has to be done again. */

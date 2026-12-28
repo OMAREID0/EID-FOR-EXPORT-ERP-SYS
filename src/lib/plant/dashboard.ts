@@ -1,5 +1,5 @@
 import { formatCents, parseCents, type Cents } from "./decimal.ts";
-import { companyPnl, monthlyMarkup, type CompanyPnl } from "./company-pnl.ts";
+import { companyPnl, markupOf, type CompanyPnl } from "./company-pnl.ts";
 import { walletBalance } from "./posting-core.ts";
 import { customerBalances, supplierBalances } from "./party-balance.ts";
 import { workerBalances } from "./posting-labor.ts";
@@ -49,7 +49,7 @@ export async function dashboardViews(q: Q, filter: MonthFilter, seriesYear?: num
   const cashOut = parseCents(cash[0]?.outflow ?? "0");
 
   const pnl = await companyPnl(q, { from, to });
-  const markup = monthlyMarkup(pnl);
+  const markup = markupOf(pnl, { from, to });
   const { revenue, cogs: cogsAmt, netProfit: net } = pnl;
   const periodLabor = await glNet(q, [ACCOUNTS.LaborPeriod], from, to);
   const periodExpenses = pnl.expenses - periodLabor;

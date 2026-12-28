@@ -137,6 +137,7 @@ export const ACCOUNTS = {
   ManagerSalaries: "5610",
   SellingCosts: "5710",
   StockCount: "5700",
+  CashCount: "5720",
   IncomeTax: "5900",
 } as const;
 

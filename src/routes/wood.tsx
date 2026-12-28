@@ -90,8 +90,8 @@ function WoodInner() {
         {(data?.balances ?? []).map((b) => (
           <Card key={b.id}>
             <p className="text-sm text-ink-soft">{b.name}</p>
-            <p className="text-xs text-ink-faint">{tr("payable")}</p>
-            <p className="font-display text-2xl"><Money value={b.balance} /></p>
+            <p className="text-xs text-ink-faint">{tr(b.balance.startsWith("-") ? "paidAhead" : "payable")}</p>
+            <p className="font-display text-2xl"><Money value={b.balance.replace("-", "")} /></p>
           </Card>
         ))}
       </CardGrid>
@@ -565,6 +565,7 @@ function PayForm({ correct, onDone }: { correct?: PaymentRow; onDone: () => void
               amount: String(fd.get("amount")),
               paymentMethod: String(fd.get("paymentMethod")) as CashMethod,
               notes: String(fd.get("notes") ?? ""),
+              advance: fd.get("advance") === "on",
               clientNonce,
               corrects: correct?.id,
             },
@@ -580,6 +581,7 @@ function PayForm({ correct, onDone }: { correct?: PaymentRow; onDone: () => void
       <Field label={tr("amount")}><Input name="amount" inputMode="decimal" defaultValue={correct?.amount} required /></Field>
       <PayField name="paymentMethod" initial={correct?.payment_method} />
       <Field label={tr("notes")}><Input name="notes" defaultValue={correct?.notes} /></Field>
+      <label className="span-all flex items-center gap-2 text-sm"><input type="checkbox" name="advance" />{tr("advanceToo")}</label>
       <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
     </form>
   );

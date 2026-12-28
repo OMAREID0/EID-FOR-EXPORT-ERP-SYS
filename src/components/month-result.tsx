@@ -49,8 +49,10 @@ export function MonthHeadline({ figures }: { figures: MonthFigures }) {
         <Stat label={tr("sales")} value={<Money value={figures.sales} />} />
         <Stat label={tr("totalCost")} value={<Money value={figures.cost} />} />
       </dl>
-      {Number(figures.corrections) === 0 ? null : (
-        <p className="mt-3 text-sm text-ink-soft">{tr("whyDiffer").replace("{amount}", groupThousands(figures.corrections))}</p>
+      {([["whyDiffer", figures.corrections], ["whyRebates", figures.rebates ?? "0"]] as const).map(([why, amount]) =>
+        Number(amount) === 0 ? null : (
+          <p key={why} className="mt-3 text-sm text-ink-soft">{tr(why).replace("{amount}", isolate(groupThousands(amount)))}</p>
+        ),
       )}
     </>
   );
@@ -90,6 +92,7 @@ export function MonthDetails({ figures: f }: { figures: MonthFigures }) {
             [tr("operatingProfit"), f.operatingProfit, true],
             [`${tr("incomeTax")}${f.taxPercent ? ` (${Number(f.taxPercent)}%)` : ""}`, minus(f.incomeTax)],
             [tr("correctionsLine"), f.corrections],
+            ...(Number(f.rebates ?? "0") === 0 ? [] : [[tr("rebatesLine"), f.rebates!] as [string, string]]),
             [tr("netProfit"), f.netProfit, true],
           ]}
         />
@@ -114,6 +117,7 @@ export function MonthDetails({ figures: f }: { figures: MonthFigures }) {
           </tr>
         </tbody>
       </table>
+      {f.rebates == null ? null : <p className="mt-2 text-sm text-ink-faint">{tr("wholePercents")}</p>}
     </>
   );
 }

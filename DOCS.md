@@ -20,7 +20,7 @@ Money is held in whole piastres. Rounding goes away from zero at the half. Weigh
 | 2200 | Workers | 5600, 5610 | Office, manager salaries |
 | 2300 | Income tax | 5700 | Charcoal count differences |
 | 3000, 3100, 3900 | Owner put in, owner took, opening balances | 5710 | Selling costs |
-| | | 5900 | Income tax |
+| 5900 | Income tax | 5720 | Cash count differences |
 
 ## Documents
 
@@ -41,7 +41,8 @@ Money is held in whole piastres. Rounding goes away from zero at the half. Weigh
 | Export payment | cash | 1200, the difference in 4200 |
 | Rebate arrives | cash | 4300 |
 | Monthly part of the assets | 5500 or 5510 | 1590 |
-| Income tax of a month | 5900 | 2300 |
+| Cash that is missing at the end of a month | 5720 | cash |
+| Income tax of a month, and of its rebates | 5900, 4300 | 2300 |
 
 An entry is never changed or deleted. A second click on Save gives back the first document.
 
@@ -54,8 +55,9 @@ cost of a bag = cost of the run ÷ bags
 
 - **Wood.** The oldest wood burns first. A count at the end of the month finds what is missing or too much, and the pile keeps its price per ton. Found wood costs like the last truck, or like the piles of the first day when there was no truck yet.
 - **Wages.** The pay of a man is split equally over the jobs of his day. A line of kilns is split again over its runs that were open that day. A wage typed after its kiln was finished goes to factory expense.
-- **Overhead.** A rate per ton of wood, typed in Settings with its day. It is charged to the runs and taken off again in 4160, so the company is charged only what it really spent.
+- **Overhead.** A rate per ton of wood, typed in Settings with its day. It is charged to the runs and taken off again in 4160, so the company is charged only what it really spent. A rate that is too high is profit that is not there until the bags are sold, so the list for closing a month compares the two and gives the rate that fits the last three months.
 - **Yield** is the weight of the charcoal ÷ the weight of the wood. Outside the usual range, the program warns.
+- **Two woods in one kiln.** The bags are shared by the tons of each wood, and each keeps the cost of its own wood. Nobody knows which wood gave which bags, so such a kiln is left out of the report of yields.
 
 ## Factory and trading
 
@@ -95,18 +97,22 @@ Rarely the stock of today is too small for the difference. The count does not fi
 
 **A load that is put right keeps its run:** the number, the steps, the wages and the costs. A finished run is opened again first. In a closed month a load, a finished run, a sorting order, a container that left and its empty bags also keep their day. Do not cancel one and type it again in the next month, because it would come after the counts then.
 
-A document of a closed month is taken back and posted again on the first day of the oldest open month. Its profit is shown apart as a correction, with its tax, and does not change the markup of that month.
+A document of a closed month is taken back and posted again on the first day of the oldest open month. Its profit is shown apart as a correction, with its tax, and does not change the markup of that month. The markup of three months and of the year has it.
 
 ## Closing a month
 
-Months close in order, and a closed month is never opened again. The close takes the monthly part of the assets and the income tax:
+Months close in order, and a closed month is never opened again. First a list names what may be missing: days, wages, costs that came in both months before, costs of the containers that were invoiced, counts of cash, wood and charcoal, rates and assets. The month can be closed without them, with a reason. The close takes the monthly part of the assets, the cash that is missing and the income tax:
 
 ```
 income tax = percent × profit since 1 January − what was charged before
 markup     = profit after income tax ÷ costs of the month
 ```
 
-The tax gives back after a losing month and is never below zero for the year. It is an estimate for the owner. The accountant decides the real one, and what is paid to the tax office comes off the estimate.
+The costs of the month are the charcoal that was sold and the expenses. The income tax is not one of them. The tax gives back after a losing month and is never below zero for the year. It is an estimate for the owner. The accountant decides the real one, and what is paid to the tax office comes off the estimate.
+
+**Cash.** What he counts at night is only compared with the books, because most differences are lines that he forgot. What the last count of the month still misses or finds becomes a cost or a gain on its last day, in 5720: trading for the shop box, administration for the others. It is never more than the box holds.
+
+**Rebates and corrections** are profit, but not of this month's work. They stand beside it with their own tax and outside its markup, or an old rebate would hide a month that lost money. For more than one month, the markup is all the profit of that time ÷ all its costs, with both of them in it.
 
 **Example.** March: sales of 15,000. The charcoal in them cost 10,000. Diesel 1,000, and a sorting machine of 12,000 that lasts 12 months loses 1,000. Costs are 12,000 and the profit before tax is 3,000. With 20% tax, 600, the profit is 2,400. The markup is 2,400 ÷ 12,000 = 20%, which is the target.
 

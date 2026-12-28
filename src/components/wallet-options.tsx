@@ -1,3 +1,5 @@
+import { isolate } from "@/components/language";
+import { groupThousands } from "@/lib/plant/decimal";
 import type { DictKey } from "@/lib/plant/i18n";
 import { CASH_METHODS, type CashMethod, type Wallet, WALLETS } from "@/lib/plant/types";
 
@@ -9,6 +11,17 @@ export type PayMethod = CashMethod | "CreditOnAccount";
 
 export function walletName(tr: Tr, wallet: string): string {
   return tr(NAME[wallet as Wallet] ?? "wallet");
+}
+
+export const lastCount = (tr: Tr, day: string | null) =>
+  day ? tr("countedOnDay").replace("{day}", isolate(day)) : tr("neverCounted");
+
+/** "Shop cash box (counted on 14 June): 300.00 EGP missing". `off` is below zero when money is missing. */
+export function countedBox(tr: Tr, wallet: Wallet, day: string | null, off: string): string {
+  const box = `${walletName(tr, wallet)} (${lastCount(tr, day)})`;
+  if (Number(off) === 0) return box;
+  const gap = tr(off.startsWith("-") ? "boxShort" : "boxOver").replace("{amount}", isolate(groupThousands(off.replace("-", ""))));
+  return `${box}: ${gap}`;
 }
 
 export function methodName(tr: Tr, method: string): string {

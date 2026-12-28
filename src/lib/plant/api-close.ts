@@ -4,8 +4,10 @@ import { authMiddleware } from "@/lib/auth/middleware";
 import { z } from "zod";
 import { actor, boot, fail } from "./api-shared";
 import { backupSoon } from "./backup-run";
+import { CLOSE_ITEMS, closeChecks, fairOverhead } from "./close-checks";
 import { localTodayISO } from "./dates";
-import { bookMonthEnd, CLOSE_ITEMS, closeChecks, closedMonths, closeMonth, monthFigures, openMonths } from "./month-close";
+import { bookMonthEnd, closedMonths, closeMonth, monthFigures } from "./month-close";
+import { openMonths } from "./periods";
 import { appVersion } from "./persist";
 import { getQ, withTx, withTxIf } from "./tx";
 
@@ -20,7 +22,7 @@ export const getClose = createServerFn({ method: "GET" })
       const closed = await closedMonths(q);
       const today = localTodayISO();
       const [month] = await openMonths(q, today);
-      if (!month) return { month: null, checks: [], figures: null, closed };
+      if (!month) return { month: null, checks: [], overhead: null, figures: null, closed };
       const over = month.to <= today;
       const figures = await withTxIf(
         async (trial) => {
@@ -29,7 +31,8 @@ export const getClose = createServerFn({ method: "GET" })
         },
         () => false,
       );
-      return { month: { ...month, over }, checks: await closeChecks(q, month), figures, closed };
+      const checks = await closeChecks(q, month);
+      return { month: { ...month, over }, checks, overhead: await fairOverhead(q, month), figures, closed };
     } catch (e) {
       fail(e);
     }

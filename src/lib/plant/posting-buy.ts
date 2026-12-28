@@ -477,6 +477,8 @@ export async function postSupplierPayment(
     notes: string;
     createdBy: string;
     clientNonce?: string;
+    /** More than he is owed: the rest is money in advance, for what he brings later. */
+    advance?: boolean;
     /** Set when a purchase was paid at once. They are corrected together. */
     purchaseId?: number;
     packingPurchaseId?: number;
@@ -494,9 +496,8 @@ export async function postSupplierPayment(
   if (!isCashMethod(args.paymentMethod)) {
     throw new PlantError("INVALID_METHOD", "Pay the supplier from a cash box or a bank.");
   }
-  const open = await supplierOpenPayable(q, args.supplierId);
-  if (amt > open) {
-    throw new PlantError("INSUFFICIENT_PAYABLE", "Supplier payment is above the open payable.");
+  if (!args.advance && amt > (await supplierOpenPayable(q, args.supplierId))) {
+    throw new PlantError("INSUFFICIENT_PAYABLE", "This is more than you owe him. Mark it as an advance to pay it anyway.");
   }
   await assertWalletCovers(q, paymentWallet(args.paymentMethod)!, amt);
   const row = await one<{ id: number }>(

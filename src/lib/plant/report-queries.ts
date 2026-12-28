@@ -1,6 +1,6 @@
 /** Every report reads posted documents and the ledger, and changes nothing. */
 import { centerPnl } from "./center-pnl.ts";
-import { companyPnl, monthlyMarkup } from "./company-pnl.ts";
+import { companyPnl, markupOf, monthlyMarkup } from "./company-pnl.ts";
 import { containerFigures } from "./container-books.ts";
 import { type Cents, divAway, formatCents, formatScaled, parseCents, parseScaled } from "./decimal.ts";
 import { daysBefore, localTodayISO } from "./dates.ts";
@@ -23,6 +23,8 @@ export type ReportTable = {
   /** Rows that are a sum of the ones above them. */
   strong: number[];
   total: Cell[] | null;
+  /** What he has to know to read it. */
+  notes?: DictKey[];
 };
 
 export type ReportArgs = { from: string; to: string; partyId: number | null; wallet: Wallet | null };
@@ -106,14 +108,15 @@ const profit: Run = async (q, range) => {
     ]);
   }
   const whole = await companyPnl(q, range);
-  return table(
+  const report = table(
     [
       text("month"), cash("sales"), cash("factoryProfit"), cash("tradingProfit"), cash("adminCosts"), cash("internalChange"),
-      cash("companyProfit"), { head: "markup", kind: "percent" }, cash("correctionsOf"), cash("incomeTax"), cash("netProfit"),
+      cash("companyProfit"), { head: "markup", kind: "percent" }, cash("outsidePercent"), cash("incomeTax"), cash("netProfit"),
     ],
     rows,
-    { 7: monthlyMarkup(whole).afterTax },
+    { 7: markupOf(whole, range).afterTax },
   );
+  return { ...report, notes: rows.length > 1 ? ["wholePercents"] : [] };
 };
 
 const CENTER: Record<string, DictKey> = { Factory: "theFactory", Trading: "theTrading", Admin: "adminCosts" };
@@ -410,8 +413,16 @@ const kilnRuns: Run = async (q, args) => {
   );
 };
 
-/** Charcoal from each ton of wood, by how long the wood had dried when it was loaded. */
+/**
+ * Charcoal from each ton of wood, by how long the wood had dried when it was loaded. The bags of a
+ * kiln with two woods are shared by their tons, so it would give both the same yield. It is left out.
+ */
 const yields: Run = async (q, { from, to }) => {
+  const [mixed] = await q<{ n: number }>(
+    `select count(*)::int as n from production_batches b
+      where b.status = 'Closed' and b.end_doc_date between $1 and $2 and (select count(*) from batch_species s where s.batch_id = b.id) > 1`,
+    [from, to],
+  );
   const rows = await q<{ en: string; ar: string; band: number | null; runs: number; tons: string; out: string }>(
     `select en, ar, band, count(*)::int as runs, sum(tons)::text as tons, sum(out)::numeric(18,4)::text as out
        from (
@@ -424,13 +435,14 @@ const yields: Run = async (q, { from, to }) => {
           from production_batches b
           join batch_species s on s.batch_id = b.id
           join wood_types t on t.id = s.wood_type_id
-         where b.status = 'Closed' and b.end_doc_date between $1 and $2) x
+         where b.status = 'Closed' and b.end_doc_date between $1 and $2
+           and (select count(*) from batch_species o where o.batch_id = b.id) = 1) x
       group by type, en, ar, band order by type, band`,
     [from, to],
   );
   const bands: DictKey[] = ["ageNotKnown", "days30", "days60", "days90", "daysMore"];
   const sum = (of: (r: (typeof rows)[number]) => string) => rows.reduce((total, r) => total + scaled(of(r), 4), 0n);
-  return table(
+  const report = table(
     [
       text("woodType"), text("driedFor"), { head: "runs", kind: "count" }, { head: "tonsWord", kind: "tons" },
       { head: "charcoalTons", kind: "tons" }, { head: "yieldPercent", kind: "percent" },
@@ -440,6 +452,7 @@ const yields: Run = async (q, { from, to }) => {
     ]),
     { 5: percent(sum((r) => r.out), sum((r) => r.tons)) },
   );
+  return { ...report, notes: mixed?.n ? ["mixedKilnsNote"] : [] };
 };
 
 const kilns: Run = async (q, args) => {

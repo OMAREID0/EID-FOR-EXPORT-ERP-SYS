@@ -1,3 +1,4 @@
+import { localTodayISO } from "./dates.ts";
 import { PlantError } from "./errors.ts";
 import type { Q } from "./posting-core.ts";
 
@@ -10,6 +11,29 @@ export type FiscalPeriod = {
   end_date: string;
   status: PeriodStatus;
 };
+
+/** A month of the books, from its first day to its last. */
+export type Month = { id: number; code: string; from: string; to: string };
+
+/** The first day of the real books: the go-live date, or the first document. */
+export async function firstDay(q: Q): Promise<string | null> {
+  const [row] = await q<{ d: string | null }>(
+    `select coalesce((select go_live_date from company_settings where id = 1),
+                     (select min(doc_date) from journal_entries))::text as d`,
+  );
+  return row?.d?.slice(0, 10) ?? null;
+}
+
+/** Months that are not closed yet, oldest first, up to the one of `day`. They close in this order. */
+export async function openMonths(q: Q, day = localTodayISO()): Promise<Month[]> {
+  const first = await firstDay(q);
+  if (!first) return [];
+  return q<Month>(
+    `select id, code, start_date::text as from, end_date::text as to from fiscal_periods
+      where status = 'Open' and end_date >= $1::date and start_date <= $2::date order by start_date`,
+    [first, day],
+  );
+}
 
 export async function findPeriodForDate(q: Q, docDate: string): Promise<FiscalPeriod | null> {
   const rows = await q<FiscalPeriod>(

@@ -14,7 +14,7 @@ export const getVisibility = createServerFn({ method: "GET" })
       const s = await actorAny(q, context.userId, ["dashboard", "chambers"]);
       const view = await plantAlerts(q);
       if (!can(s.role, "seeMoney")) {
-        return { ...view, uninvested: null, idleCash: false, suppliers: [] };
+        return { ...view, uninvested: null, idleCash: false, cashGaps: [], suppliers: [] };
       }
       return view;
     } catch (e) {

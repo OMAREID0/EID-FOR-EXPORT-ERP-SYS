@@ -5,7 +5,8 @@ import { companyPnl } from "./company-pnl.ts";
 import { type CountNews, letCountsStand, oldCounts } from "./counts.ts";
 import { postDay } from "./daily.ts";
 import type { DayBody } from "./day-rows.ts";
-import { closeChecks, openMonths } from "./month-close.ts";
+import { closeChecks } from "./close-checks.ts";
+import { openMonths } from "./periods.ts";
 import { correctFirstStock, openingItems, postOpeningPage } from "./opening-stock.ts";
 import { closePeriod } from "./periods.ts";
 import {

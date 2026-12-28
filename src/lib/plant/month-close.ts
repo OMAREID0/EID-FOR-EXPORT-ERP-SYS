@@ -5,167 +5,77 @@
  * apart from the profit of that month.
  */
 import { postDepreciation } from "./assets.ts";
+import { postCashDifferences } from "./cash-count.ts";
 import { centerPnl } from "./center-pnl.ts";
-import { companyPnl, type Markup, MARKUP_LIMITS, type MarkupLimits, monthlyMarkup } from "./company-pnl.ts";
-import { dayStatuses } from "./daily.ts";
-import { localTodayISO } from "./dates.ts";
+import { closeChecks, type CloseItem } from "./close-checks.ts";
+import { companyPnl, type Markup, MARKUP_LIMITS, type MarkupLimits, monthlyMarkup, wholeMarkup } from "./company-pnl.ts";
+import { daysBefore, laterOf, localTodayISO } from "./dates.ts";
 import { type Cents, formatCents } from "./decimal.ts";
 import type { Name } from "./doc-names.ts";
 import { accountName } from "./doc-names.ts";
 import { PlantError } from "./errors.ts";
-import type { DictKey } from "./i18n.ts";
-import { CHECK_NAMES, runStructuralChecks } from "./invariants.ts";
+import { runStructuralChecks } from "./invariants.ts";
 import { signedLine } from "./late-cost.ts";
-import { oldCounts } from "./counts.ts";
-import { closePeriod } from "./periods.ts";
+import { closePeriod, firstDay, type Month, openMonths } from "./periods.ts";
 import { audit, money, one, postJournal, type Q, walletBalance, withSetting } from "./posting-core.ts";
 import { percentOf, rateOn } from "./rates.ts";
 import { balanceSides } from "./report-queries.ts";
-import { ACCOUNTS, SORTED_GRADES, type Wallet, WALLETS } from "./types.ts";
+import { ACCOUNTS, type Wallet, WALLETS } from "./types.ts";
 
-/** A month of the books, from its first day to its last. */
-export type Month = { id: number; code: string; from: string; to: string };
-
-const shift = (day: string, days: number) => {
-  const d = new Date(`${day}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-};
-const later = (a: string, b: string) => (a > b ? a : b);
-
-/** The first day of the real books: the go-live date, or the first document. */
-export async function firstDay(q: Q): Promise<string | null> {
-  const row = await one<{ d: string | null }>(
-    q,
-    `select coalesce((select go_live_date from company_settings where id = 1),
-                     (select min(doc_date) from journal_entries))::text as d`,
-    [],
-  );
-  return row.d?.slice(0, 10) ?? null;
-}
-
-/** Months that are not closed yet, oldest first, up to the one of `day`. They close in this order. */
-export async function openMonths(q: Q, day = localTodayISO()): Promise<Month[]> {
-  const first = await firstDay(q);
-  if (!first) return [];
-  return q<Month>(
-    `select id, code, start_date::text as from, end_date::text as to from fiscal_periods
-      where status = 'Open' and end_date >= $1::date and start_date <= $2::date order by start_date`,
-    [first, day],
-  );
-}
-
-/* ─────────────── what is missing ─────────────── */
-
-export const CLOSE_ITEMS = ["days", "drafts", "wood", "counts", "rates", "assets", "runs", "checks"] as const;
-export type CloseItem = (typeof CLOSE_ITEMS)[number];
-/** One thing that is missing: a word of the word list or a name, with its day when it has one. */
-export type Missing = { word?: DictKey; name?: Name; text?: string; day?: string | null };
-export type CloseCheck = { item: CloseItem; missing: Missing[] };
-
-/** Piles that moved, or hold wood, and were not counted since. */
-async function uncountedWood(q: Q, month: Month): Promise<Missing[]> {
-  const rows = await q<{ en: string; ar: string; counted: string | null }>(
-    `select t.name_en as en, t.name_ar as ar, c.day::text as counted
-       from wood_types t
-       cross join lateral (
-         select max(d) as day from (
-           select doc_date as d from wood_deliveries where wood_type_id = t.id and reversed_on is null
-           union all select b.start_doc_date from production_batches b join batch_species s on s.batch_id = b.id
-                      where s.wood_type_id = t.id) x where d <= $2::date) m
-       cross join lateral (select max(doc_date) as day from wood_settlements where wood_type_id = t.id and doc_date <= $2::date) c
-       cross join lateral (select coalesce(sum(tons_remaining), 0) as tons from wood_lots
-                            where wood_type_id = t.id and doc_date <= $2::date) l
-      where (l.tons > 0 or m.day >= $1::date) and (c.day is null or c.day < m.day)
-      order by t.id`,
-    [month.from, month.to],
-  );
-  return rows.map((r) => ({ name: { en: r.en, ar: r.ar }, day: r.counted?.slice(0, 10) ?? null }));
-}
-
-async function missingRates(q: Q, month: Month): Promise<Missing[]> {
-  const missing: Missing[] = [];
-  for (const [kind, name] of [["Overhead", "overheadRate"], ["Tax", "taxRate"]] as const) {
-    if ((await rateOn(q, kind, "", month.to)) == null) missing.push({ word: name });
-  }
-  const grades = await q<{ code: string; en: string; ar: string }>(
-    `select code, name_en as en, name_ar as ar from charcoal_grades where code = any($1::text[]) order by id`,
-    [[...SORTED_GRADES]],
-  );
-  for (const g of grades) {
-    if ((await rateOn(q, "GradeValue", g.code, month.to)) == null) missing.push({ name: { en: g.en, ar: g.ar } });
-  }
-  return missing;
-}
-
-/** Everything the owner should look at before he closes this month. An empty list is good. */
-export async function closeChecks(q: Q, month: Month): Promise<CloseCheck[]> {
-  const from = later(month.from, (await firstDay(q)) ?? month.from);
-  const days = await dayStatuses(q, from, month.to);
-  const [seen] = await q<{ assets: boolean; closed: boolean }>(
-    `select exists (select 1 from fixed_assets where reversed_on is null) as assets,
-            exists (select 1 from month_snapshots) as closed`,
-  );
-  const failing = (await runStructuralChecks(q)).filter((c) => !c.ok);
-  const missing: Record<CloseItem, Missing[]> = {
-    days: days.filter((d) => d.status === "Empty").map((d) => ({ day: d.day })),
-    drafts: days.filter((d) => d.status === "Draft").map((d) => ({ day: d.day })),
-    wood: await uncountedWood(q, month),
-    counts: (await oldCounts(q, month.to)).map(({ name, day }) => ({ name, day })),
-    rates: await missingRates(q, month),
-    assets: seen!.assets ? [] : [{ word: "noAssetsYet" }],
-    // Once, before the first month: the program has to agree with his own notebooks.
-    runs: seen!.closed ? [] : [{ word: "runsToCompare" }],
-    checks: failing.map((c) => ({ name: CHECK_NAMES[c.id as keyof typeof CHECK_NAMES], text: c.id })),
-  };
-  return CLOSE_ITEMS.map((item) => ({ item, missing: missing[item] }));
-}
-
-/* ─────────────── depreciation and tax ─────────────── */
+/* ─────────────── what the end of a month brings ─────────────── */
 
 /** Income tax counts from 1 January, or from the first day of the books when that is later. */
 async function yearStart(q: Q, month: Month): Promise<string> {
-  return later(`${month.from.slice(0, 4)}-01-01`, (await firstDay(q)) ?? month.from);
+  return laterOf(`${month.from.slice(0, 4)}-01-01`, (await firstDay(q)) ?? month.from);
 }
 
-/** Profit of entries that put closed months right, and the tax they carry already. */
-async function correctionsOf(q: Q, from: string, to: string): Promise<{ profit: Cents; tax: Cents }> {
-  const row = await one<{ profit: string; tax: string }>(
+/** Profit outside the markup of its month, and the tax it carries already: what puts closed months right, and rebates. */
+async function outsideOf(q: Q, from: string, to: string) {
+  const row = await one<{ corrections: string; correctionsTax: string; rebates: string; rebatesTax: string }>(
     q,
-    `select coalesce(sum(l.credit - l.debit) filter (where a.report_class in ('revenue', 'cogs', 'expense')), 0)::text as profit,
-            coalesce(sum(l.debit - l.credit) filter (where a.report_class = 'income_tax'), 0)::text as tax
-       from journal_lines l
-       join journal_entries e on e.id = l.entry_id
-       join accounts a on a.code = l.account_code
-      where e.corrects_on is not null and e.doc_date between $1 and $2`,
+    `select coalesce(sum(credit - debit) filter (where late and cls <> 'income_tax'), 0)::text as corrections,
+            coalesce(sum(debit - credit) filter (where late and cls = 'income_tax'), 0)::text as "correctionsTax",
+            coalesce(sum(credit - debit) filter (where not late and cls = 'separate' and not tax), 0)::text as rebates,
+            coalesce(sum(debit - credit) filter (where not late and cls = 'separate' and tax), 0)::text as "rebatesTax"
+       from (select l.debit, l.credit, a.report_class as cls, e.corrects_on is not null as late, e.source_type = 'IncomeTax' as tax
+               from journal_lines l
+               join journal_entries e on e.id = l.entry_id
+               join accounts a on a.code = l.account_code
+              where a.report_class <> 'balance' and e.doc_date between $1 and $2) x`,
     [from, to],
   );
-  return { profit: money(row.profit), tax: money(row.tax) };
+  return {
+    corrections: money(row.corrections), correctionsTax: money(row.correctionsTax),
+    rebates: money(row.rebates), rebatesTax: money(row.rebatesTax),
+  };
 }
 
 /**
  * The tax of one month: the percent of the profit so far this year, less what the months before
- * booked. After a losing month it gives tax back. Tax on corrections is booked apart, so it does
- * not touch the markup of the month.
+ * booked. After a losing month it gives tax back. Tax on corrections and on rebates is booked
+ * apart, so it does not touch the markup of the month.
  */
 async function taxOf(q: Q, month: Month) {
   const percent = (await rateOn(q, "Tax", "", month.to)) ?? "0";
   const from = await yearStart(q, month);
   const { operatingProfit, incomeTax } = await companyPnl(q, { from, to: month.to });
-  const corrections = await correctionsOf(q, from, month.to);
+  const outside = await outsideOf(q, from, month.to);
   const due = (profit: Cents) => (profit > 0n ? percentOf(profit, percent) : 0n);
   const own = due(operatingProfit);
+  const corrected = due(operatingProfit + outside.corrections);
   return {
     own: own - incomeTax,
-    corrections: due(operatingProfit + corrections.profit) - own - corrections.tax,
+    corrections: corrected - own - outside.correctionsTax,
+    rebates: due(operatingProfit + outside.corrections + outside.rebates) - corrected - outside.rebatesTax,
   };
 }
 
 /** What only the end of a month brings. `docDate` is its last day, or today while it still runs. */
 export async function bookMonthEnd(q: Q, month: Month, args: { docDate: string; createdBy: string }) {
   await postDepreciation(q, { ...args, month: month.from, periodId: month.id });
+  await postCashDifferences(q, month, args);
   const tax = await taxOf(q, month);
-  const post = (amount: Cents, memo: string) =>
+  const post = (amount: Cents, memo: string, account: string = ACCOUNTS.IncomeTax) =>
     amount === 0n
       ? null
       : postJournal(q, {
@@ -174,17 +84,19 @@ export async function bookMonthEnd(q: Q, month: Month, args: { docDate: string; 
           sourceId: month.id,
           repeatable: true,
           memo,
-          lines: [signedLine(ACCOUNTS.IncomeTax, amount), signedLine(ACCOUNTS.IncomeTaxPayable, -amount)],
+          lines: [signedLine(account, amount), signedLine(ACCOUNTS.IncomeTaxPayable, -amount)],
         });
   await post(tax.own, `Income tax estimate ${month.code}`);
-  await withSetting(q, "app.corrects_on", shift(month.from, -1), async () => {
+  // A rebate stands beside the profit of the month with its tax taken off already.
+  await post(tax.rebates, `Income tax on rebates, ${month.code}`, ACCOUNTS.ExportRebates);
+  await withSetting(q, "app.corrects_on", daysBefore(month.from, 1), async () => {
     await post(tax.corrections, `Income tax on corrections, ${month.code}`);
   });
 }
 
 /**
- * Home and the profit reports show open months as if they closed today, with their depreciation
- * and tax. Only for work that is undone afterwards.
+ * Home and the profit reports show open months as if they closed today, with their depreciation,
+ * cash counts and tax. Only for work that is undone afterwards.
  */
 export async function bookOpenMonths(q: Q) {
   const today = localTodayISO();
@@ -209,6 +121,8 @@ export type MonthFigures = {
   incomeTax: string;
   /** What putting closed months right added or took, after its own tax. */
   corrections: string;
+  /** Export rebates that arrived, after their own tax. Months closed before version 11.1 do not have it. */
+  rebates?: string;
   netProfit: string;
   taxPercent: string | null;
   markup: Markup;
@@ -227,7 +141,7 @@ export async function monthFigures(q: Q, month: Month): Promise<MonthFigures> {
   const { pnl } = center;
   const first = (await firstDay(q)) ?? from;
   const [y, m] = from.split("-").map(Number) as [number, number];
-  const threeFrom = later(new Date(Date.UTC(y, m - 3, 1)).toISOString().slice(0, 10), first);
+  const threeFrom = laterOf(new Date(Date.UTC(y, m - 3, 1)).toISOString().slice(0, 10), first);
   const yearFrom = await yearStart(q, month);
   const year = await companyPnl(q, { from: yearFrom, to });
   const three = await companyPnl(q, { from: threeFrom, to });
@@ -255,18 +169,19 @@ export async function monthFigures(q: Q, month: Month): Promise<MonthFigures> {
     internalChange: formatCents(center.internalChange),
     operatingProfit: formatCents(pnl.operatingProfit),
     incomeTax: formatCents(pnl.incomeTax),
-    corrections: formatCents(pnl.corrections + pnl.separate),
+    corrections: formatCents(pnl.corrections),
+    rebates: formatCents(pnl.separate),
     netProfit: formatCents(pnl.netProfit),
     taxPercent: await rateOn(q, "Tax", "", to),
     markup: monthlyMarkup(pnl),
     limits: MARKUP_LIMITS,
-    threeMonths: { from: threeFrom, netProfit: formatCents(three.netProfit), markup: monthlyMarkup(three) },
+    threeMonths: { from: threeFrom, netProfit: formatCents(three.netProfit), markup: wholeMarkup(three) },
     year: {
       from: yearFrom,
       sales: formatCents(year.revenue),
       netProfit: formatCents(year.netProfit),
       incomeTax: formatCents(year.incomeTax),
-      markup: monthlyMarkup(year),
+      markup: wholeMarkup(year),
     },
     has: named(balance.has),
     owes: [...named(balance.owes), { name: { en: "Profit so far", ar: "الربح حتى الآن" }, amount: formatCents(balance.netProfit) }],

@@ -6,6 +6,7 @@ const NAMES: Record<string, Name> = {
   // Money, by the document that moved it.
   Transfer: { en: "Moved between boxes", ar: "نقل بين الخزن والبنوك" },
   BankFee: { en: "Bank fee", ar: "عمولة البنك" },
+  CashDifference: { en: "Missing or found in the counts", ar: "عجز أو زيادة في الجرد" },
   OwnerMove: { en: "Owner's money", ar: "أموال المالك" },
   TaxPaid: { en: "Income tax paid", ar: "ضريبة دخل مدفوعة" },
   WoodDelivery: { en: "Truck unloading", ar: "تنزيل سيارة خشب" },
@@ -60,6 +61,6 @@ const ACCOUNT_EN: Record<string, string> = {
   "4100": "Charcoal sold, at its cost", "4150": "Wood count differences", "4160": "Overhead charged to the kilns",
   "5100": "Wages not of one kiln", "5200": "Factory expenses", "5300": "Costs of containers", "5400": "Bank fees",
   "5500": "Factory assets, their monthly part", "5510": "Trading assets, their monthly part",
-  "5600": "Office expenses", "5610": "Manager salaries", "5700": "Charcoal count differences", "5710": "Selling costs",
+  "5600": "Office expenses", "5610": "Manager salaries", "5700": "Charcoal count differences", "5710": "Selling costs", "5720": "Cash count differences",
 };
 export const accountName = (code: string, ar: string): Name => ({ en: ACCOUNT_EN[code] ?? code, ar });

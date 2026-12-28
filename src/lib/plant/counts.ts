@@ -136,21 +136,24 @@ type Row = {
 
 const exact = (n: string) => parseScaled(n, DECIMALS);
 
+/** "Store · Lemon · 20 kg" */
+export function goodsName(of: { what: Goods["what"]; kg: string; name_en: string; name_ar: string }): Name {
+  const say = (lang: Lang) =>
+    [
+      t(lang, KIND[of.what]),
+      locName(lang, of),
+      of.what === "charcoal" && Number(of.kg) !== Number(KILO_BAG) && weightLabel(of.kg, "kg", t(lang, "kg"), t(lang, "ton")),
+    ].filter(Boolean).join(" · ");
+  return { en: say("en"), ar: say("ar") };
+}
+
 /** Every count of some goods, or of everything, with what it says and what the books say. */
 export async function countDays(q: Q, of?: Goods): Promise<CountDay[]> {
   const rows = await q<Row>(COUNTS, [of?.what ?? null, of?.id ?? null, of?.kg ?? null]);
-  return rows.map((r) => {
-    const say = (lang: Lang) =>
-      [
-        t(lang, KIND[r.what]),
-        locName(lang, r),
-        r.what === "charcoal" && Number(r.kg) !== Number(KILO_BAG) && weightLabel(r.kg, "kg", t(lang, "kg"), t(lang, "ton")),
-      ].filter(Boolean).join(" · ");
-    return {
-      what: r.what, id: r.good, kg: r.kg, count: r.count, name: { en: say("en"), ar: say("ar") }, day: r.day.slice(0, 10),
-      counted: exact(r.counted), off: exact(r.off), gap: exact(r.gap), toLoad: exact(r.to_load), runsOpen: r.runs_open,
-    };
-  });
+  return rows.map((r) => ({
+    what: r.what, id: r.good, kg: r.kg, count: r.count, name: goodsName(r), day: r.day.slice(0, 10),
+    counted: exact(r.counted), off: exact(r.off), gap: exact(r.gap), toLoad: exact(r.to_load), runsOpen: r.runs_open,
+  }));
 }
 
 /** What the books held of some goods on the evening of a day. */

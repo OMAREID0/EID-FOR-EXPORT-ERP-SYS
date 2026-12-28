@@ -27,6 +27,7 @@ import {
 } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
 import { type LaborTarget, parseLaborTargets } from "./labor-targets.ts";
+import { customerBalanceCents, supplierBalanceCents } from "./party-balance.ts";
 import { assertPeriodOpen } from "./periods.ts";
 import {
   addBatchDirectCost,
@@ -145,6 +146,12 @@ async function rawBags(q: Q, gradeId: number, kg: string, bags: string, by: { do
 
 const LINES: Record<string, number[]> = { L1: [1, 2, 3, 4], L2: [5, 6, 7, 8] };
 const kilnsOf = (typed: string) => LINES[typed] ?? [Number(typed)];
+
+/** A count more than 5% away from the books is worth a look: a zero too many is a loss at once. */
+function farOff(difference: string | number, counted: string): Said[] {
+  const [off, books] = [Number(difference), Number(counted) - Number(difference)];
+  return Math.abs(off) * 20 > books ? [{ what: "countGap", text: String(off) }] : [];
+}
 
 /** Every document of the day, in the order it has to be posted. */
 function readDay(day: Day): { jobs: Job[]; problems: DayProblem[]; body: DayBody } {
@@ -367,13 +374,12 @@ function readDay(day: Day): { jobs: Job[]; problems: DayProblem[]; body: DayBody
     if (what === "supplier" || what === "customer" || what === "wages") {
       const who = line.id("who");
       add(line, 70, async (q) => {
-        if (what === "supplier") await postSupplierPayment(q, { ...args, supplierId: who });
-        else if (what === "customer") await postCustomerPayment(q, { ...args, customerId: who });
-        else {
-          const advance = parseCents(amount) > (await workerWagesAccrued(q, who));
-          await postPayroll(q, { ...args, workerId: who, periodFrom: `${docDate.slice(0, 7)}-01`, periodTo: docDate, advance });
-          return advance ? ["advance"] : [];
-        }
+        const owed = what === "supplier" ? supplierBalanceCents : what === "customer" ? customerBalanceCents : workerWagesAccrued;
+        const advance = parseCents(amount) > (await owed(q, who));
+        if (what === "supplier") await postSupplierPayment(q, { ...args, supplierId: who, advance });
+        else if (what === "customer") await postCustomerPayment(q, { ...args, customerId: who, advance });
+        else await postPayroll(q, { ...args, workerId: who, periodFrom: `${docDate.slice(0, 7)}-01`, periodTo: docDate, advance });
+        return advance ? [what === "customer" ? "paidAhead" : "advance"] : [];
       });
     } else if (what === "move") {
       const to = line.pick("toBox");
@@ -412,9 +418,9 @@ function readDay(day: Day): { jobs: Job[]; problems: DayProblem[]; body: DayBody
       add(line, 80, async (q) => (done ? [] : settle(q, 0n)));
     } else if (what === "store") {
       const args = { docDate, gradeId: Number(id), bagWeightKg: kg ?? KILO_BAG, counted, userId: createdBy, role: "Admin" as const };
-      add(line, 81, async (q) => void (await countCharcoal(q, args)));
+      add(line, 81, async (q) => farOff((await countCharcoal(q, args)).difference, counted));
     } else if (what === "sacks") {
-      add(line, 82, async (q) => void (await countPacking(q, { docDate, itemId: Number(id), counted: Number(counted), createdBy })));
+      add(line, 82, async (q) => farOff((await countPacking(q, { docDate, itemId: Number(id), counted: Number(counted), createdBy })).quantityDifference, counted));
     } else {
       // The cash counted tonight is what the next day starts with.
       const next = new Date(`${docDate}T00:00:00Z`);
@@ -532,7 +538,7 @@ export type DayStatus = "Posted" | "Draft" | "NoWork" | "Empty";
 
 /** Entries the program makes by itself: at the end of a month, and to carry a cost that was put right to where it went. */
 const NO_WORK_OF_THAT_DAY = [
-  "Depreciation", "IncomeTax", "LateCost", "FoundWoodPrice", "WoodCountValue", "PackingPrice", "DeliveryCorrection", "PurchaseCorrection", "OpeningCorrection",
+  "Depreciation", "IncomeTax", "CashDifference", "LateCost", "FoundWoodPrice", "WoodCountValue", "PackingPrice", "DeliveryCorrection", "PurchaseCorrection", "OpeningCorrection",
 ];
 
 /** How far each day is typed. Documents of any screen count, not only the ones of the day page. */

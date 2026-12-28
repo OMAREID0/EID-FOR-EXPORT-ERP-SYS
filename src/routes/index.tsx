@@ -6,6 +6,7 @@ import { Card, CardGrid, Money, PageStack, Select, Stat, WeightPair } from "@/co
 import { PerformanceBoard } from "@/components/performance-board";
 import { BackupLine } from "@/components/backup-panel";
 import { MonthHeadline, monthName } from "@/components/month-result";
+import { countedBox } from "@/components/wallet-options";
 import { getBackupState, getDashboard, getVisibility } from "@/lib/plant/api";
 import { chamberLabel, MONTH_NAMES } from "@/lib/plant/i18n";
 import { weightLabel } from "@/lib/plant/units";
@@ -153,7 +154,10 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
           {watch.countAgain.length ? (
             <p className="mt-2 text-sm text-warn">{tr("countAgain").replace("{what}", countNames(watch.countAgain))}</p>
           ) : null}
-          {watch.lowWood.length === 0 && watch.lowYield.length === 0 && watch.countAgain.length === 0 ? (
+          {watch.cashGaps.map((gap) => (
+            <p key={gap.wallet} className="mt-2 text-sm text-warn">{countedBox(tr, gap.wallet, gap.day, gap.off)}</p>
+          ))}
+          {watch.lowWood.length === 0 && watch.lowYield.length === 0 && watch.countAgain.length === 0 && watch.cashGaps.length === 0 ? (
             <p className="mt-2 text-sm text-ink-soft">{tr("noAlerts")}</p>
           ) : null}
           {watch.lowWood.map((row) => (

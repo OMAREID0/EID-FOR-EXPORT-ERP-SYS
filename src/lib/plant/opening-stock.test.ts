@@ -9,7 +9,9 @@ import { dashboardViews } from "./dashboard.ts";
 import type { DayBody } from "./day-rows.ts";
 import { backupBooks, restoreBooks } from "./backup-tables.ts";
 import { readContainerFile } from "./container-files.ts";
-import { closeMonth, openMonths } from "./month-close.ts";
+import { CLOSE_ITEMS } from "./close-checks.ts";
+import { closeMonth } from "./month-close.ts";
+import { openMonths } from "./periods.ts";
 import {
   assertNotPosted,
   correctFirstBalance,
@@ -539,8 +541,8 @@ describe("starting the books", () => {
     await b.post(whole(b));
     const [march] = await openMonths(b.q);
     assert.equal(march!.code, "2026-03");
-    const why = { days: "x", wood: "x", assets: "x", runs: "x", rates: "x", checks: "x", drafts: "x", notebook: "x" };
-    await closeMonth(b.q, { periodId: march!.id, reasons: why, createdBy: "test", appVersion: "test" });
+    const reasons = Object.fromEntries(CLOSE_ITEMS.map((item) => [item, "x"]));
+    await closeMonth(b.q, { periodId: march!.id, reasons, createdBy: "test", appVersion: "test" });
     // March took 1,000 of the truck.
     assert.equal((await companyPnl(b.q, { from: "2026-03-01", to: "2026-03-31" })).netProfit, -1_000_00n);
     const state = await openingState(b.q);

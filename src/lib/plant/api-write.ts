@@ -44,8 +44,9 @@ import {
   WALLETS,
 } from "./types";
 import { parseCents } from "./decimal";
-import { actor, actorAny, fail } from "./api-shared";
+import { actor, actorAny, fail, monthZ } from "./api-shared";
 import { letCountsStand } from "./counts";
+import { inMonth, newestOnly } from "./month-list";
 import { assertBagName, assertBagWeightKg } from "./validate";
 
 const cashMethodZ = z.enum(CASH_METHODS);
@@ -128,6 +129,7 @@ export const saveSupplierPayment = createServerFn({ method: "POST" })
       amount: z.string(),
       paymentMethod: cashMethodZ,
       notes: z.string().optional(),
+      advance: z.boolean(),
       clientNonce: z.string(),
       ...correctsZ,
     }),
@@ -362,14 +364,15 @@ export const saveFinishBatch = createServerFn({ method: "POST" })
 /** Closed runs, newest first, with the cost of a bag before and after its wood was counted. */
 export const listKilnRuns = createServerFn({ method: "GET" })
   .middleware([authMiddleware])
-  .validator(z.object({ limit: z.number().int().min(1).max(500) }))
+  .validator(monthZ)
   .handler(async ({ context, data }) => {
     try {
       const q = await getQ();
       await actor(q, context.userId, "seeCost");
       const rows = await q<{ id: number }>(
-        `select id from production_batches where status = 'Closed' order by end_doc_date desc, id desc limit $1`,
-        [data.limit],
+        `select id from production_batches where status = 'Closed' and ${inMonth("end_doc_date")}
+          order by end_doc_date desc, id desc ${newestOnly(1, 60)}`,
+        [data?.month ?? null],
       );
       const counts = await loadCounts(q);
       const runs = [];
@@ -547,6 +550,7 @@ export const saveCustomerPayment = createServerFn({ method: "POST" })
       amount: z.string(),
       paymentMethod: cashMethodZ,
       notes: z.string().optional(),
+      advance: z.boolean(),
       clientNonce: z.string(),
       ...correctsZ,
     }),

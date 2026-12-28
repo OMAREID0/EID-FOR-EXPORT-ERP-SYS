@@ -1,6 +1,8 @@
+import { boxCounts } from "./cash-count.ts";
 import { formatCents } from "./decimal.ts";
 import { localTodayISO } from "./dates.ts";
 import { toCountAgain } from "./counts.ts";
+import { openMonths } from "./periods.ts";
 import { type Q, money, one } from "./posting-core.ts";
 
 export async function plantAlerts(q: Q) {
@@ -45,11 +47,15 @@ export async function plantAlerts(q: Q) {
       group by s.id, s.name
       order by s.name`,
   );
+  // A month that is closed has put its difference in the books.
+  const [open] = await openMonths(q);
+  const boxes = open ? await boxCounts(q, { from: open.from, to: localTodayISO() }) : [];
   return {
     uninvested: formatCents(cashTotal),
     idleCash: idleLimit > 0n && cashTotal > idleLimit,
     lowWood,
     countAgain: await toCountAgain(q),
+    cashGaps: boxes.flatMap(({ wallet, day, off }) => (day && off !== 0n ? [{ wallet, day, off: formatCents(off) }] : [])),
     wood,
     lowYield: yields,
     suppliers,
