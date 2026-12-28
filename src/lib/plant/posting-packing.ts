@@ -422,13 +422,16 @@ const CAME_IN = new Set(["PackingPurchase", "PackingFromCharcoal", "OpeningStock
 /** What a document holds, while its moves are read. `all` is what they add up to, and `day` its real day. */
 type HeldBags = Lot & { sourceType: string; sourceId: number; kind: MoveKind; day: string; was: Cents; all: number };
 
+/** The order in time. On one day first what came, then what was used, and what was counted in the evening. */
+const timeOf = (m: string) => `coalesce(${m}.corrects_on, ${m}.doc_date),
+  case when ${m}.kind in ('Bought', 'FromCharcoal') then 0 when ${m}.source_type = 'PackingCount' then 2 else 1 end`;
+
 /**
  * Work out again what every document paid for its empty bags, as if each purchase had been typed
  * right from the start. The difference goes to the kiln runs, sales, containers and counts that
  * took them, in their own months.
  */
 async function revalueItem(q: Q, itemId: number, entry: PurchaseEntry) {
-  // In the order of the days: what came, what was used, and what was counted in the evening.
   const moves = await q<{
     kind: MoveKind; quantity: number; value: string; source_type: string; source_id: number; day: string; dropped: boolean;
   }>(
@@ -437,9 +440,7 @@ async function revalueItem(q: Q, itemId: number, entry: PurchaseEntry) {
        from packing_moves m
        left join packing_purchases p on m.source_type = 'PackingPurchase' and p.id = m.source_id
        left join opening_items o on m.source_type = 'OpeningStock' and o.id = m.source_id
-      where m.item_id = $1
-      order by coalesce(m.corrects_on, m.doc_date),
-               case when m.kind in ('Bought', 'FromCharcoal') then 0 when m.source_type = 'PackingCount' then 2 else 1 end, m.id`,
+      where m.item_id = $1 order by ${timeOf("m")}, m.id`,
     [itemId],
   );
   const held = new Map<string, HeldBags>();
@@ -495,8 +496,8 @@ async function revalueItem(q: Q, itemId: number, entry: PurchaseEntry) {
 }
 
 /**
- * Empty bags typed for a day before others pay the price of that day, and the ones after them are
- * priced again. Call it before the work, and what it returns after the work.
+ * Empty bags that are typed after others, and moved before them, pay the price of that time. The
+ * ones after them are priced again. Call it before the work, and what it returns after the work.
  */
 export async function watchLateBags(q: Q): Promise<(createdBy: string) => Promise<void>> {
   const { last } = await one<{ last: number }>(q, `select coalesce(max(id), 0) as last from packing_moves`);
@@ -504,8 +505,7 @@ export async function watchLateBags(q: Q): Promise<(createdBy: string) => Promis
     const late = await q<{ item_id: number; day: string }>(
       `select m.item_id, min(coalesce(m.corrects_on, m.doc_date))::text as day from packing_moves m
         where m.id > $1 and m.quantity <> 0
-          and exists (select 1 from packing_moves o where o.item_id = m.item_id and o.id <= $1
-                                                      and coalesce(o.corrects_on, o.doc_date) > coalesce(m.corrects_on, m.doc_date))
+          and exists (select 1 from packing_moves o where o.item_id = m.item_id and o.id <= $1 and (${timeOf("o")}) > (${timeOf("m")}))
         group by m.item_id`,
       [last],
     );

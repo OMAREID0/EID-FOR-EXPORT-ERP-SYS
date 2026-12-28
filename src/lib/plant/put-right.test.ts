@@ -369,6 +369,14 @@ const STORIES: Record<string, (b: Books, right: boolean) => Promise<unknown>> = 
     await b.closeMarch();
     if (!right) await b.keep(() => correctPlain(b.q, "ContainerCost", id, used(50), packContainerBags));
   },
+  "a sale with empty bags, typed before the dearer ones that came on that day": async (b, right) => {
+    await b.buy(2, 100);
+    await b.buySacks(2, 100);
+    if (right) await b.buySacks(25, 100, 9);
+    await b.sell(25, 40, 40);
+    if (!right) await b.buySacks(25, 100, 9);
+    await b.sell(33, 10, 60);
+  },
   "empty bags of the first day, ten times too many, used and counted": async (b, right) => {
     await b.firstDay(sacksHad(right ? "100" : "1000"));
     await b.buy(2, 60);
