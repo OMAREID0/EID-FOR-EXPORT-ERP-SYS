@@ -375,8 +375,8 @@ function readDay(day: Day): { jobs: Job[]; problems: DayProblem[]; body: DayBody
         const owed = what === "supplier" ? supplierBalanceCents : what === "customer" ? customerBalanceCents : workerWagesAccrued;
         const advance = parseCents(amount) > (await owed(q, who));
         if (what === "customer") {
-          const { exchange } = await postCustomerPayment(q, { ...args, customerId: who, advance });
-          return exchange ? [{ what: "exchangeToo", text: exchange }] : advance ? ["paidAhead"] : [];
+          await postCustomerPayment(q, { ...args, customerId: who, advance });
+          return advance ? ["paidAhead"] : [];
         }
         if (what === "supplier") await postSupplierPayment(q, { ...args, supplierId: who, advance });
         else await postPayroll(q, { ...args, workerId: who, periodFrom: `${docDate.slice(0, 7)}-01`, periodTo: docDate, advance });
@@ -390,7 +390,7 @@ function readDay(day: Day): { jobs: Job[]; problems: DayProblem[]; body: DayBody
       const direction = what === "putIn" ? "PutIn" : what === "tax" ? "Tax" : "Took";
       add(line, 70, async (q) => {
         const { over } = await postOwnerMove(q, { ...args, direction, wallet });
-        return over ? [{ what: "taxOver", text: over }] : [];
+        return over ? [{ what: over.canEnd ? "taxOverLast" : "taxOver", text: over.amount }] : [];
       });
     }
   }

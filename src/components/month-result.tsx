@@ -40,9 +40,12 @@ const percent = (value: string | null) => (value == null ? "—" : isolate(`${va
 
 export function MonthHeadline({ figures }: { figures: MonthFigures }) {
   const { tr } = usePlant();
-  const { corrections, rebates = "0", counts = "0" } = figures;
-  const { withoutFound } = figures;
-  const said: [DictKey, string][] = [["whyDiffer", corrections], ["whyRebates", rebates], [counts.startsWith("-") ? "countsTook" : "countsGave", counts.replace("-", "")]];
+  const { withoutFound, corrections, rebates = "0", counts = "0" } = figures;
+  // Version 11.1 kept only the sum of the counts.
+  const { missed = counts.startsWith("-") ? counts.slice(1) : "0", found = counts.startsWith("-") ? "0" : counts, soldAbove = "0" } = figures;
+  const said: [DictKey, string][] = [
+    ["whyDiffer", corrections], ["whyRebates", rebates], ["countsTook", missed], ["countsGave", found], ["soldAbove", soldAbove],
+  ];
   return (
     <>
       <MarkupSays markup={figures.markup} limits={figures.limits} className="font-display text-2xl" />

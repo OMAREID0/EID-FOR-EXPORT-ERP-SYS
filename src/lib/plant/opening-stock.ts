@@ -37,6 +37,7 @@ import { PlantError } from "./errors.ts";
 import { restartNumbers } from "./backup-tables.ts";
 import { clearMovements } from "./seed.ts";
 import { signedLine } from "./late-cost.ts";
+import { setCustomerType } from "./parties.ts";
 import { assertPeriodOpen } from "./periods.ts";
 import { addOpeningBags, takeBackOpeningBags } from "./posting-packing.ts";
 import {
@@ -236,16 +237,21 @@ async function named(q: Q, kind: keyof typeof NAMED, name: string): Promise<numb
   return found?.id ?? null;
 }
 
+type PartyKind = "supplier" | "customer" | "exporter" | "worker";
+
 /** The supplier or customer with this name, added when he is new. A worker needs his day rate, so he is added on his own page. */
-async function partyNamed(q: Q, kind: "supplier" | "customer" | "worker", name: string): Promise<{ id: number; isNew: boolean }> {
-  const known = await named(q, kind, name);
-  if (known != null) return { id: known, isNew: false };
+async function partyNamed(q: Q, kind: PartyKind, name: string): Promise<{ id: number; isNew: boolean }> {
+  const known = await named(q, kind === "exporter" ? "customer" : kind, name);
+  if (known != null) {
+    if (kind === "exporter") await setCustomerType(q, { id: known, customerType: "Export" });
+    return { id: known, isNew: false };
+  }
   if (kind === "worker") throw new PlantError("NOT_FOUND", `There is no worker named ${name}. Add him with his day rate first.`, 404);
   const made = await one<{ id: number }>(
     q,
     kind === "supplier"
       ? `insert into suppliers (name) values ($1) returning id`
-      : `insert into customers (name, customer_type) values ($1, 'Local') returning id`,
+      : `insert into customers (name, customer_type) values ($1, '${kind === "exporter" ? "Export" : "Local"}') returning id`,
     [name],
   );
   return { id: made.id, isNew: true };
@@ -335,14 +341,14 @@ function readPage(by: By, body: DayBody, lists: Lists, docs: Map<string, string>
     });
   }
   for (const line of linesOf("hadDebts")) {
-    const kind = line.pick("what") as "supplier" | "customer" | "worker";
+    const kind = line.pick("what") as PartyKind;
     const name = nameOn(line);
     const direction = line.pick("side") === "owesUs" ? "Debit" : "Credit";
     const amount = line.number("amount");
     add([line], 20, "Opening", async (q) => {
       const party = await partyNamed(q, kind, name);
-      once(`${kind} ${party.id}`);
-      const partyType = ({ supplier: "Supplier", customer: "Customer", worker: "Worker" } as const)[kind] satisfies PartyType;
+      const partyType = ({ supplier: "Supplier", customer: "Customer", exporter: "Customer", worker: "Worker" } as const)[kind] satisfies PartyType;
+      once(`${partyType} ${party.id}`);
       const args = { ...by, partyType, partyId: party.id, accountCode: openingControlAccount(partyType) };
       return { id: await postOpening(q, { ...args, amount: parseCents(amount), direction }), isNew: party.isNew };
     });

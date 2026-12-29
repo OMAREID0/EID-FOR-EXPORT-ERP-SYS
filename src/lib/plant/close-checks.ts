@@ -94,8 +94,13 @@ async function daysWithoutWages(q: Q, month: Month, days: { day: string; status:
     .map(({ day }) => ({ day }));
 }
 
-/** Costs that came in both months before, and not in this one: a salary, the electricity. */
+/**
+ * Costs that came in both months before, and not in this one: a salary, the electricity. The first
+ * two months have nothing to be compared with, so he looks for them himself.
+ */
 async function usualCosts(q: Q, month: Month): Promise<Missing[]> {
+  const first = await firstDay(q);
+  if (!first || first.slice(0, 7) > monthsBefore(month, 2).slice(0, 7)) return [{ word: "usualUnknown" }];
   const rows = await q<{ en: string; ar: string }>(
     `select c.name_en as en, c.name_ar as ar
        from expense_categories c
@@ -150,8 +155,9 @@ async function oldDebts(q: Q, month: Month): Promise<Missing[]> {
     `select worker_id as id, max(day)::text as day
        from (select worker_id, doc_date as day from daily_labor_logs union all select worker_id, doc_date from payroll_payouts) x group by worker_id`,
   );
+  const start = (await firstDay(q)) ?? "";
   const workers = (await workerBalances(q)).map((w) => ({
-    name: w.name, ahead: -money(w.balance), day: last.find((l) => l.id === w.id)?.day.slice(0, 10) ?? "",
+    name: w.name, ahead: -money(w.balance), day: last.find((l) => l.id === w.id)?.day.slice(0, 10) ?? start,
   }));
   return [
     ...late.map((p): Missing => ({ name: { en: p.name, ar: p.name }, word: "lateDebt", amounts: [formatCents(p.buckets[3])] })),

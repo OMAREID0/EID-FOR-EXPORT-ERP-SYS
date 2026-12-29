@@ -141,7 +141,12 @@ export type MonthFigures = {
   rebates?: string;
   /** What the counts of the month found (above zero) or missed. It is in the profit and in the percent. */
   counts?: string;
-  /** The percent without what the counts found, or a pile that was counted too high would make a bad month look good. */
+  /** The two sides of it. Wood, goods and cash are looked at one by one, so extra wood hides no missing charcoal. */
+  found?: string;
+  missed?: string;
+  /** What a machine brought above its value in the books. It is in the profit and in the percent. */
+  soldAbove?: string;
+  /** The percent without what was found or sold above its value: a pile that is counted too high makes a bad month look good. */
   withoutFound?: Markup;
   netProfit: string;
   taxPercent: string | null;
@@ -154,19 +159,23 @@ export type MonthFigures = {
   boxes: { wallet: Wallet; amount: string }[];
 };
 
-/** What the counts of a month did to its own profit: wood, charcoal, empty bags and cash. */
-async function countedIn(q: Q, month: Month): Promise<Cents> {
-  const { found } = await one<{ found: string }>(
-    q,
-    `select coalesce(sum(l.credit - l.debit), 0)::text as found
-       from journal_lines l join journal_entries e on e.id = l.entry_id
-      where l.account_code = any($1::text[]) and e.corrects_on is null and e.doc_date between $2 and $3`,
+/** What is in the own profit of a month without work: counts of wood, of charcoal and empty bags, and of cash, and machines that were sold. */
+async function notEarned(q: Q, month: Month) {
+  const rows = await q<{ sold: boolean; v: string }>(
+    `select e.source_type = 'AssetOut' as sold, sum(l.credit - l.debit)::text as v
+       from journal_lines l join journal_entries e on e.id = l.entry_id join accounts a on a.code = l.account_code
+      where e.corrects_on is null and e.doc_date between $2 and $3
+        and (l.account_code = any($1::text[]) or (e.source_type = 'AssetOut' and a.kind = 'expense'))
+      group by e.source_type = 'AssetOut', l.account_code`,
     [[ACCOUNTS.WoodVariance, ACCOUNTS.StockCount, ACCOUNTS.CashCount], month.from, month.to],
   );
-  return money(found);
+  const above = (sold: boolean) => rows.reduce((sum, r) => (r.sold === sold && money(r.v) > 0n ? sum + money(r.v) : sum), 0n);
+  const counts = rows.reduce((sum, r) => (r.sold ? sum : sum + money(r.v)), 0n);
+  const found = above(false);
+  return { counts, found, missed: found - counts, soldAbove: above(true) };
 }
 
-/** The percent of the month when its counts had fitted. */
+/** The percent of the month without money that nobody earned. */
 async function markupWithout(q: Q, month: Month, pnl: CompanyPnl, found: Cents): Promise<Markup> {
   const { due, before } = await taxRule(q, month);
   const operatingProfit = pnl.operatingProfit - found;
@@ -185,7 +194,7 @@ export async function monthFigures(q: Q, month: Month): Promise<MonthFigures> {
   const year = await companyPnl(q, { from: yearFrom, to });
   const three = await companyPnl(q, { from: threeFrom, to });
   const balance = await balanceSides(q, to);
-  const counts = await countedIn(q, month);
+  const { counts, found, missed, soldAbove } = await notEarned(q, month);
   const named = (rows: { code: string; ar: string; amount: Cents }[]) =>
     rows.map((r) => ({ name: accountName(r.code, r.ar), amount: formatCents(r.amount) }));
   const boxes = [];
@@ -212,7 +221,10 @@ export async function monthFigures(q: Q, month: Month): Promise<MonthFigures> {
     corrections: formatCents(pnl.corrections),
     rebates: formatCents(pnl.separate),
     counts: formatCents(counts),
-    ...(counts > 0n ? { withoutFound: await markupWithout(q, month, pnl, counts) } : {}),
+    found: formatCents(found),
+    missed: formatCents(missed),
+    soldAbove: formatCents(soldAbove),
+    ...(found + soldAbove > 0n ? { withoutFound: await markupWithout(q, month, pnl, found + soldAbove) } : {}),
     netProfit: formatCents(pnl.netProfit),
     taxPercent: await rateOn(q, "Tax", "", to),
     markup: monthlyMarkup(pnl),

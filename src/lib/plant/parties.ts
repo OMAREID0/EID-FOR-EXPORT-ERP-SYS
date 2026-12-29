@@ -33,6 +33,11 @@ export async function insertCustomer(
   };
 }
 
+/** The money of an export customer is typed on his container, so the kind decides which receipts are refused. */
+export async function setCustomerType(q: Q, args: { id: number; customerType: "Local" | "Export" }): Promise<void> {
+  await q(`update customers set customer_type = $2 where id = $1`, [args.id, args.customerType]);
+}
+
 /** Shop buyers whose names nobody writes down share one customer. The owner can rename it. */
 export async function ensureWalkIn(q: Q): Promise<void> {
   await q(

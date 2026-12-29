@@ -80,6 +80,7 @@ function Inner() {
   const say = (m: Missing, item: Item) => {
     const [amount = "0", other = "0"] = m.amounts ?? [];
     if (item === "overhead") return tr("overheadMore").replace("{charged}", egp(amount)).replace("{spent}", egp(other));
+    if (item === "usual" && m.word) return tr(m.word);
     if (item === "containers" || item === "debts") return `${isolate(m.name![lang])}: ${tr(m.word!).replace("{amount}", egp(amount))}`;
     if (m.wallet) return countedBox(tr, m.wallet, m.day ?? null, amount);
     const what = m.word ? tr(m.word) : m.name ? m.name[lang] : (m.text ?? "");

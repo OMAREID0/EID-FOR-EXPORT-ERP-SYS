@@ -164,7 +164,7 @@ export function choicesFor(c: DayContext, section: DaySection, field: string, ro
       return named(boot.workers.filter((w) => w.is_active), (w) => w.name);
     case "what": {
       if (section === "hadDebts") {
-        return [["customer", "customer"], ["supplier", "supplier"], ["worker", "worker"]].map(([value, key]) => ({ value: value!, label: tr(key as DictKey) }));
+        return [["customer", "customer"], ["exporter", "exporter"], ["supplier", "supplier"], ["worker", "worker"]].map(([value, key]) => ({ value: value!, label: tr(key as DictKey) }));
       }
       const words = (list: [string, DictKey][]) => [none, ...list.map(([value, key]) => ({ value, label: tr(key) }))];
       if (section === "boxes") return words([["ship", "evShip"], ["invoice", "evInvoice"], ["cost", "evCost"], ["paid", "evPaid"]]);
@@ -369,7 +369,7 @@ export function lineTotal(c: DayContext, section: DaySection, row: DayRow): Cent
 
 const WARNING: Record<DayWarning["what"], DictKey> = {
   countAgain: "countAgain", countMoved: "countMoved", yieldOutside: "warnYield", sortGap: "sortGap", woodGap: "warnWood", countGap: "warnCount",
-  advance: "warnAdvance", paidAhead: "warnPaidAhead", taxOver: "taxOver", exchangeToo: "exchangeToo", cashGap: "warnCash",
+  advance: "warnAdvance", paidAhead: "warnPaidAhead", taxOver: "taxOver", taxOverLast: "taxOverLast", cashGap: "warnCash",
   tooEarly: "tooEarly", newName: "newName", boxBelowZero: "boxBelowZero",
 };
 const FAULT = { missing: "isMissing", notNumber: "isNoNumber", notWhole: "isNotWhole" } as const;

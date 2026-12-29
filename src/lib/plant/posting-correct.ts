@@ -126,12 +126,13 @@ const LEDGER_NAME: Partial<Record<CorrectKind, string>> = { RunCost: "BatchDirec
 
 /**
  * A document that was itself posted as a correction of a closed month is still about that month.
- * Correcting it again, or cancelling it, must not touch the profit of the month it sits in.
+ * Correcting it again, or cancelling it, must not touch the profit of the month it sits in. Its own
+ * entry comes first: the last tax payment of a year writes a second one, about that year.
  */
 async function correctedDate(q: Q, kind: CorrectKind, id: number): Promise<string | null> {
   const rows = await q<{ d: string | null }>(
     `select corrects_on::text as d from journal_entries
-      where source_type = $1 and source_id = $2 and reversal_of_id is null order by id desc limit 1`,
+      where source_type = $1 and source_id = $2 and reversal_of_id is null order by id limit 1`,
     [LEDGER_NAME[kind] ?? kind, id],
   );
   return rows[0]?.d?.slice(0, 10) ?? null;
@@ -308,7 +309,8 @@ async function replace<A extends NewArgs, R extends Posted>(
       return { made: null };
     }
     const newDay = await correctionDay(q, next.args.docDate);
-    const correctsOn = newDay.correctsOn ?? (next.args.docDate === old.doc_date.slice(0, 10) ? heldFor : null);
+    // The day the books have it on is not always its real day. As long as it is not typed again, the real one stays.
+    const correctsOn = (next.args.docDate === old.doc_date.slice(0, 10) ? heldFor : null) ?? newDay.correctsOn;
     if (!next.ownUndo) {
       // On another day the counts in between take the goods back first, before the new one uses them.
       const moved = MOVES_GOODS.has(kind) && (correctsOn ?? newDay.date) !== (heldFor ?? old.doc_date.slice(0, 10));
@@ -323,10 +325,11 @@ async function replace<A extends NewArgs, R extends Posted>(
     await q(`update ${table} set replaces_id = $2 where id = $1`, [made.id, id]);
     return { made };
   });
-  const { last } = await one<{ last: number }>(q, `select coalesce(max(id), 0)::int as last from journal_entries`);
-  const { made } = await (MOVES_GOODS.has(kind) ? letCountsStand(q, createdBy, work) : work());
-  if (kind === "WoodDelivery") await asOld(() => repriceFoundWood(q, id, entry));
-  await letCashCountsStand(q, last, { docDate: day.date, createdBy });
+  const made = await letCashCountsStand(q, createdBy, async () => {
+    const done = await (MOVES_GOODS.has(kind) ? letCountsStand(q, createdBy, work) : work());
+    if (kind === "WoodDelivery") await asOld(() => repriceFoundWood(q, id, entry));
+    return done.made;
+  });
   await assertNoWalletBelowZero(q);
   await audit(q, createdBy, kind, id, next ? "Correct" : "Cancel", null, made ? { replacedBy: made.id } : null, reason);
   return made;

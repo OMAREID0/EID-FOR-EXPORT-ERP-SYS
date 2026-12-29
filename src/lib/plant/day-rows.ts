@@ -128,7 +128,7 @@ export function isBlank(section: DaySection, row: DayRow): boolean {
 }
 
 /** A customer owes the factory, and the factory owes the others, unless he says so. */
-export const usualSide = (what: string) => (what === "customer" ? "owesUs" : "weOwe");
+export const usualSide = (what: string) => (what === "customer" || what === "exporter" ? "owesUs" : "weOwe");
 
 /** The line after one answer on it. An answer that belonged to the old type of the line goes with it. */
 export function answered(section: DaySection, row: DayRow, field: string, value: string): DayRow {
@@ -156,7 +156,7 @@ export type DayWarning = {
   section: DaySection;
   key: string;
   what:
-    | "countAgain" | "countMoved" | "yieldOutside" | "sortGap" | "woodGap" | "countGap" | "advance" | "paidAhead" | "cashGap" | "tooEarly" | "taxOver" | "exchangeToo"
+    | "countAgain" | "countMoved" | "yieldOutside" | "sortGap" | "woodGap" | "countGap" | "advance" | "paidAhead" | "cashGap" | "tooEarly" | "taxOver" | "taxOverLast"
     | "newName" | "boxBelowZero";
   /** The size of it, when it has one. */
   text?: string;

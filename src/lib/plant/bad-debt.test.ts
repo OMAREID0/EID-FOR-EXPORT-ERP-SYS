@@ -41,8 +41,8 @@ async function books() {
       ...by, docDate: "2026-03-05", customerId, gradeId: grade, bagWeightKg: "1", quantityBags: kilos, unitPrice: "20", amountPaid: "0",
       paymentMethod: "CreditOnAccount",
     });
-  const receive = (customerId: number, amount: string, advance = false) =>
-    postCustomerPayment(q, { ...by, docDate: "2026-03-08", customerId, amount, paymentMethod: "CashVault", advance });
+  const receive = (customerId: number, amount: string, more?: "advance" | "forOldDebt") =>
+    postCustomerPayment(q, { ...by, docDate: "2026-03-08", customerId, amount, paymentMethod: "CashVault", ...(more ? { [more]: true } : {}) });
   const giveUp = (customerId: number) => giveUpDebt(q, { customerId, docDate: "2026-04-10", notes: "given up", createdBy: "test" });
   /** 1,000 kg for 5,000 USD, at 50 EGP. */
   const preparing = async (docDate: string) =>
@@ -103,31 +103,39 @@ describe("a customer who will never pay", () => {
 describe("money of an export customer", () => {
   it("is typed on his container, and only an old debt or a sale is paid on his account", async () => {
     const b = await books();
-    await assertRefused(b.q, () => b.receive(b.buyers.abroad, "100", true), "EXPORT_MONEY", "on his container");
+    for (const more of ["advance", "forOldDebt"] as const) {
+      await assertRefused(b.q, () => b.receive(b.buyers.abroad, "100", more), "EXPORT_MONEY", "on his container");
+    }
     const box = await b.container("2026-03-06");
     await b.sell(b.buyers.abroad, 5);
-    await assertRefused(b.q, () => b.receive(b.buyers.abroad, "101", true), "EXPORT_MONEY", "on his container");
+    await assertRefused(b.q, () => b.receive(b.buyers.abroad, "101", "forOldDebt"), "EXPORT_MONEY", "on his container");
     await b.receive(b.buyers.abroad, "100");
     assert.equal(await customerBalanceCents(b.q, b.buyers.abroad), 250_000_00n);
     // A customer in the town who once bought a container has the same rule.
     await b.q(`update export_shipments set customer_id = $2 where id = $1`, [box, b.buyers.local]);
-    await assertRefused(b.q, () => b.receive(b.buyers.local, "1", true), "EXPORT_MONEY", "on his container");
+    await assertRefused(b.q, () => b.receive(b.buyers.local, "1", "forOldDebt"), "EXPORT_MONEY", "on his container");
   });
 
   it("for dollars of the first day is taken on his account, with the rate of today", async () => {
     const b = await books();
     await postOpening(b.q, { partyType: "Customer", partyId: b.buyers.abroad, accountCode: ACCOUNTS.AR, docDate: "2026-03-01", amount: 250_000_00n, direction: "Debit", createdBy: "test" });
-    await assertRefused(b.q, () => b.receive(b.buyers.abroad, "255000"), "OVERPAY", "exchange profit");
-    const { id, exchange } = await b.receive(b.buyers.abroad, "255000", true);
+    // Without his word that all of it is for the old debt it could be money of a container.
+    for (const more of [undefined, "advance"] as const) {
+      await assertRefused(b.q, () => b.receive(b.buyers.abroad, "255000", more), "OVERPAY", "on that container");
+    }
+    const { id, exchange } = await b.receive(b.buyers.abroad, "255000", "forOldDebt");
     const now = async () => [await customerBalanceCents(b.q, b.buyers.abroad), await walletBalance(b.q, "Vault"), (await companyPnl(b.q, all)).netProfit];
     assert.deepEqual([exchange, ...(await now())], ["5000.00", 0n, 255_000_00n, 5_000_00n]);
     const typed = { ...by, docDate: "2026-03-08", customerId: b.buyers.abroad, amount: "240000", paymentMethod: "CashVault" as const };
     await correctPlain(b.q, "CustomerPayment", id, typed, postCustomerPayment);
     assert.deepEqual(await now(), [10_000_00n, 240_000_00n, 0n]);
-    // That debt is paid. What comes now is for a container.
-    await b.receive(b.buyers.abroad, "10000");
+    // The last dollars of it bring more than what is left in EGP.
+    assert.equal((await b.receive(b.buyers.abroad, "25000", "forOldDebt")).exchange, "15000.00");
+    assert.equal((await b.receive(b.buyers.abroad, "5000", "forOldDebt")).exchange, "5000.00");
+    // More than double of the old debt in all is no exchange rate.
     await b.sell(b.buyers.abroad, 5);
-    await assertRefused(b.q, () => b.receive(b.buyers.abroad, "5000", true), "EXPORT_MONEY", "on his container");
+    await assertRefused(b.q, () => b.receive(b.buyers.abroad, "230101", "forOldDebt"), "EXPORT_MONEY", "on his container");
+    assert.equal((await b.receive(b.buyers.abroad, "100")).exchange, null);
     await assertReportsAgree(b.q);
     await assertBooksSurviveBackup(b.q);
   });

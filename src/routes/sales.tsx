@@ -187,6 +187,10 @@ function ReceiptForm({ correct, onDone }: { correct?: Receipt; onDone: () => voi
   const { tr, boot } = usePlant();
   const { busy, save } = useSave();
   const [clientNonce] = useState(nonce);
+  const customers = boot?.customers ?? [];
+  const [customerId, setCustomerId] = useState(correct?.customer_id ?? customers[0]?.id);
+  // An export customer pays ahead on his container. Here he can only pay more than his old debt.
+  const more = customers.find((c) => c.id === customerId)?.containers ? "forOldDebt" : "advance";
   return (
     <form
       className="form-grid"
@@ -202,6 +206,7 @@ function ReceiptForm({ correct, onDone }: { correct?: Receipt; onDone: () => voi
               paymentMethod: String(fd.get("paymentMethod")) as CashMethod,
               notes: String(fd.get("notes") ?? ""),
               advance: fd.get("advance") === "on",
+              forOldDebt: fd.get("forOldDebt") === "on",
               clientNonce,
               corrects: correct?.id,
             },
@@ -215,8 +220,8 @@ function ReceiptForm({ correct, onDone }: { correct?: Receipt; onDone: () => voi
       <CorrectNote show={correct != null} />
       <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={correct?.doc_date.slice(0, 10) ?? todayISO()} /></Field>
       <Field label={tr("customer")}>
-        <Select name="customerId" defaultValue={correct ? String(correct.customer_id) : undefined}>
-          {(boot?.customers ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        <Select name="customerId" value={customerId} onChange={(e) => setCustomerId(Number(e.target.value))}>
+          {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </Select>
       </Field>
       <Field label={tr("amount")}><Input name="amount" inputMode="decimal" defaultValue={correct?.amount} required /></Field>
@@ -224,7 +229,10 @@ function ReceiptForm({ correct, onDone }: { correct?: Receipt; onDone: () => voi
         <Select name="paymentMethod" defaultValue={correct?.payment_method ?? "CashVault"}>{methodOptions(tr)}</Select>
       </Field>
       <Field label={tr("notes")}><Input name="notes" defaultValue={correct?.notes} /></Field>
-      <label className="span-all flex items-center gap-2 text-sm"><input type="checkbox" name="advance" defaultChecked={Number(correct?.exchange) > 0} />{tr("advanceToo")}</label>
+      <label key={more} className="span-all flex items-center gap-2 text-sm">
+        <input type="checkbox" name={more} defaultChecked={more === "forOldDebt" && Number(correct?.exchange) > 0} />
+        {tr(more === "forOldDebt" ? "forOldDebt" : "advanceToo")}
+      </label>
       <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
     </form>
   );

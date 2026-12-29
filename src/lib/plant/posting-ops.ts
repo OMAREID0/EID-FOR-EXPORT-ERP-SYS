@@ -529,7 +529,8 @@ export async function postOwnerMove(
     createdBy: args.createdBy,
   });
   if (lastOfYear) await endTaxYear(q, { sourceType: "OwnerMove", sourceId: row.id, docDate: args.docDate, createdBy: args.createdBy });
-  return { id: row.id, over: over > 0n ? formatCents(over < amt ? over : amt) : null };
+  const above = over > 0n ? formatCents(over < amt ? over : amt) : null;
+  return { id: row.id, over: above && { amount: above, canEnd: (await taxYearToEnd(q, args.docDate)) != null } };
 }
 
 export async function accountBalance(q: Q, code: string): Promise<Cents> {

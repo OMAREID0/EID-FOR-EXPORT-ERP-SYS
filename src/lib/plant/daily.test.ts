@@ -247,6 +247,22 @@ describe("posting a whole day", () => {
     await assertBooksSurviveBackup(f.q);
   });
 
+  it("takes no money of a container as a receipt, or it would turn into profit", async () => {
+    const f = await factory();
+    await postOpening(f.q, {
+      partyType: "Customer", partyId: Number(f.buyer), accountCode: A.AR, docDate: "2026-03-01", amount: 10_000_00n, direction: "Debit", createdBy: "test",
+    });
+    const paid = (amount: string) => f.post({ cash: [{ what: "customer", who: f.buyer, amount, box: "Bank" }] });
+    for (const [amount, says] of [["250000", /on his container/], ["10001", /tick that/]] as const) {
+      const { problems } = await paid(amount);
+      assert.deepEqual(problems.map((p) => [p.key, p.what]), [["cash1", "refused"]]);
+      assert.match(problems[0]!.text!, says);
+    }
+    const day = await paid("10000");
+    assert.deepEqual([day.problems, day.warnings], [[], []]);
+    assert.deepEqual([await customerBalanceCents(f.q, Number(f.buyer)), (await companyPnl(f.q, all)).netProfit], [0n, 0n]);
+  });
+
   it("says when a count is far from the books, because a loss is booked at once", async () => {
     const f = await factory();
     const charcoal = { supplier: f.supplier, bag: f.bag, price: "100", paid: "CreditOnAccount" };

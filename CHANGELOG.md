@@ -6,7 +6,9 @@ The program: [README.md](README.md). On the factory PC: [DESKTOP_README.md](DESK
 
 - **Cash that a closed month had as missing is no gain when it is found again,** or when its paper is typed late: a payment to a supplier, money he took. It stands with the mistakes of closed months. Before, a losing month could show a profit.
 - **A cash count stands after its month is closed.** When a paper from before it is put right, the box keeps what was counted. Before, the same amount could go missing in the next month, and no page said so.
-- **Dollars that a customer owed on the first day** can come with more EGP than was typed then. The rest is exchange profit.
+- **Dollars that a customer owed on the first day** can come with more EGP than was typed then. He ticks on the Sales page that all of it is for the old debt, and the rest is exchange profit. The page of the first day has the kind "Export customer", and the kind of a customer can be changed on his card.
+- **The percent without luck.** The page of a month shows what the counts found and what they missed apart, and what a machine brought above its value. When something was found, it gives the percent without it, also when something else is missing.
+- **The first two months** have no usual costs to compare with. The list for closing them says so.
 - **A late bill of a cancelled container** has a kind of its own on the Expenses page.
 - "He will never pay" also works for a customer who paid ahead on another container.
 - A count of charcoal that is typed with a comma gets its warning too. Home warns about kilns with the limits of Settings.

@@ -212,7 +212,10 @@ export const MESSAGES: readonly (readonly [en: string, ar: string])[] = [
   ["This container was cancelled. Choose other work for this wage.", "هذه الحاوية ملغاة. اختر عملًا آخر لهذا الأجر."],
   ["This container was cancelled. It keeps its papers, and takes no new ones.", "هذه الحاوية ملغاة. تبقى أوراقها ولا تُضاف إليها أوراق جديدة."],
   ["This container was cancelled. Type this cost on the Expenses page, as a late bill of a cancelled container.", "هذه الحاوية ملغاة. سجّل هذه التكلفة من صفحة المصروفات كفاتورة متأخرة لحاوية ملغاة."],
-  ["This is more than he owes from the first day. Mark it as more than the debt, and the rest is booked as exchange profit.", "هذا أكثر مما عليه من أول يوم. علّم أنها أكثر من المستحق فيُسجل الباقي كربح فرق عملة."],
+  [
+    "This is more than he owes from the first day. Type money for a container on that container. If all of it is for the old debt, type it on the Sales page and tick that.",
+    "هذا أكثر مما عليه من أول يوم. فلوس الحاوية تُكتب على الحاوية نفسها. وإن كان المبلغ كله عن الدين القديم فاكتبه من صفحة المبيعات وعلّم ذلك.",
+  ],
   ["This container was cancelled.", "هذه الحاوية ملغاة."],
   ["This cost is inside kiln run {}, which is closed. Reopen the run first.", "هذه التكلفة داخل التشغيلة {1} المنتهية. أعد فتحها أولًا."],
   ["This day is before the kiln was started.", "هذا اليوم قبل بدء تشغيل الغرفة."],

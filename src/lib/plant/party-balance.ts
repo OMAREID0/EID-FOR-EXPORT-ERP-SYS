@@ -236,20 +236,24 @@ export async function customerBalanceCents(q: Q, customerId: number): Promise<Ce
   return (await balancesOf(q, CUSTOMER_LINES, customerId)).get(customerId) ?? 0n;
 }
 
+/** He is an export customer by his kind, or because he bought a container once. */
+export const BUYS_CONTAINERS = `(c.customer_type = 'Export' or exists (select 1 from export_shipments e where e.customer_id = c.id and e.status <> 'Void'))`;
+
 /**
- * What an export customer owes apart from his containers, and how much of it is still from the
- * first day. The money of a container is typed on it, so the dollars and the exchange rate stay
- * right. Null for a customer who never had one.
+ * What an export customer owes apart from his containers, what he owed on the first day, and the
+ * exchange profit on that so far. The money of a container is typed on it, so the dollars and the
+ * exchange rate stay right. Null for a customer who never had one.
  */
-export async function owedBesideContainers(q: Q, customerId: number): Promise<{ owed: Cents; firstDay: Cents } | null> {
-  const [row] = await q<{ exports: boolean; owed: string; first: string }>(
-    `select exists (select 1 from customers c where c.id = $1::int and c.customer_type = 'Export')
-              or exists (select 1 from export_shipments e where e.customer_id = $1::int and e.status <> 'Void') as exports,
-            coalesce(sum(amount), 0)::numeric(18,2)::text as owed, coalesce(sum(amount) filter (where invoice is null), 0)::numeric(18,2)::text as first
+export async function owedBesideContainers(q: Q, customerId: number): Promise<{ owed: Cents; firstDay: Cents; exchange: Cents } | null> {
+  const [row] = await q<{ exports: boolean; owed: string; first: string; exchange: string }>(
+    `select exists (select 1 from customers c where c.id = $1::int and ${BUYS_CONTAINERS}) as exports,
+            coalesce(sum(amount), 0)::numeric(18,2)::text as owed,
+            coalesce(sum(amount) filter (where kind like 'Opening%'), 0)::numeric(18,2)::text as first,
+            (select coalesce(sum(p.exchange), 0) from customer_payments p where p.customer_id = $1::int and p.reversed_on is null)::text as exchange
        from (${CUSTOMER_LINES}) x where ${LIVE} and coalesce(invoice, '') not like 'Container %'`,
     [customerId],
   );
-  return row?.exports ? { owed: parseCents(row.owed), firstDay: parseCents(row.first) } : null;
+  return row?.exports ? { owed: parseCents(row.owed), firstDay: parseCents(row.first), exchange: parseCents(row.exchange) } : null;
 }
 
 /** What all suppliers are owed, and what all customers owe. */

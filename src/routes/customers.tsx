@@ -3,7 +3,7 @@ import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
 import { useSave } from "@/components/form-kit";
 import { Button, Card, confirmAction, DateInput, Field, Input, Modal, Money, PageHead, PageStack, Select, todayISO } from "@/components/ui";
-import { createCustomer, getCustomerMovements, listCustomers, saveGivenUpDebt } from "@/lib/plant/api";
+import { createCustomer, getCustomerMovements, listCustomers, saveCustomerType, saveGivenUpDebt } from "@/lib/plant/api";
 import { docName } from "@/lib/plant/doc-names";
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -42,6 +42,28 @@ function NeverPays({ customer, onDone }: { customer: { id: number; name: string 
         {tr("neverPays")}
       </Button>
     </div>
+  );
+}
+
+/** A kind that was picked by mistake would refuse his receipts for good. */
+function OtherKind({ customer, onDone }: { customer: { id: number; customer_type: string }; onDone: () => Promise<void> }) {
+  const { tr } = usePlant();
+  const { busy, save } = useSave();
+  const exporter = customer.customer_type === "Export";
+  return (
+    <Button
+      variant="ghost"
+      className="mb-4"
+      disabled={busy}
+      onClick={() =>
+        void save(async () => {
+          await saveCustomerType({ data: { id: customer.id, customerType: exporter ? "Local" : "Export" } });
+          await onDone();
+        })
+      }
+    >
+      {tr(exporter ? "makeLocal" : "makeExporter")}
+    </Button>
   );
 }
 
@@ -107,6 +129,7 @@ function Inner() {
                 </span>
                 <Money value={c.balance} />
               </button>
+              {picked === c.id ? <OtherKind customer={c} onDone={async () => void (await Promise.all([reload(), refresh()]))} /> : null}
               {picked === c.id && Number(c.balance) > 0 ? <NeverPays customer={c} onDone={refresh} /> : null}
               {picked === c.id && moves ? (
                 <table className="mb-4 w-full text-sm">

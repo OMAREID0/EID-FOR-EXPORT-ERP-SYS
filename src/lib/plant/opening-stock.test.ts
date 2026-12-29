@@ -280,6 +280,29 @@ describe("the first day of the books", () => {
     assert.deepEqual(twice.problems.map((p) => [p.key, p.text]), [["1", "This one is on the page twice. Type one line with the sum of both."]]);
   });
 
+  it("adds an export customer as one, so his receipts are watched from the first day", async () => {
+    const b = await books();
+    const owes = (what: string, name: string) => ({ what, name, side: "owesUs", amount: "9000" });
+    const done = await b.post({ hadDebts: page(owes("exporter", "Gulf Trading"), owes("customer", "Nour"), owes("exporter", "Known Buyer")) });
+    assert.deepEqual([done.problems, done.warnings.map((w) => [w.key, w.what])], [[], [["0", "newName"], ["1", "newName"], ["2", "newName"]]]);
+    const kinds = () => b.q<{ name: string; kind: string }>(`select name, customer_type as kind from customers order by id`);
+    assert.deepEqual((await kinds()).map((c) => c.kind), ["Export", "Local", "Export"]);
+    // He was added as a local customer before, and here he says what he is.
+    const [nour] = await b.q<{ id: number }>(`select id from customers where name = 'Nour'`);
+    const [item] = await b.q<{ id: number }>(`select id from opening_balances where party_type = 'Customer' and party_id = $1`, [nour!.id]);
+    await cancelDocument(b.q, { kind: "Opening", id: item!.id, reason: "wrong kind", createdBy: "test" });
+    assert.deepEqual((await b.post({ hadDebts: page(owes("exporter", "nour")) })).problems, []);
+    assert.deepEqual((await kinds()).map((c) => c.kind), ["Export", "Export", "Export"]);
+    // Both kinds are customers, so the same name twice is still refused.
+    const twice = await b.post({ hadDebts: page(owes("exporter", "Sahara"), owes("customer", "Sahara")) });
+    assert.match(twice.problems[0]!.text!, /on the page twice/);
+    // The bank paid 100 more than the 9,000 of the first day, so 100 is exchange profit.
+    const pay = (amount: string) =>
+      postCustomerPayment(b.q, { ...by, customerId: nour!.id, docDate: "2026-03-05", amount, paymentMethod: "Bank", forOldDebt: true });
+    assert.equal((await pay("9100")).exchange, "100.00");
+    await assertRefused(b.q, () => pay("9000"), "EXPORT_MONEY");
+  });
+
   it("knows that a count found already what is typed only now", async () => {
     const b = await books();
     const had = (kg: string, bags: string, sacks: string): DayBody => ({

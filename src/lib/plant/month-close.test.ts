@@ -14,6 +14,7 @@ import {
   correctSale,
   countCharcoal,
   countPacking,
+  disposeAsset,
   finishBatch,
   money,
   plantAlerts,
@@ -152,10 +153,10 @@ describe("closing a month", () => {
     }
     await b.count("2026-03-31", "Vault", "99000");
     await countCharcoal(b.q, { docDate: "2026-03-31", gradeId: b.grade, bagWeightKg: "1", counted: "4000", userId: "test", role: "Admin" });
-    assert.deepEqual(Object.keys(await b.missing("2026-03")), ["runs"]);
-    await close({ runs: "They match" });
+    assert.deepEqual(Object.keys(await b.missing("2026-03")), ["usual", "runs"]);
+    await close({ runs: "They match", usual: "Salaries and rent are in" });
     const [log] = await b.q<{ after_json: string }>(`select after_json from audit_log where entity = 'Month'`);
-    assert.deepEqual(JSON.parse(log!.after_json).reasons, { runs: "They match" });
+    assert.deepEqual(JSON.parse(log!.after_json).reasons, { runs: "They match", usual: "Salaries and rent are in" });
     // The notebooks are compared once.
     const april = (await openMonths(b.q))[0]!;
     assert.equal(april.code, "2026-04");
@@ -295,7 +296,7 @@ describe("closing a month", () => {
     const tax = { ...by, docDate: "2026-04-05", direction: "Tax" as const, wallet: "Vault" as const };
     // More than the estimate of 600 would be in no profit.
     const much = await postOwnerMove(b.q, { ...tax, amount: "1000" });
-    assert.equal(much.over, "400.00");
+    assert.deepEqual(much.over, { amount: "400.00", canEnd: false });
     assert.equal((await correctPlain(b.q, "OwnerMove", much.id, { ...tax, amount: "600" }, postOwnerMove)).over, null);
     assert.equal(await accountBalance(b.q, A.IncomeTaxPayable), 0n);
     assert.equal(await walletBalance(b.q, "Vault"), 100_000_00n - 1_000_00n - 600_00n);
@@ -480,6 +481,22 @@ describe("a mistake of an older count", () => {
     assert.deepEqual([f.operatingProfit, f.counts, f.markup.afterTax, f.withoutFound?.afterTax], ["8000.00", "5000.00", "91.42", "20.00"]);
   });
 
+  it("does not let extra wood hide charcoal that is missing, and says what a machine brought", async () => {
+    const b = await books();
+    const lemon = await b.id(`select id from wood_types where code = 'lemon'`);
+    await postWoodDelivery(b.q, { ...by, docDate: "2026-03-03", supplierId: b.supplier, woodTypeId: lemon, weightTons: "20", pricePerTon: "1000" });
+    await b.sell("2026-03-10", 3000, "12");
+    await settleWoodPile(b.q, { docDate: "2026-03-31", woodTypeId: lemon, tonsCounted: "24", createdBy: "test" });
+    await countCharcoal(b.q, { docDate: "2026-03-31", gradeId: b.grade, bagWeightKg: "1", counted: "1600", userId: "test", role: "Admin" });
+    const [machine] = await b.q<{ id: number }>(`select id from fixed_assets`);
+    await disposeAsset(b.q, { id: machine!.id, docDate: "2026-03-20", amount: "15000", wallet: "Vault", createdBy: "test" });
+    const f = await b.close("2026-03");
+    // 6,000 on the sales, 4 tons too many, 400 kg missing, and 3,000 above the 12,000 of the machine.
+    assert.deepEqual([f.operatingProfit, f.counts, f.found, f.missed, f.soldAbove], ["9000.00", "0.00", "4000.00", "4000.00", "3000.00"]);
+    // Without the wood and the machine: 2,000 less tax over 34,000.
+    assert.deepEqual([f.withoutFound?.afterTax, f.withoutFound?.alert], ["4.70", true]);
+  });
+
   it("in a cash box is no gain when the money is found, or its paper is typed late", async () => {
     // On 28 March 11,000 left the vault for the supplier, and nobody typed it. Or the count did not see an envelope.
     const late: ((b: Books) => Promise<unknown>)[] = [
@@ -654,7 +671,8 @@ describe("the list before closing", () => {
       });
     for (const month of ["2026-03", "2026-04"]) await b.spend(`${month}-10`, "10");
     await phone("2026-04-11");
-    assert.equal((await b.missing("2026-04")).usual, undefined);
+    // The first two months have nothing to be compared with.
+    assert.deepEqual((await b.missing("2026-04")).usual, [{ word: "usualUnknown" }]);
     assert.deepEqual((await b.missing("2026-05")).usual, [{ name: { en: "Fuel", ar: "وقود" } }]);
     await b.spend("2026-05-10", "10");
     assert.equal((await b.missing("2026-05")).usual, undefined);

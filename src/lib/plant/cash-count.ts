@@ -7,7 +7,7 @@
 import { assertDocumentDate, daysBefore, laterOf } from "./dates.ts";
 import { type Cents, formatCents, parseCents } from "./decimal.ts";
 import { signedLine } from "./late-cost.ts";
-import { assertPeriodOpen, firstDay, type Month } from "./periods.ts";
+import { assertPeriodOpen, correctionDay, firstDay, type Month } from "./periods.ts";
 import { type JournalLine, type Q, money, one, postJournal, postTreasury, withSetting } from "./posting-core.ts";
 import { ACCOUNTS, type Wallet, WALLETS, walletAccount } from "./types.ts";
 
@@ -109,15 +109,19 @@ async function bookDifferences(
   }
 }
 
-/** What the closes booked as missing in each box, and nothing has explained since. */
-async function missingSoFar(q: Q): Promise<Map<Wallet, Cents>> {
-  const missing = new Map<Wallet, Cents>();
-  for (const { wallet, amount } of await q<{ wallet: Wallet; amount: string }>(
-    `select wallet, (case direction when 'Inflow' then amount else -amount end)::text as amount
-       from treasury_ledger where source_type = 'CashDifference' order by id`,
+/**
+ * What closed months had as missing, and nothing has explained since. The boxes are taken together:
+ * a transfer between them that is not typed yet makes one too full and another too empty.
+ */
+async function missingSoFar(q: Q): Promise<Cents> {
+  let missing = 0n;
+  for (const { off } of await q<{ off: string }>(
+    `select sum(case t.direction when 'Inflow' then t.amount else -t.amount end)::text as off
+       from treasury_ledger t join fiscal_periods p on p.id = t.source_id
+      where t.source_type = 'CashDifference' group by p.id order by p.start_date`,
   )) {
-    const left = (missing.get(wallet) ?? 0n) - money(amount);
-    missing.set(wallet, left > 0n ? left : 0n);
+    const left = missing - money(off);
+    missing = left > 0n ? left : 0n;
   }
   return missing;
 }
@@ -128,14 +132,14 @@ async function missingSoFar(q: Q): Promise<Map<Wallet, Cents>> {
  * typed its paper late, is no gain of this month: it stands with the corrections.
  */
 export async function postCashDifferences(q: Q, month: Month, args: { docDate: string; createdBy: string }) {
-  const missing = await missingSoFar(q);
+  let missing = await missingSoFar(q);
   const [own, old]: [Difference[], Difference[]] = [[], []];
   for (const { wallet, off, held } of await boxCounts(q, month)) {
     // No more can be missing than there is.
     const most = held > 0n ? held : 0n;
     const amount = -off > most ? -most : off;
-    const before = missing.get(wallet) ?? 0n;
-    const again = amount <= 0n ? 0n : amount < before ? amount : before;
+    const again = amount <= 0n ? 0n : amount < missing ? amount : missing;
+    missing -= again;
     own.push({ wallet, amount: amount - again });
     old.push({ wallet, amount: again });
   }
@@ -147,11 +151,13 @@ export async function postCashDifferences(q: Q, month: Month, args: { docDate: s
 }
 
 /**
- * A count that a close has booked stands. When a paper from before it is put right, the box keeps
- * what was counted then, and only what was missing or too much at that count changes. `since` is
- * the last ledger entry from before the correction.
+ * A count that a close has booked stands. When `work` puts a paper from before it right, the box
+ * keeps what was counted then, and only what was missing or too much at that count changes. That is
+ * written beside the correction, on the first open day, so the counts since then fit as they did.
  */
-export async function letCashCountsStand(q: Q, since: number, args: { docDate: string; createdBy: string }) {
+export async function letCashCountsStand<T>(q: Q, createdBy: string, work: () => Promise<T>): Promise<T> {
+  const { last } = await one<{ last: number }>(q, `select coalesce(max(id), 0)::int as last from journal_entries`);
+  const done = await work();
   const rows = await q<{ wallet: Wallet; month: number; day: string; moved: string }>(
     `select w.wallet, c.month, c.day::text as day, sum(l.debit - l.credit)::text as moved
        from unnest($1::text[], $2::text[]) with ordinality as w(wallet, account, place)
@@ -164,12 +170,14 @@ export async function letCashCountsStand(q: Q, since: number, args: { docDate: s
        join journal_lines l on l.account_code = w.account
        join journal_entries e on e.id = l.entry_id and e.id > $3 and e.corrects_on <= c.day
       group by w.wallet, w.place, c.month, c.day having sum(l.debit - l.credit) <> 0 order by w.place`,
-    [[...WALLETS], WALLETS.map(walletAccount), since],
+    [[...WALLETS], WALLETS.map(walletAccount), last],
   );
   for (const { wallet, month, day, moved } of rows) {
     const on = day.slice(0, 10);
+    const { date: docDate } = await correctionDay(q, on);
     await withSetting(q, "app.corrects_on", on, () =>
-      bookDifferences(q, { ...args, sourceId: month, memo: `The cash count of ${on} stands` }, [{ wallet, amount: -money(moved) }]),
+      bookDifferences(q, { docDate, createdBy, sourceId: month, memo: `The cash count of ${on} stands` }, [{ wallet, amount: -money(moved) }]),
     );
   }
+  return done;
 }

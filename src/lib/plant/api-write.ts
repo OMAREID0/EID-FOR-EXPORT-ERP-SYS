@@ -552,6 +552,7 @@ export const saveCustomerPayment = createServerFn({ method: "POST" })
       paymentMethod: cashMethodZ,
       notes: z.string().optional(),
       advance: z.boolean(),
+      forOldDebt: z.boolean(),
       clientNonce: z.string(),
       ...correctsZ,
     }),

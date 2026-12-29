@@ -1,4 +1,5 @@
 /** Export containers: packing them, their costs, shipping, the invoice, payments, and taking them back. */
+import { letCashCountsStand } from "./cash-count.ts";
 import {
   applyCharcoalGives,
   applyCharcoalTakes,
@@ -1046,33 +1047,36 @@ export async function voidContainer(
   if (box.status === "Shipped") await unshipContainer(q, { shipmentId: box.id, ...doc });
   for (const payment of payments) await takeBackExportPayment(q, { ...doc, id: payment.id, docDate: args.docDate });
 
-  for (const cost of await liveCosts(q, box.id)) {
-    const day = await correctionDay(q, cost.docDate);
-    if (cost.method !== "Wages" && args.keepCosts) {
-      const old = charged.get(cost.id);
-      const on = old ?? { date: args.docDate, correctsOn: null };
-      await expenseCost(q, cost, on, { docDate: old ? cost.docDate : args.docDate, createdBy: args.createdBy });
-      continue;
-    }
-    await withSetting(q, "app.corrects_on", day.correctsOn ?? "", async () => {
-      await q(`update export_container_costs set reversed_on = $2 where id = $1`, [cost.id, day.date]);
-      if (cost.method !== "Wages") {
-        await takeBackContainerCost(q, { ...doc, id: cost.id, docDate: day.date });
-        return;
+  // A cost that was never paid is taken back in its own month. The money he counted then stays.
+  await letCashCountsStand(q, args.createdBy, async () => {
+    for (const cost of await liveCosts(q, box.id)) {
+      const day = await correctionDay(q, cost.docDate);
+      if (cost.method !== "Wages" && args.keepCosts) {
+        const old = charged.get(cost.id);
+        const on = old ?? { date: args.docDate, correctsOn: null };
+        await expenseCost(q, cost, on, { docDate: old ? cost.docDate : args.docDate, createdBy: args.createdBy });
+        continue;
       }
-      await postJournal(q, {
-        sourceType: "ContainerWageBack",
-        sourceId: cost.id,
-        docDate: day.date,
-        createdBy: args.createdBy,
-        memo: `Wage of the cancelled container ${box.number || box.id}`,
-        lines: [
-          { account: ACCOUNTS.LaborPeriod, debit: cost.amount, credit: 0n, center: "Trading" },
-          { account: cost.account, debit: 0n, credit: cost.amount },
-        ],
+      await withSetting(q, "app.corrects_on", day.correctsOn ?? "", async () => {
+        await q(`update export_container_costs set reversed_on = $2 where id = $1`, [cost.id, day.date]);
+        if (cost.method !== "Wages") {
+          await takeBackContainerCost(q, { ...doc, id: cost.id, docDate: day.date });
+          return;
+        }
+        await postJournal(q, {
+          sourceType: "ContainerWageBack",
+          sourceId: cost.id,
+          docDate: day.date,
+          createdBy: args.createdBy,
+          memo: `Wage of the cancelled container ${box.number || box.id}`,
+          lines: [
+            { account: ACCOUNTS.LaborPeriod, debit: cost.amount, credit: 0n, center: "Trading" },
+            { account: cost.account, debit: 0n, credit: cost.amount },
+          ],
+        });
       });
-    });
-  }
+    }
+  });
   await releaseContainerWages(q, box.id);
   await q(`update export_shipments set status = 'Void', voided_at = now(), corrects_on = null where id = $1`, [box.id]);
   await audit(q, args.createdBy, "ExportShipment", box.id, "Void", { status: box.status }, {

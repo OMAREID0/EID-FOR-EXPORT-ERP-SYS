@@ -588,6 +588,8 @@ export async function postCustomerPayment(
     clientNonce?: string;
     /** More than he owes: the rest is money in advance, for what he takes later. */
     advance?: boolean;
+    /** Of an export customer: all of it is for his debt of the first day, so what is above that is exchange profit. */
+    forOldDebt?: boolean;
   },
 ) {
   const nonce = args.clientNonce ? requireNonce(args.clientNonce) : undefined;
@@ -602,14 +604,18 @@ export async function postCustomerPayment(
     throw new PlantError("INVALID_METHOD", "Receive the money into a cash box or a bank.");
   }
   const beside = await owedBesideContainers(q, args.customerId);
-  // Dollars he owed on the first day have no container. The bank pays them at the rate of today.
+  // Dollars he owed on the first day have no container. The bank pays them at the rate of today, and
+  // more than double is no exchange rate. Money for a container would be profit here, so he has to say it is not.
   const exchange = beside && amt > beside.owed ? amt - beside.owed : 0n;
   if (exchange > 0n) {
-    if (beside!.firstDay <= 0n) {
+    if (beside!.exchange + exchange > beside!.firstDay) {
       throw new PlantError("EXPORT_MONEY", "Type the money of an export customer on his container, on the Export page. If there is no container yet, add it first.");
     }
-    if (!args.advance) {
-      throw new PlantError("OVERPAY", "This is more than he owes from the first day. Mark it as more than the debt, and the rest is booked as exchange profit.");
+    if (!args.forOldDebt) {
+      throw new PlantError(
+        "OVERPAY",
+        "This is more than he owes from the first day. Type money for a container on that container. If all of it is for the old debt, type it on the Sales page and tick that.",
+      );
     }
   } else if (!args.advance && amt > (await customerBalanceCents(q, args.customerId))) {
     throw new PlantError("OVERPAY", "This is more than he owes. Mark it as an advance to take it anyway.");

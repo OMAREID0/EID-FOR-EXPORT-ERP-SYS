@@ -214,7 +214,7 @@ function MoveForm({ kind, row, taxYear, onDone }: Editing & { taxYear: number | 
             const { over } = await saveOwnerMove({
               data: { ...typed, ...more, direction, wallet: text("wallet") as Wallet, lastOfYear: fd.get("lastOfYear") === "on" },
             });
-            if (over) toast.warning(tr("taxOver").replace("{text}", isolate(groupThousands(over))));
+            if (over) toast.warning(tr(over.canEnd ? "taxOverLast" : "taxOver").replace("{text}", isolate(groupThousands(over.amount))));
           }
           toast.success(tr("success"));
           onDone();

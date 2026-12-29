@@ -8,10 +8,11 @@ import { rateOn } from "./rates";
 import { bookOpenMonths, closedMonths, monthFigures } from "./month-close";
 import { openingState } from "./opening-stock";
 import { openMonths } from "./periods";
+import { BUYS_CONTAINERS } from "./party-balance";
 import { getQ, withTx, withTxIf } from "./tx";
 import { formatCents, parseCents } from "./decimal";
 import { PlantError } from "./errors";
-import { ensureWalkIn, insertCustomer } from "./parties";
+import { ensureWalkIn, insertCustomer, setCustomerType } from "./parties";
 import { actor, actorAny, boot, fail } from "./api-shared";
 import { isPlantDemo } from "./persist";
 
@@ -64,8 +65,8 @@ export const bootstrapPlant = createServerFn({ method: "GET" })
             q<{ id: number; name: string; phone: string; is_active: boolean }>(
               `select id, name, phone, is_active from suppliers order by name`,
             ),
-            q<{ id: number; name: string; customer_type: string; phone: string; is_active: boolean; walk_in: boolean }>(
-              `select id, name, customer_type, phone, is_active, walk_in from customers order by walk_in, name`,
+            q<{ id: number; name: string; customer_type: string; phone: string; is_active: boolean; walk_in: boolean; containers: boolean }>(
+              `select c.id, c.name, c.customer_type, c.phone, c.is_active, c.walk_in, ${BUYS_CONTAINERS} as containers from customers c order by c.walk_in, c.name`,
             ),
             q<{ id: number; name: string; job_title: string; base_daily_rate: string; night_rate: string; default_bonus: string; is_active: boolean }>(
               `select id, name, job_title, base_daily_rate, night_rate, coalesce(default_bonus,0) as default_bonus, is_active from workers order by name`,
@@ -279,6 +280,20 @@ export const createCustomer = createServerFn({ method: "POST" })
           phone: data.phone,
           notes: data.notes,
         });
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+export const saveCustomerType = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ id: z.number().int().positive(), customerType: z.enum(["Local", "Export"]) }))
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        await actorAny(q, context.userId, ["sales", "export"]);
+        return setCustomerType(q, data);
       });
     } catch (e) {
       fail(e);
