@@ -385,7 +385,10 @@ function readDay(day: Day): { jobs: Job[]; problems: DayProblem[]; body: DayBody
       add(line, 70, async (q) => void (await postTransfer(q, { ...args, fromWallet: wallet, toWallet })));
     } else {
       const direction = what === "putIn" ? "PutIn" : what === "tax" ? "Tax" : "Took";
-      add(line, 70, async (q) => void (await postOwnerMove(q, { ...args, direction, wallet })));
+      add(line, 70, async (q) => {
+        const { over } = await postOwnerMove(q, { ...args, direction, wallet });
+        return over ? [{ what: "taxOver", text: over }] : [];
+      });
     }
   }
 

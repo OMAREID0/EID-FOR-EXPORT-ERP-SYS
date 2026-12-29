@@ -14,6 +14,9 @@ insert into expense_categories (code, name_en, name_ar, account_code) values
   ('BadDebt', 'Debt that nobody will pay', 'ديون معدومة', '5600')
 on conflict (code) do nothing;
 
+-- With the last tax payment for a year, what its estimate was too high or too low is put right.
+alter table owner_moves add column if not exists last_of_year boolean not null default false;
+
 -- Eleven tons in a kiln give 90 to 130 bags of 16 to 19 kg: 13 to 22 in a hundred. The warning came
 -- under 18, so nearly every good run had it.
 alter table company_settings alter column yield_warn_min set default 12;

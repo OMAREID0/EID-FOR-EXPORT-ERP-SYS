@@ -21,7 +21,7 @@ import { assertDocumentDate } from "./dates.ts";
 import { PlantError } from "./errors.ts";
 import { consumeCharcoalFifo } from "./fifo.ts";
 import { type CostSource, signedLine, undoCounts } from "./late-cost.ts";
-import { correctionDay } from "./periods.ts";
+import { correctionDay, firstDay, openMonths } from "./periods.ts";
 import {
   type JournalLine,
   type Q,
@@ -435,7 +435,44 @@ const OWNER_MOVE = {
   Tax: { memo: "Income tax paid", account: ACCOUNTS.IncomeTaxPayable },
 } as const;
 
-/** Money the owner takes out or puts in, and the income tax he pays. It is never profit or loss. */
+/** The year before `day`, when its last tax payment can be typed: the books hold all of it, and it is closed. */
+export async function taxYearToEnd(q: Q, day: string): Promise<number | null> {
+  const year = Number(day.slice(0, 4)) - 1;
+  const first = await firstDay(q);
+  const [open] = await openMonths(q, day);
+  return first && first <= `${year}-01-31` && (!open || open.from > `${year}-12-31`) ? year : null;
+}
+
+/**
+ * The real tax of a year is known with its last payment. What its estimate was too high or too low
+ * is tax of that year: it stands with the corrections, outside the percent of this month. The
+ * months of this year keep their own estimate.
+ */
+async function endTaxYear(q: Q, move: { sourceType: string; sourceId: number; docDate: string; createdBy: string }) {
+  const year = await taxYearToEnd(q, move.docDate);
+  if (year == null) throw new PlantError("VALIDATION", "A last payment is for a year that the books hold from its start, after its December is closed.");
+  const { since } = await one<{ since: string }>(
+    q,
+    `select coalesce(sum(l.credit - l.debit), 0)::text as since from journal_lines l join journal_entries e on e.id = l.entry_id
+      where l.account_code = $1 and e.source_type = 'IncomeTax' and e.doc_date > $2::date`,
+    [ACCOUNTS.IncomeTaxPayable, `${year}-12-31`],
+  );
+  const left = -(await accountBalance(q, ACCOUNTS.IncomeTaxPayable)) - money(since);
+  if (left === 0n) return;
+  await withSetting(q, "app.corrects_on", `${year}-12-31`, () =>
+    postJournal(q, {
+      ...move,
+      repeatable: true,
+      memo: `Income tax of ${year}: the estimate was too ${left > 0n ? "high" : "low"}`,
+      lines: [signedLine(ACCOUNTS.IncomeTaxPayable, left), signedLine(ACCOUNTS.IncomeTax, -left)],
+    }),
+  );
+}
+
+/**
+ * Money the owner takes out or puts in, and the income tax he pays. It is never profit or loss, so
+ * tax above what the closed months estimated would be in no profit at all: `over` says how much.
+ */
 export async function postOwnerMove(
   q: Q,
   args: {
@@ -444,6 +481,8 @@ export async function postOwnerMove(
     wallet: Wallet;
     amount: string;
     notes: string;
+    /** A tax payment that ends the year before. */
+    lastOfYear?: boolean;
     createdBy: string;
     clientNonce?: string;
   },
@@ -460,11 +499,13 @@ export async function postOwnerMove(
   const goesOut = args.direction !== "PutIn";
   const cash = walletAccount(args.wallet);
   if (goesOut) await assertWalletCovers(q, args.wallet, amt);
+  const lastOfYear = args.direction === "Tax" && Boolean(args.lastOfYear);
+  const over = args.direction === "Tax" && !lastOfYear ? amt + (await accountBalance(q, account)) : 0n;
   const row = await one<{ id: number }>(
     q,
-    `insert into owner_moves (doc_date, direction, wallet, amount, notes, client_nonce, created_by)
-     values ($1,$2,$3,$4,$5,$6,$7) returning id`,
-    [args.docDate, args.direction, args.wallet, formatCents(amt), args.notes, nonce ?? null, args.createdBy],
+    `insert into owner_moves (doc_date, direction, wallet, amount, notes, client_nonce, created_by, last_of_year)
+     values ($1,$2,$3,$4,$5,$6,$7,$8) returning id`,
+    [args.docDate, args.direction, args.wallet, formatCents(amt), args.notes, nonce ?? null, args.createdBy, lastOfYear],
   );
   await postJournal(q, {
     sourceType: "OwnerMove",
@@ -487,7 +528,8 @@ export async function postOwnerMove(
     description: args.notes || memo,
     createdBy: args.createdBy,
   });
-  return { id: row.id };
+  if (lastOfYear) await endTaxYear(q, { sourceType: "OwnerMove", sourceId: row.id, docDate: args.docDate, createdBy: args.createdBy });
+  return { id: row.id, over: over > 0n ? formatCents(over < amt ? over : amt) : null };
 }
 
 export async function accountBalance(q: Q, code: string): Promise<Cents> {

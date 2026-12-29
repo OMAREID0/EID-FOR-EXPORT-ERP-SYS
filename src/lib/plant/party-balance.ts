@@ -181,6 +181,44 @@ export async function customerMoves(q: Q, customerId?: number): Promise<PartyMov
   return rows.map(mapRow);
 }
 
+/** Money paid on an invoice is taken off that invoice. Money paid on account goes to the oldest one. */
+export function ageDebts(moves: PartyMove[], day: string, today = day) {
+  const people = new Map<number, { name: string; invoices: Map<string, { date: string; left: Cents }>; spare: Cents }>();
+  for (const m of moves) {
+    if (m.docDate > day) continue;
+    const person = people.get(m.partyId) ?? { name: m.name, invoices: new Map(), spare: 0n };
+    people.set(m.partyId, person);
+    const amount = parseCents(m.amount);
+    const key = m.invoice ?? (m.kind === "Opening" && amount > 0n ? "Opening" : null);
+    if (!key) {
+      person.spare -= amount;
+      continue;
+    }
+    const held = person.invoices.get(key);
+    // An advance can come before its invoice. The debt is as old as the invoice.
+    const isInvoice = m.kind === "Sale" || m.kind === "Export" || key === "Opening";
+    person.invoices.set(key, {
+      date: isInvoice ? m.since : (held?.date ?? m.since),
+      left: (held?.left ?? 0n) + amount,
+    });
+  }
+  const dayNumber = (iso: string) => Date.parse(`${iso}T00:00:00Z`) / 86_400_000;
+  return [...people.values()].map((person) => {
+    const buckets: [Cents, Cents, Cents, Cents] = [0n, 0n, 0n, 0n];
+    let spare = person.spare;
+    const open = [...person.invoices.values()].sort((a, b) => a.date.localeCompare(b.date));
+    for (const invoice of open) if (invoice.left < 0n) spare -= invoice.left;
+    for (const invoice of open) {
+      if (invoice.left <= 0n) continue;
+      const covered = spare > invoice.left ? invoice.left : spare > 0n ? spare : 0n;
+      spare -= covered;
+      const age = dayNumber(today < day ? today : day) - dayNumber(invoice.date);
+      buckets[age <= 30 ? 0 : age <= 60 ? 1 : age <= 90 ? 2 : 3]! += invoice.left - covered;
+    }
+    return { name: person.name, buckets, advance: spare };
+  });
+}
+
 /** The sum of the same lines, for one or for all. The database adds them up, so it stays fast with years of sales. */
 async function balancesOf(q: Q, lines: string, partyId?: number): Promise<Map<number, Cents>> {
   const rows = await q<{ party_id: number; balance: string }>(

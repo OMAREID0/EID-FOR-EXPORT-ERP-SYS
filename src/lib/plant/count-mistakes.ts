@@ -1,8 +1,9 @@
 /**
- * A pile is counted by eye. Ten tons that he did not see in March are a cost of March, and in April
- * the next count finds them. That gain is no work of April: it takes back a mistake of March. When
- * a month closes, that part of its counts goes to the corrections, outside the markup of the month.
- * What is missing always counts in the month that misses it, so no loss can hide there.
+ * A pile is counted by eye. Ten tons that he did not see in March are a cost of March, and a later
+ * count finds them, maybe after one that made the same mistake. That gain is no work of its month:
+ * it takes back a mistake of March. When a month closes, that part of its counts goes to the
+ * corrections, outside the markup of the month. What is missing always counts in the month that
+ * misses it, so no loss can hide there.
  */
 import { daysBefore } from "./dates.ts";
 import type { Cents } from "./decimal.ts";
@@ -34,27 +35,28 @@ const STOCK = {
 
 type Mistake = { what: keyof typeof STOCK; amount: Cents };
 
-/** What the counts of a month found again of what the last count before it missed, in money. */
+/** What the counts of a month found again of what the months before it had missed, in money. */
 export async function countMistakes(q: Q, month: { from: string; to: string }): Promise<Mistake[]> {
-  const rows = await q<{ what: Mistake["what"]; pile: string; n: string; value: string; missed: string }>(
+  const rows = await q<{ what: Mistake["what"]; pile: string; older: boolean; n: string; value: string }>(
     `with ${FOUND}
-     select now.what, now.what || now.good || '/' || now.kg as pile, (now.n * 10000)::bigint::text as n, now.value::bigint::text as value,
-            (-last.n * 10000)::bigint::text as missed
-       from found now
-       cross join lateral (select n from found f where (f.what, f.good, f.kg) = (now.what, now.good, now.kg) and f.day < $1
-                            order by f.day desc limit 1) last
-      where now.day between $1 and $2
-      order by pile, now.day`,
+     select what, what || good || '/' || kg as pile, day < $1 as older, (n * 10000)::bigint::text as n, value::bigint::text as value
+       from found
+      where day <= $2 and (what, good, kg) in (select what, good, kg from found where day between $1 and $2 and n > 0)
+      order by pile, day`,
     [month.from, month.to],
   );
-  // A count first finds again what this month missed itself, and then what the older count missed.
+  // What is missing and was not found since. A count finds what its own month missed first.
   const piles = new Map<string, { own: bigint; missed: bigint }>();
   const totals = new Map<Mistake["what"], Cents>();
-  for (const { what, pile, ...r } of rows) {
+  for (const { what, pile, older, ...r } of rows) {
     const [n, value] = [BigInt(r.n), BigInt(r.value)];
-    const { own, missed } = piles.get(pile) ?? { own: 0n, missed: BigInt(r.missed) };
+    const { own, missed } = piles.get(pile) ?? { own: 0n, missed: 0n };
+    if (older) {
+      piles.set(pile, { own, missed: missed > n ? missed - n : 0n });
+      continue;
+    }
     const left = own < 0n ? n + own : n;
-    const back = left <= 0n || missed <= 0n ? 0n : left < missed ? left : missed;
+    const back = left <= 0n ? 0n : left < missed ? left : missed;
     piles.set(pile, { own: own + n - back, missed: missed - back });
     if (back !== 0n) totals.set(what, (totals.get(what) ?? 0n) + (value * back) / n);
   }

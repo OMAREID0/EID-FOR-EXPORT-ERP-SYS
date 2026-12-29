@@ -25,6 +25,7 @@ const ITEM: Record<Item, { good: DictKey; open: DictKey; to: string }> = {
   wages: { good: "ckWages", open: "ckWagesOpen", to: "/attendance" },
   usual: { good: "ckUsual", open: "ckUsualOpen", to: "/expenses" },
   containers: { good: "ckContainers", open: "ckContainersOpen", to: "/export" },
+  debts: { good: "ckDebts", open: "ckDebtsOpen", to: "/customers" },
   cash: { good: "ckCash", open: "ckCashOpen", to: "/treasury" },
   wood: { good: "ckWood", open: "ckWoodOpen", to: "/wood" },
   charcoal: { good: "ckCharcoal", open: "ckCharcoalOpen", to: "/inventory" },
@@ -79,7 +80,7 @@ function Inner() {
   const say = (m: Missing, item: Item) => {
     const [amount = "0", other = "0"] = m.amounts ?? [];
     if (item === "overhead") return tr("overheadMore").replace("{charged}", egp(amount)).replace("{spent}", egp(other));
-    if (item === "containers") return `${isolate(m.name![lang])}: ${tr(m.word!)}`;
+    if (item === "containers" || item === "debts") return `${isolate(m.name![lang])}: ${tr(m.word!).replace("{amount}", egp(amount))}`;
     if (m.wallet) return countedBox(tr, m.wallet, m.day ?? null, amount);
     const what = m.word ? tr(m.word) : m.name ? m.name[lang] : (m.text ?? "");
     return COUNTED.includes(item) ? `${what} (${lastCount(tr, m.day ?? null)})` : what;

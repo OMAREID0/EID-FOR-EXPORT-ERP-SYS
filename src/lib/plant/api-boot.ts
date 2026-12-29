@@ -140,7 +140,7 @@ export const getDashboard = createServerFn({ method: "GET" })
             stats: { ...views.stats, vault },
             now: now ? { code: now.code, figures: await monthFigures(trial, now) } : null,
             waiting: open.filter((m) => m.to < today).map((m) => m.code),
-            lastClosed: closed ? { code: closed.code, markup: closed.figures.markup } : null,
+            lastClosed: closed ? { code: closed.code, markup: closed.figures.markup, year: closed.figures.year } : null,
           };
         },
         () => false,

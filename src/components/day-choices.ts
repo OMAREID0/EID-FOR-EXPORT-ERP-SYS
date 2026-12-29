@@ -369,7 +369,7 @@ export function lineTotal(c: DayContext, section: DaySection, row: DayRow): Cent
 
 const WARNING: Record<DayWarning["what"], DictKey> = {
   countAgain: "countAgain", countMoved: "countMoved", yieldOutside: "warnYield", sortGap: "sortGap", woodGap: "warnWood", countGap: "warnCount",
-  advance: "warnAdvance", paidAhead: "warnPaidAhead", cashGap: "warnCash",
+  advance: "warnAdvance", paidAhead: "warnPaidAhead", taxOver: "taxOver", cashGap: "warnCash",
   tooEarly: "tooEarly", newName: "newName", boxBelowZero: "boxBelowZero",
 };
 const FAULT = { missing: "isMissing", notNumber: "isNoNumber", notWhole: "isNotWhole" } as const;

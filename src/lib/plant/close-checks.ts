@@ -12,14 +12,16 @@ import type { Name } from "./doc-names.ts";
 import type { DictKey } from "./i18n.ts";
 import { CHECK_NAMES, runStructuralChecks } from "./invariants.ts";
 import { paperDay } from "./month-list.ts";
+import { ageDebts, customerMoves, supplierMoves } from "./party-balance.ts";
 import { firstDay, type Month } from "./periods.ts";
 import { money, one, type Q, tons } from "./posting-core.ts";
+import { workerBalances } from "./posting-labor.ts";
 import { rateOn } from "./rates.ts";
 import { ACCOUNTS, SORTED_GRADES, type Wallet } from "./types.ts";
 
 /** In the order of the list. The book checks stay last. */
 export const CLOSE_ITEMS = [
-  "days", "drafts", "wages", "usual", "containers", "cash", "wood", "charcoal", "counts", "overhead", "rates", "assets", "runs", "checks",
+  "days", "drafts", "wages", "usual", "containers", "debts", "cash", "wood", "charcoal", "counts", "overhead", "rates", "assets", "runs", "checks",
 ] as const;
 export type CloseItem = (typeof CLOSE_ITEMS)[number];
 /** One thing that is missing: a word of the word list, a name or a cash box, with its day and amounts when it has them. */
@@ -109,24 +111,54 @@ async function usualCosts(q: Q, month: Month): Promise<Missing[]> {
 }
 
 /**
- * Containers that left without an invoice, and those with an invoice of this month that have no
- * costs, or no sea freight although he pays it. Wages and empty bags are written by the program.
+ * Containers without an invoice that left, or that have costs: the costs wait until he ships it, or
+ * cancels it. And those with an invoice of this month that have no costs, or no sea freight although
+ * he pays it. Wages and empty bags are written by the program, so they do not answer that.
  */
 async function bareContainers(q: Q, month: Month): Promise<Missing[]> {
-  const rows = await q<{ name: string; word: "noInvoiceYet" | "noCostsYet" | "noFreightYet" }>(
+  const rows = await q<{ name: string; word: "notShippedYet" | "noInvoiceYet" | "noCostsYet" | "noFreightYet" }>(
     `select coalesce(nullif(e.container_number, ''), '#' || e.id) as name,
-            case when i.id is null then 'noInvoiceYet' when c.costs = 0 then 'noCostsYet' else 'noFreightYet' end as word
+            case when e.status = 'Preparing' then 'notShippedYet' when i.id is null then 'noInvoiceYet'
+                 when c.costs = 0 then 'noCostsYet' else 'noFreightYet' end as word
        from export_shipments e
        left join export_invoices i on i.shipment_id = e.id and i.reversed_on is null
-       cross join lateral (select count(*) as costs, count(*) filter (where kind = 'Freight') as freight
-                             from export_container_costs
-                            where shipment_id = e.id and reversed_on is null and payment_method not in ('Wages', 'Stock')) c
-      where (i.id is null and e.status = 'Shipped' and e.ship_date <= $2::date)
+       cross join lateral (select count(*) filter (where payment_method not in ('Wages', 'Stock')) as costs,
+                                  count(*) filter (where kind = 'Freight') as freight, count(*) filter (where doc_date <= $2::date) as waiting
+                             from export_container_costs where shipment_id = e.id and reversed_on is null) c
+      where (e.status = 'Preparing' and c.waiting > 0)
+         or (i.id is null and e.status = 'Shipped' and e.ship_date <= $2::date)
          or (${paperDay("ExportInvoice", "i")} between $1::date and $2::date and (c.costs = 0 or (e.incoterm = 'CIF' and c.freight = 0)))
       order by e.id`,
     [month.from, month.to],
   );
   return rows.map((r) => ({ name: { en: r.name, ar: r.name }, word: r.word }));
+}
+
+/**
+ * What customers owe for more than 90 days, and advances of suppliers and workers who did nothing
+ * in that time. It is all in the profit, as if it came in.
+ */
+async function oldDebts(q: Q, month: Month): Promise<Missing[]> {
+  const before = daysBefore(month.to, 90);
+  const late = ageDebts(await customerMoves(q), month.to).filter((p) => p.buckets[3] > 0n);
+  const suppliers = new Map<number, { name: string; day: string; ahead: Cents }>();
+  for (const m of await supplierMoves(q)) {
+    const known = suppliers.get(m.partyId);
+    suppliers.set(m.partyId, { name: m.name, day: m.docDate, ahead: (known?.ahead ?? 0n) - money(m.amount) });
+  }
+  const last = await q<{ id: number; day: string }>(
+    `select worker_id as id, max(day)::text as day
+       from (select worker_id, doc_date as day from daily_labor_logs union all select worker_id, doc_date from payroll_payouts) x group by worker_id`,
+  );
+  const workers = (await workerBalances(q)).map((w) => ({
+    name: w.name, ahead: -money(w.balance), day: last.find((l) => l.id === w.id)?.day.slice(0, 10) ?? "",
+  }));
+  return [
+    ...late.map((p): Missing => ({ name: { en: p.name, ar: p.name }, word: "lateDebt", amounts: [formatCents(p.buckets[3])] })),
+    ...[...suppliers.values(), ...workers]
+      .filter((p) => p.ahead > 0n && p.day <= before)
+      .map((p): Missing => ({ name: { en: p.name, ar: p.name }, word: "oldAdvance", amounts: [formatCents(p.ahead)] })),
+  ];
 }
 
 async function missingRates(q: Q, month: Month): Promise<Missing[]> {
@@ -209,6 +241,7 @@ export async function closeChecks(q: Q, month: Month): Promise<CloseCheck[]> {
     wages: await daysWithoutWages(q, month, days),
     usual: await usualCosts(q, month),
     containers: await bareContainers(q, month),
+    debts: await oldDebts(q, month),
     cash: await openBoxes(q, month),
     wood: await uncountedWood(q, month),
     charcoal: await uncountedCharcoal(q, month),

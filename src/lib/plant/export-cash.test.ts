@@ -121,6 +121,10 @@ describe("a container and its cost", () => {
     const march = (await openMonths(b.q))[0]!;
     const open = async () => (await closeChecks(b.q, march)).find((c) => c.item === "containers")!.missing.map((m) => [m.name!.en, m.word]);
     assert.deepEqual(await open(), []);
+    // A cost that waits on a container that never leaves would be in no profit.
+    const paper = await b.cost(box, "2026-03-06", "100", "Broker");
+    assert.deepEqual(await open(), [[`#${box}`, "notShippedYet"]]);
+    await cancelDocument(b.q, { kind: "ContainerCost", id: paper.id, reason: "test", createdBy: "test" });
     await b.ship(box);
     assert.deepEqual(await open(), [[`#${box}`, "noInvoiceYet"]]);
     await b.invoice(box);

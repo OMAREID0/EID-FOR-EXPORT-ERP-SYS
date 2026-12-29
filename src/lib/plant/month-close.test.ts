@@ -23,12 +23,15 @@ import {
   postLaborLog,
   postOpening,
   postOwnerMove,
+  postPayroll,
   postRebate,
   postSale,
+  postSupplierPayment,
   postWoodDelivery,
   savePackingItem,
   settleWoodPile,
   startBatch,
+  taxYearToEnd,
   walletBalance,
 } from "./posting.ts";
 import { percentOf, saveRate } from "./rates.ts";
@@ -288,7 +291,11 @@ describe("closing a month", () => {
     const b = await books();
     await march(b);
     await b.close("2026-03");
-    await postOwnerMove(b.q, { ...by, docDate: "2026-04-05", direction: "Tax", wallet: "Vault", amount: "600" });
+    const tax = { ...by, docDate: "2026-04-05", direction: "Tax" as const, wallet: "Vault" as const };
+    // More than the estimate of 600 would be in no profit.
+    const much = await postOwnerMove(b.q, { ...tax, amount: "1000" });
+    assert.equal(much.over, "400.00");
+    assert.equal((await correctPlain(b.q, "OwnerMove", much.id, { ...tax, amount: "600" }, postOwnerMove)).over, null);
     assert.equal(await accountBalance(b.q, A.IncomeTaxPayable), 0n);
     assert.equal(await walletBalance(b.q, "Vault"), 100_000_00n - 1_000_00n - 600_00n);
     assert.equal((await companyPnl(b.q, { from: "2026-04-01", to: "2026-04-30" })).netProfit, 0n);
@@ -296,6 +303,50 @@ describe("closing a month", () => {
     const flow = await REPORT_RUN.cashFlow(b.q, { from: "2026-04-01", to: "2026-04-30", partyId: null, wallet: null });
     assert.deepEqual(flow.rows[1], [{ en: "Income tax paid", ar: "ضريبة دخل مدفوعة" }, "0.00", "600.00"]);
     await assertBooksSurviveBackup(b.q);
+  });
+});
+
+describe("the last tax payment for a year", () => {
+  /** 2025 is closed with 8,000 of profit and an estimate of 1,600. January 2026 has 500 of its own. */
+  async function yearOver() {
+    const b = await books("2025-01");
+    await b.sell("2025-01-10", 4000, "15");
+    for (let m = 1; m <= 12; m += 1) await b.close(`2025-${String(m).padStart(2, "0")}`);
+    await b.sell("2026-01-10", 500, "15");
+    await b.close("2026-01");
+    assert.equal(await accountBalance(b.q, A.IncomeTaxPayable), -2_100_00n);
+    return b;
+  }
+  const pay = { ...by, docDate: "2026-02-10", direction: "Tax" as const, wallet: "Vault" as const, lastOfYear: true };
+
+  it("puts the difference to the estimate beside the month, and leaves the estimate of this year", async () => {
+    const b = await yearOver();
+    const { id } = await postOwnerMove(b.q, { ...pay, amount: "2000" });
+    assert.equal(await accountBalance(b.q, A.IncomeTaxPayable), -500_00n);
+    // It was less, 1,500: the same button takes the old difference back.
+    await correctPlain(b.q, "OwnerMove", id, { ...pay, amount: "1500" }, postOwnerMove);
+    assert.equal(await accountBalance(b.q, A.IncomeTaxPayable), -500_00n);
+    await b.sell("2026-02-12", 100, "20");
+    const february = await b.close("2026-02");
+    assert.deepEqual(
+      [february.operatingProfit, february.incomeTax, february.corrections, february.netProfit],
+      ["1000.00", "200.00", "100.00", "900.00"],
+    );
+    // The next month does not take it back, and pays its own tax.
+    await b.sell("2026-03-12", 100, "20");
+    const march = await b.close("2026-03");
+    assert.deepEqual([march.incomeTax, march.corrections], ["200.00", "0.00"]);
+    assert.equal(await accountBalance(b.q, A.IncomeTaxPayable), -900_00n);
+    await assertReportsAgree(b.q);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("waits for the end of the year, and is not for a year that the books hold in part", async () => {
+    const b = await yearOver();
+    assert.deepEqual([await taxYearToEnd(b.q, "2026-02-10"), await taxYearToEnd(b.q, "2027-02-10")], [2025, null]);
+    const part = await books("2025-06");
+    assert.equal(await taxYearToEnd(part.q, "2026-02-10"), null);
+    await assertRefused(part.q, () => postOwnerMove(part.q, { ...pay, amount: "10" }), "VALIDATION", "from its start");
   });
 });
 
@@ -387,16 +438,45 @@ describe("a mistake of an older count", () => {
     assert.deepEqual(says(april), ["-1000.00", "0.00", "2500.00"]);
     assert.equal(april.markup.alert, true);
 
-    // May finds 5 kg more than April did, and loses a ton: that is of May. June counts right after a slip.
+    // May finds 5 kg more of the charcoal that March missed, and loses a ton: that is of May.
     await pile("2026-05-31", "18");
     await store("2026-05-31", "3955");
-    assert.deepEqual(says(await b.close("2026-05")).slice(0, 2), ["-1950.00", "-950.00"]);
+    assert.deepEqual(says(await b.close("2026-05")).slice(0, 2), ["-2000.00", "-1000.00"]);
+    // June counts right after a slip. 18 to 20: both tons are mistakes of March and May.
     await pile("2026-06-10", "14");
     await pile("2026-06-30", "20");
-    // 18 to 20: one ton is the mistake of May, the other one is new.
-    assert.deepEqual(says(await b.close("2026-06")).slice(0, 2), ["0.00", "1000.00"]);
+    assert.deepEqual(says(await b.close("2026-06")).slice(0, 2), ["-1000.00", "0.00"]);
+    // July sees the same pile, and August finds a ton that nobody ever missed.
+    await pile("2026-07-31", "20");
+    await b.close("2026-07");
+    await pile("2026-08-31", "21");
+    assert.deepEqual(says(await b.close("2026-08")).slice(0, 2), ["0.00", "1000.00"]);
     await assertReportsAgree(b.q);
     await assertBooksSurviveBackup(b.q);
+  });
+
+  it("is remembered when the next count makes the same one", async () => {
+    const b = await books();
+    const store = (docDate: string, counted: string) =>
+      countCharcoal(b.q, { docDate, gradeId: b.grade, bagWeightKg: "1", counted, userId: "test", role: "Admin" });
+    await store("2026-03-15", "4000");
+    await store("2026-03-31", "4000");
+    assert.equal((await b.close("2026-03")).counts, "-10000.00");
+    await store("2026-04-30", "4000");
+    assert.equal((await b.close("2026-04")).counts, "0.00");
+    await store("2026-05-31", "5000");
+    const may = await b.close("2026-05");
+    assert.deepEqual([may.operatingProfit, may.counts, may.corrections], ["-1000.00", "0.00", "10000.00"]);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("shows the percent without what a count found", async () => {
+    const b = await books();
+    await march(b);
+    await countCharcoal(b.q, { docDate: "2026-03-31", gradeId: b.grade, bagWeightKg: "1", counted: "4500", userId: "test", role: "Admin" });
+    const f = await b.close("2026-03");
+    // 3,000 and the 5,000 of the 500 kg that nobody knew of.
+    assert.deepEqual([f.operatingProfit, f.counts, f.markup.afterTax, f.withoutFound?.afterTax], ["8000.00", "5000.00", "91.42", "20.00"]);
   });
 
   it("does not make a month look good when a closed one is put right", async () => {
@@ -521,6 +601,24 @@ describe("the list before closing", () => {
     assert.deepEqual((await b.missing("2026-05")).usual, [{ name: { en: "Fuel", ar: "وقود" } }]);
     await b.spend("2026-05-10", "10");
     assert.equal((await b.missing("2026-05")).usual, undefined);
+  });
+
+  it("names old debts and advances, because they are in the profit", async () => {
+    const b = await books();
+    await march(b);
+    const man = await b.id(`insert into workers (name, base_daily_rate) values ('W', 100) returning id`);
+    const other = await b.id(`insert into suppliers (name) values ('Other') returning id`);
+    await postSupplierPayment(b.q, { ...by, docDate: "2026-03-20", supplierId: other, amount: "700", paymentMethod: "CashVault", advance: true });
+    await postPayroll(b.q, {
+      workerId: man, amount: "400", periodFrom: "2026-03-01", periodTo: "2026-03-20", paymentMethod: "CashVault", docDate: "2026-03-20", createdBy: "test",
+      advance: true,
+    });
+    assert.equal((await b.missing("2026-05")).debts, undefined);
+    const names = async () => (await b.missing("2026-06")).debts?.map((m) => [m.name!.en, m.word, m.amounts![0]]);
+    assert.deepEqual(await names(), [["B", "lateDebt", "15000.00"], ["Other", "oldAdvance", "700.00"], ["W", "oldAdvance", "400.00"]]);
+    // The advance of the man is lost: a bonus on one of his days makes it a cost.
+    await postLaborLog(b.q, { ...by, workerId: man, docDate: "2026-06-03", attendance: "Absent", targets: [{ kind: "General" }], bonus: "400", deduction: "0" });
+    assert.deepEqual((await names())!.map(([name]) => name), ["B", "Other"]);
   });
 
   it("compares the overhead the kilns were charged with what was spent, and gives the price that fits", async () => {

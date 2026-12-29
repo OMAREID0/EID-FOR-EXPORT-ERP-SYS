@@ -41,6 +41,7 @@ const percent = (value: string | null) => (value == null ? "—" : isolate(`${va
 export function MonthHeadline({ figures }: { figures: MonthFigures }) {
   const { tr } = usePlant();
   const { corrections, rebates = "0", counts = "0" } = figures;
+  const { withoutFound } = figures;
   const said: [DictKey, string][] = [["whyDiffer", corrections], ["whyRebates", rebates], [counts.startsWith("-") ? "countsTook" : "countsGave", counts.replace("-", "")]];
   return (
     <>
@@ -56,6 +57,11 @@ export function MonthHeadline({ figures }: { figures: MonthFigures }) {
           <p key={why} className="mt-3 text-sm text-ink-soft">{tr(why).replace("{amount}", isolate(groupThousands(amount)))}</p>
         ),
       )}
+      {withoutFound ? (
+        <p className={cn("text-sm", withoutFound.alert ? "text-danger" : "text-ink-soft")}>
+          {tr("withoutFound").replace("{percent}", percent(withoutFound.afterTax))}
+        </p>
+      ) : null}
     </>
   );
 }
@@ -110,12 +116,12 @@ export function MonthDetails({ figures: f }: { figures: MonthFigures }) {
           <tr className="border-t border-line">
             <td>{tr("lastThreeMonths")}</td>
             <td><Money value={f.threeMonths.netProfit} /></td>
-            <td>{percent(f.threeMonths.markup.afterTax)}</td>
+            <td className={f.threeMonths.markup.alert ? "text-danger" : undefined}>{percent(f.threeMonths.markup.afterTax)}</td>
           </tr>
           <tr className="border-t border-line">
             <td>{tr("sinceDay").replace("{day}", isolate(f.year.from))}</td>
             <td><Money value={f.year.netProfit} /></td>
-            <td>{percent(f.year.markup.afterTax)}</td>
+            <td className={f.year.markup.alert ? "text-danger" : undefined}>{percent(f.year.markup.afterTax)}</td>
           </tr>
         </tbody>
       </table>

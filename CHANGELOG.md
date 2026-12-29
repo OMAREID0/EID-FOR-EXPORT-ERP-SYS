@@ -10,12 +10,13 @@ A review of every decision in the program found ways in which a bad month could 
 
 - **Cash that is missing is a cost.** The last count of each box in a month stands: what is still missing or too much when the month closes goes in its profit. Home shows it as soon as he counts. Before, it stayed in the profit for good.
 - **An export rebate does not hide a losing month.** It is profit when its money arrives, on its own line and after its own tax, outside the percent of that month.
-- **Wood that is found again is no profit of this month.** What a count finds of what an older one had missed stands with the mistakes of closed months. The page says how much the counts of a month took off its profit, or added to it.
+- **Wood that is found again is no profit of this month.** What a count finds of what a closed month had missed stands with the mistakes of closed months. The page says how much the counts of a month took off its profit or added to it, and the percent without what they found.
 - **The tax of a month is the percent of its own profit.** When the percent is typed or changed later, the difference for the months before stands with the corrections.
-- **The percent of three months and of the year counts everything,** also mistakes of closed months that were put right later. Before, they were in no percent at all.
+- **The percent of three months and of the year counts everything,** also mistakes of closed months that were put right later. Before, they were in no percent at all. Both are red under 10%, and Home shows the one of the year.
+- **The last tax payment of a year** has a tick. What the estimate was too high or too low stands with the corrections. Before, it was in no profit. A tax payment above the estimate says so.
 - **The month that runs** is charged the machines for the days that are gone, and not for the whole month.
 - **The overhead price is compared with what was really spent.** When the kilns were charged more, the profit looks too high, and the list for closing a month says so. It also gives the price that fits the last three months, with one button to use it.
-- **The list for closing a month asks for what is easily forgotten:** days with work and without wages, a cost that came in both months before, containers without an invoice or without their costs, cash and charcoal that were not counted.
+- **The list for closing a month asks for what is easily forgotten:** days with work and without wages, a cost that came in both months before, containers with costs that did not leave, or without an invoice or their costs, debts and advances older than 90 days, cash and charcoal that were not counted.
 - **The costs of a container** are typed on it. They are not among the expenses any more, because there they never reached its profit.
 - **A customer who will never pay:** one button on his card makes his debt a cost, also when it is a container in dollars.
 

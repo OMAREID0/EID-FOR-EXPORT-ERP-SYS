@@ -149,6 +149,7 @@ export const MESSAGES: readonly (readonly [en: string, ar: string])[] = [
   ["The first percent for a kiln must be below the second, and both between 0 and 100.", "النسبة الأولى للغرفة يجب أن تكون أقل من الثانية، وكلتاهما بين 0 و100."],
   ["This customer also has money on his account. Cancel that receipt and type it on his container first.", "لهذا العميل أيضًا فلوس على حسابه. ألغِ إيصالها واكتبها على حاويته أولًا."],
   ["This customer owes nothing.", "ليس على هذا العميل شيء."],
+  ["A last payment is for a year that the books hold from its start, after its December is closed.", "آخر دفعة تكون عن سنة موجودة في الدفاتر من أولها، وبعد إقفال شهر ديسمبر منها."],
   ["This is more than you owe him. Mark it as an advance to pay it anyway.", "المبلغ أكبر من المستحق له. علّم أنه دفعة مقدمة لصرفه."],
   ["That container number is already in use.", "رقم الحاوية مستخدم بالفعل."],
   ["That file type is not allowed.", "نوع الملف غير مسموح."],

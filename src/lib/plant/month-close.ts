@@ -9,7 +9,7 @@ import { postCashDifferences } from "./cash-count.ts";
 import { centerPnl } from "./center-pnl.ts";
 import { closeChecks, type CloseItem } from "./close-checks.ts";
 import { postCountMistakes } from "./count-mistakes.ts";
-import { companyPnl, type Markup, MARKUP_LIMITS, type MarkupLimits, monthlyMarkup, wholeMarkup } from "./company-pnl.ts";
+import { type CompanyPnl, companyPnl, type Markup, MARKUP_LIMITS, type MarkupLimits, monthlyMarkup, wholeMarkup } from "./company-pnl.ts";
 import { daysBefore, laterOf, localTodayISO } from "./dates.ts";
 import { type Cents, formatCents } from "./decimal.ts";
 import type { Name } from "./doc-names.ts";
@@ -30,12 +30,15 @@ async function yearStart(q: Q, month: Month): Promise<string> {
   return laterOf(`${month.from.slice(0, 4)}-01-01`, (await firstDay(q)) ?? month.from);
 }
 
-/** Profit outside the markup of its month, and the tax it carries already: what puts closed months right, and rebates. */
+/**
+ * Profit outside the markup of its month, and the tax that the closes booked on it already: what puts
+ * closed months right, and rebates. The real tax of an older year (endTaxYear) is no part of this one.
+ */
 async function outsideOf(q: Q, from: string, to: string) {
   const row = await one<{ corrections: string; correctionsTax: string; rebates: string; rebatesTax: string }>(
     q,
     `select coalesce(sum(credit - debit) filter (where late and cls <> 'income_tax'), 0)::text as corrections,
-            coalesce(sum(debit - credit) filter (where late and cls = 'income_tax'), 0)::text as "correctionsTax",
+            coalesce(sum(debit - credit) filter (where late and cls = 'income_tax' and tax), 0)::text as "correctionsTax",
             coalesce(sum(credit - debit) filter (where not late and cls = 'separate' and not tax), 0)::text as rebates,
             coalesce(sum(debit - credit) filter (where not late and cls = 'separate' and tax), 0)::text as "rebatesTax"
        from (select l.debit, l.credit, a.report_class as cls, e.corrects_on is not null as late, e.source_type = 'IncomeTax' as tax
@@ -51,6 +54,14 @@ async function outsideOf(q: Q, from: string, to: string) {
   };
 }
 
+/** What the tax of a month needs: where its year starts, the tax due on a profit, and the profit of the months before it. */
+async function taxRule(q: Q, month: Month) {
+  const percent = (await rateOn(q, "Tax", "", month.to)) ?? "0";
+  const from = await yearStart(q, month);
+  const before = from < month.from ? (await companyPnl(q, { from, to: daysBefore(month.from, 1) })).operatingProfit : 0n;
+  return { from, before, due: (profit: Cents) => (profit > 0n ? percentOf(profit, percent) : 0n) };
+}
+
 /**
  * The tax of one month: the percent of the profit so far this year, less that of the months before
  * it. After a losing month it gives tax back. Tax on corrections and on rebates is booked apart, so
@@ -58,12 +69,9 @@ async function outsideOf(q: Q, from: string, to: string) {
  * when the percent was typed or changed after they were closed.
  */
 async function taxOf(q: Q, month: Month) {
-  const percent = (await rateOn(q, "Tax", "", month.to)) ?? "0";
-  const from = await yearStart(q, month);
+  const { from, due, before } = await taxRule(q, month);
   const { operatingProfit, incomeTax } = await companyPnl(q, { from, to: month.to });
-  const before = from < month.from ? (await companyPnl(q, { from, to: daysBefore(month.from, 1) })).operatingProfit : 0n;
   const outside = await outsideOf(q, from, month.to);
-  const due = (profit: Cents) => (profit > 0n ? percentOf(profit, percent) : 0n);
   const all = due(operatingProfit);
   const corrected = due(operatingProfit + outside.corrections);
   return {
@@ -133,6 +141,8 @@ export type MonthFigures = {
   rebates?: string;
   /** What the counts of the month found (above zero) or missed. It is in the profit and in the percent. */
   counts?: string;
+  /** The percent without what the counts found, or a pile that was counted too high would make a bad month look good. */
+  withoutFound?: Markup;
   netProfit: string;
   taxPercent: string | null;
   markup: Markup;
@@ -156,6 +166,13 @@ async function countedIn(q: Q, month: Month): Promise<Cents> {
   return money(found);
 }
 
+/** The percent of the month when its counts had fitted. */
+async function markupWithout(q: Q, month: Month, pnl: CompanyPnl, found: Cents): Promise<Markup> {
+  const { due, before } = await taxRule(q, month);
+  const operatingProfit = pnl.operatingProfit - found;
+  return monthlyMarkup({ ...pnl, operatingProfit, incomeTax: due(before + operatingProfit) - due(before), totalCost: pnl.totalCost + found });
+}
+
 /** Everything about one month, to look at before closing it and to keep after. */
 export async function monthFigures(q: Q, month: Month): Promise<MonthFigures> {
   const { from, to } = month;
@@ -168,6 +185,7 @@ export async function monthFigures(q: Q, month: Month): Promise<MonthFigures> {
   const year = await companyPnl(q, { from: yearFrom, to });
   const three = await companyPnl(q, { from: threeFrom, to });
   const balance = await balanceSides(q, to);
+  const counts = await countedIn(q, month);
   const named = (rows: { code: string; ar: string; amount: Cents }[]) =>
     rows.map((r) => ({ name: accountName(r.code, r.ar), amount: formatCents(r.amount) }));
   const boxes = [];
@@ -193,7 +211,8 @@ export async function monthFigures(q: Q, month: Month): Promise<MonthFigures> {
     incomeTax: formatCents(pnl.incomeTax),
     corrections: formatCents(pnl.corrections),
     rebates: formatCents(pnl.separate),
-    counts: formatCents(await countedIn(q, month)),
+    counts: formatCents(counts),
+    ...(counts > 0n ? { withoutFound: await markupWithout(q, month, pnl, counts) } : {}),
     netProfit: formatCents(pnl.netProfit),
     taxPercent: await rateOn(q, "Tax", "", to),
     markup: monthlyMarkup(pnl),

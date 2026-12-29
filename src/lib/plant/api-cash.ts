@@ -18,6 +18,7 @@ import {
   OWNER_MOVES,
   postOwnerMove,
   postTransfer,
+  taxYearToEnd,
   undoDisposal,
   walletBalance,
 } from "./posting";
@@ -78,6 +79,7 @@ export const saveOwnerMove = createServerFn({ method: "POST" })
       wallet: walletZ,
       amount: z.string(),
       notes: z.string().optional(),
+      lastOfYear: z.boolean(),
       clientNonce: z.string(),
       ...correctsZ,
     }),
@@ -119,7 +121,7 @@ type Movement = {
   about: Name | null;
   /** What this screen can correct. Empty for the documents of other screens, and for lines that were taken back. */
   doc:
-    | { id: number; replaces_id: number | null; from_wallet?: Wallet; to_wallet?: Wallet; direction?: (typeof OWNER_MOVES)[number]; notes?: string }
+    | { id: number; replaces_id: number | null; from_wallet?: Wallet; to_wallet?: Wallet; direction?: (typeof OWNER_MOVES)[number]; last_of_year?: boolean; notes?: string }
     | null;
 };
 
@@ -153,7 +155,7 @@ export const listTreasury = createServerFn({ method: "GET" })
         [data.from ?? "1900-01-01", data.to ?? "9999-12-31", data.wallet ?? null, !data.from],
       );
       const book = await heldOn(q, data.countWallet ?? "Vault", data.countDate ?? localTodayISO());
-      return { balances, rows, book: formatCents(book) };
+      return { balances, rows, book: formatCents(book), taxYear: await taxYearToEnd(q, localTodayISO()) };
     } catch (e) {
       fail(e);
     }

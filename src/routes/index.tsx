@@ -110,7 +110,10 @@ function AdminHome({ company }: { company: PlantBootCompany }) {
             ) : null}
             {data?.lastClosed ? (
               <p className="text-ink-soft">
-                {tr("lastClosed")}: {monthName(lang, data.lastClosed.code)} · {tr("markupLine")} {isolate(`${data.lastClosed.markup.afterTax ?? "—"}%`)}
+                {tr("lastClosed")}: {monthName(lang, data.lastClosed.code)} · {tr("markupLine")} {isolate(`${data.lastClosed.markup.afterTax ?? "—"}%`)} ·{" "}
+                <span className={data.lastClosed.year.markup.alert ? "text-danger" : undefined}>
+                  {tr("sinceDay").replace("{day}", isolate(data.lastClosed.year.from))}: {isolate(`${data.lastClosed.year.markup.afterTax ?? "—"}%`)}
+                </span>
               </p>
             ) : null}
             {backup ? <BackupLine state={backup} /> : null}

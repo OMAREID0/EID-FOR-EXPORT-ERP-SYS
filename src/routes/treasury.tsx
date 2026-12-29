@@ -5,6 +5,7 @@ import { AppShell } from "@/components/shell";
 import { Button, Card, CardGrid, DateInput, Field, Input, Modal, Money, nonce, PageHead, PageStack, Select, todayISO } from "@/components/ui";
 import { walletName, walletOptions } from "@/components/wallet-options";
 import { listTreasury, saveBankFee, saveOwnerMove, saveReconcile, saveTransfer } from "@/lib/plant/api";
+import { groupThousands } from "@/lib/plant/decimal";
 import { docName } from "@/lib/plant/doc-names";
 import type { Wallet } from "@/lib/plant/types";
 import { createFileRoute } from "@tanstack/react-router";
@@ -171,6 +172,7 @@ function Inner() {
         {editing ? (
           <MoveForm
             {...editing}
+            taxYear={data?.taxYear ?? null}
             onDone={async () => {
               setEditing(null);
               await load();
@@ -184,11 +186,14 @@ function Inner() {
 
 const HINT = { OwnerMove: "ownerHint", Transfer: "transferHint", BankFee: "bankFeeHint" } as const;
 
-function MoveForm({ kind, row, onDone }: Editing & { onDone: () => void }) {
+type OwnerMove = "Took" | "PutIn" | "Tax";
+
+function MoveForm({ kind, row, taxYear, onDone }: Editing & { taxYear: number | null; onDone: () => void }) {
   const { tr } = usePlant();
   const { busy, save } = useSave();
   const [clientNonce] = useState(nonce);
   const doc = row?.doc;
+  const [direction, setDirection] = useState<OwnerMove>(doc?.direction ?? "Took");
   return (
     <form
       className="form-grid"
@@ -206,9 +211,10 @@ function MoveForm({ kind, row, onDone }: Editing & { onDone: () => void }) {
               data: { ...typed, ...more, fromWallet: text("fromWallet") as Wallet, toWallet: text("toWallet") as Wallet },
             });
           } else {
-            await saveOwnerMove({
-              data: { ...typed, ...more, direction: text("direction") as "Took" | "PutIn" | "Tax", wallet: text("wallet") as Wallet },
+            const { over } = await saveOwnerMove({
+              data: { ...typed, ...more, direction, wallet: text("wallet") as Wallet, lastOfYear: fd.get("lastOfYear") === "on" },
             });
+            if (over) toast.warning(tr("taxOver").replace("{text}", isolate(groupThousands(over))));
           }
           toast.success(tr("success"));
           onDone();
@@ -221,7 +227,7 @@ function MoveForm({ kind, row, onDone }: Editing & { onDone: () => void }) {
       {kind === "OwnerMove" ? (
         <>
           <Field label={tr("movement")}>
-            <Select name="direction" defaultValue={doc?.direction ?? "Took"}>
+            <Select value={direction} onChange={(e) => setDirection(e.target.value as OwnerMove)}>
               <option value="Took">{tr("ownerTook")}</option>
               <option value="PutIn">{tr("ownerPutIn")}</option>
               <option value="Tax">{tr("taxPaid")}</option>
@@ -230,6 +236,12 @@ function MoveForm({ kind, row, onDone }: Editing & { onDone: () => void }) {
           <Field label={tr("wallet")}>
             <Select name="wallet" defaultValue={row?.wallet ?? "Vault"}>{walletOptions(tr)}</Select>
           </Field>
+          {direction === "Tax" && taxYear != null ? (
+            <label className="span-all flex items-center gap-2 text-sm">
+              <input type="checkbox" name="lastOfYear" defaultChecked={doc?.last_of_year} />
+              {tr("lastTaxPayment").replace("{year}", String(taxYear))}
+            </label>
+          ) : null}
         </>
       ) : null}
       {kind === "Transfer" ? (
