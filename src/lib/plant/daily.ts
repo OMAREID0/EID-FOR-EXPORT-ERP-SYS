@@ -29,7 +29,7 @@ import { PlantError } from "./errors.ts";
 import { postCashCount } from "./cash-count.ts";
 import { farOff } from "./counts.ts";
 import { type LaborTarget, parseLaborTargets } from "./labor-targets.ts";
-import { customerBalanceCents, supplierBalanceCents } from "./party-balance.ts";
+import { customerBalanceCents, owedBesideContainers, supplierBalanceCents } from "./party-balance.ts";
 import { assertPeriodOpen } from "./periods.ts";
 import {
   addBatchDirectCost,
@@ -375,8 +375,10 @@ function readDay(day: Day): { jobs: Job[]; problems: DayProblem[]; body: DayBody
         const owed = what === "supplier" ? supplierBalanceCents : what === "customer" ? customerBalanceCents : workerWagesAccrued;
         const advance = parseCents(amount) > (await owed(q, who));
         if (what === "customer") {
+          // What an export customer paid ahead on a container is not taken off his other debts.
+          const beside = await owedBesideContainers(q, who);
           await postCustomerPayment(q, { ...args, customerId: who, advance });
-          return advance ? ["paidAhead"] : [];
+          return advance && !beside ? ["paidAhead"] : [];
         }
         if (what === "supplier") await postSupplierPayment(q, { ...args, supplierId: who, advance });
         else await postPayroll(q, { ...args, workerId: who, periodFrom: `${docDate.slice(0, 7)}-01`, periodTo: docDate, advance });

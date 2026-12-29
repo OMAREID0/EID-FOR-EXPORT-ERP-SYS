@@ -328,6 +328,51 @@ describe("a count that a close has booked", () => {
     assert.deepEqual(net(await b.close("2026-04")), ["0.00", "0.00", "0.00"]);
   });
 
+  it("finds nothing when money went from one box to the other, also when some was lost long before", async () => {
+    const b = await books();
+    await b.count("2026-03-31", "Vault", 980_000);
+    assert.deepEqual(net(await b.close("2026-03")), ["-20000.00", "-20000.00", "0.00"]);
+    // On 28 April 20,000 go from the shop to the vault. He types it in May.
+    for (const [code, day] of [["2026-04", "2026-04-30"], ["2026-05", "2026-05-31"]] as const) {
+      if (code === "2026-05") await postTransfer(b.q, { ...by, docDate: "2026-05-03", amount: "20000", fromWallet: "Shop", toWallet: "Vault" });
+      await b.count(day, "Shop", 980_000);
+      await b.count(day, "Vault", START);
+      assert.deepEqual(net(await b.close(code)), ["0.00", "0.00", "0.00"]);
+    }
+    // The money of March turns up.
+    await b.count("2026-06-30", "Vault", 1_020_000);
+    assert.deepEqual(net(await b.close("2026-06")), ["0.00", "0.00", "20000.00"]);
+  });
+
+  it("is changed by a paper from before it, and the counts of later months are not", async () => {
+    const wrong: ((b: Books) => Promise<() => Promise<unknown>>)[] = [
+      // Typed twice in March, or typed on a day of March and paid in April.
+      async (b) => {
+        await postExpense(b.q, b.bill("2026-03-28", 5000));
+        const { id } = await postExpense(b.q, b.bill("2026-03-28", 5000));
+        return () => cancelDocument(b.q, { kind: "Expense", id, reason: "twice", createdBy: "test" });
+      },
+      async (b) => {
+        const { id } = await postExpense(b.q, b.bill("2026-03-28", 5000));
+        return () => correctPlain(b.q, "Expense", id, b.bill("2026-04-10", 5000), postExpense);
+      },
+    ];
+    for (const [i, type] of wrong.entries()) {
+      const b = await books();
+      const repair = await type(b);
+      await b.count("2026-03-31", "Vault", i ? START : 995_000);
+      await b.close("2026-03");
+      await b.count("2026-04-30", "Vault", 995_000);
+      await b.close("2026-04");
+      await repair();
+      assert.equal(await walletBalance(b.q, "Vault"), 995_000_00n);
+      // A bill of May is typed twice. The count finds that money in May, and nothing was missing before.
+      for (let n = 0; n < 2; n += 1) await postExpense(b.q, b.bill("2026-05-12", 4000));
+      await b.count("2026-05-31", "Vault", 991_000);
+      assert.deepEqual(net(await b.close("2026-05")), ["-4000.00", "4000.00", "0.00"]);
+    }
+  });
+
   it("remembers nothing as missing when two corrections take each other back", async () => {
     const b = await books();
     await b.q(`update customers set customer_type = 'Local'`);

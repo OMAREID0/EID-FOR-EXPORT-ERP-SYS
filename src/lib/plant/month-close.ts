@@ -8,7 +8,7 @@ import { postDepreciation } from "./assets.ts";
 import { postCashDifferences } from "./cash-count.ts";
 import { centerPnl } from "./center-pnl.ts";
 import { closeChecks, type CloseItem } from "./close-checks.ts";
-import { postCountMistakes } from "./count-mistakes.ts";
+import { foundInPiles, postCountMistakes } from "./count-mistakes.ts";
 import { type CompanyPnl, companyPnl, type Markup, MARKUP_LIMITS, type MarkupLimits, monthlyMarkup, wholeMarkup } from "./company-pnl.ts";
 import { daysBefore, laterOf, localTodayISO } from "./dates.ts";
 import { type Cents, formatCents } from "./decimal.ts";
@@ -141,7 +141,7 @@ export type MonthFigures = {
   rebates?: string;
   /** What the counts of the month found (above zero) or missed. It is in the profit and in the percent. */
   counts?: string;
-  /** The two sides of it. Wood, goods and cash are looked at one by one, so extra wood hides no missing charcoal. */
+  /** The two sides of it, pile by pile, so extra wood of one kind hides no missing wood of another. */
   found?: string;
   missed?: string;
   /** What a machine brought above its value in the books. It is in the profit and in the percent. */
@@ -159,20 +159,29 @@ export type MonthFigures = {
   boxes: { wallet: Wallet; amount: string }[];
 };
 
-/** What is in the own profit of a month without work: counts of wood, of charcoal and empty bags, and of cash, and machines that were sold. */
+/**
+ * What is in the own profit of a month without work. Counts are looked at pile by pile, and machines
+ * one by one, so nothing hides behind something else. The cash boxes stay together: money that went
+ * from one to the other is not found.
+ */
 async function notEarned(q: Q, month: Month) {
-  const rows = await q<{ sold: boolean; v: string }>(
-    `select e.source_type = 'AssetOut' as sold, sum(l.credit - l.debit)::text as v
-       from journal_lines l join journal_entries e on e.id = l.entry_id join accounts a on a.code = l.account_code
+  const rows = await q<{ code: string; machine: number | null; v: string }>(
+    // The entry that puts a machine back has the sale as its original.
+    `select l.account_code as code, case when o.source_type = 'AssetOut' then o.source_id end as machine, sum(l.credit - l.debit)::text as v
+       from journal_lines l
+       join journal_entries e on e.id = l.entry_id
+       join journal_entries o on o.id = coalesce(e.reversal_of_id, e.id)
+       join accounts a on a.code = l.account_code
       where e.corrects_on is null and e.doc_date between $2 and $3
-        and (l.account_code = any($1::text[]) or (e.source_type = 'AssetOut' and a.kind = 'expense'))
-      group by e.source_type = 'AssetOut', l.account_code`,
+        and (l.account_code = any($1::text[]) or (o.source_type = 'AssetOut' and a.kind = 'expense'))
+      group by 1, 2`,
     [[ACCOUNTS.WoodVariance, ACCOUNTS.StockCount, ACCOUNTS.CashCount], month.from, month.to],
   );
-  const above = (sold: boolean) => rows.reduce((sum, r) => (r.sold === sold && money(r.v) > 0n ? sum + money(r.v) : sum), 0n);
-  const counts = rows.reduce((sum, r) => (r.sold ? sum : sum + money(r.v)), 0n);
-  const found = above(false);
-  return { counts, found, missed: found - counts, soldAbove: above(true) };
+  const gain = (v: string) => (money(v) > 0n ? money(v) : 0n);
+  const counts = rows.reduce((sum, r) => (r.machine == null ? sum + money(r.v) : sum), 0n);
+  const soldAbove = rows.reduce((sum, r) => (r.machine == null ? sum : sum + gain(r.v)), 0n);
+  const found = (await foundInPiles(q, month)) + gain(rows.find((r) => r.machine == null && r.code === ACCOUNTS.CashCount)?.v ?? "0");
+  return { counts, found, missed: found - counts, soldAbove };
 }
 
 /** The percent of the month without money that nobody earned. */

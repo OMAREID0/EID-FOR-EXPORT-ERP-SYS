@@ -21,7 +21,7 @@ import { ACCOUNTS, SORTED_GRADES, type Wallet } from "./types.ts";
 
 /** In the order of the list. The book checks stay last. */
 export const CLOSE_ITEMS = [
-  "days", "drafts", "wages", "usual", "containers", "debts", "cash", "wood", "charcoal", "counts", "overhead", "rates", "assets", "runs", "checks",
+  "days", "drafts", "wages", "usual", "kilns", "containers", "debts", "cash", "wood", "charcoal", "counts", "overhead", "rates", "assets", "runs", "checks",
 ] as const;
 export type CloseItem = (typeof CLOSE_ITEMS)[number];
 /** One thing that is missing: a word of the word list, a name or a cash box, with its day and amounts when it has them. */
@@ -139,6 +139,16 @@ async function bareContainers(q: Q, month: Month): Promise<Missing[]> {
   return rows.map((r) => ({ name: { en: r.name, ar: r.name }, word: r.word }));
 }
 
+/** The wood and the wages of a run wait in it until it is finished. One that burned to ash would wait for good. */
+async function oldRuns(q: Q, month: Month): Promise<Missing[]> {
+  const rows = await q<{ kiln: number; day: string }>(
+    `select chamber_id as kiln, start_doc_date::text as day from production_batches
+      where status <> 'Closed' and not reopened and start_doc_date < $1::date order by chamber_id`,
+    [daysBefore(month.to, 45)],
+  );
+  return rows.map((r) => ({ name: { en: `Kiln ${r.kiln}`, ar: `غرفة ${r.kiln}` }, day: r.day.slice(0, 10) }));
+}
+
 /**
  * What customers owe for more than 90 days, and advances of suppliers and workers who did nothing
  * in that time. It is all in the profit, as if it came in.
@@ -246,6 +256,7 @@ export async function closeChecks(q: Q, month: Month): Promise<CloseCheck[]> {
     drafts: days.filter((d) => d.status === "Draft").map((d) => ({ day: d.day })),
     wages: await daysWithoutWages(q, month, days),
     usual: await usualCosts(q, month),
+    kilns: await oldRuns(q, month),
     containers: await bareContainers(q, month),
     debts: await oldDebts(q, month),
     cash: await openBoxes(q, month),

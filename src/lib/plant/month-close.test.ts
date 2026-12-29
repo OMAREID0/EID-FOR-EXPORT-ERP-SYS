@@ -33,11 +33,13 @@ import {
   savePackingItem,
   settleWoodPile,
   startBatch,
+  startLine,
   taxYearToEnd,
+  undoDisposal,
   walletBalance,
 } from "./posting.ts";
 import { percentOf, saveRate } from "./rates.ts";
-import { assertBooksSurviveBackup, assertRefused, assertReportsAgree, makeTestDb } from "./test-db.ts";
+import { assertBooksSurviveBackup, assertRefused, assertReportsAgree, giveRates, makeTestDb } from "./test-db.ts";
 import { ACCOUNTS as A } from "./types.ts";
 
 const by = { createdBy: "test", notes: "" };
@@ -495,6 +497,27 @@ describe("a mistake of an older count", () => {
     assert.deepEqual([f.operatingProfit, f.counts, f.found, f.missed, f.soldAbove], ["9000.00", "0.00", "4000.00", "4000.00", "3000.00"]);
     // Without the wood and the machine: 2,000 less tax over 34,000.
     assert.deepEqual([f.withoutFound?.afterTax, f.withoutFound?.alert], ["4.70", true]);
+
+    // Two kinds of wood in one month: 2 tons too many of one, 2 tons missing of the other, and 500 of cash.
+    const mango = await b.id(`select id from wood_types where code = 'mango'`);
+    await postWoodDelivery(b.q, { ...by, docDate: "2026-04-03", supplierId: b.supplier, woodTypeId: mango, weightTons: "10", pricePerTon: "1000" });
+    await settleWoodPile(b.q, { docDate: "2026-04-30", woodTypeId: lemon, tonsCounted: "26", createdBy: "test" });
+    await settleWoodPile(b.q, { docDate: "2026-04-30", woodTypeId: mango, tonsCounted: "8", createdBy: "test" });
+    await b.count("2026-04-30", "Vault", "114500");
+    const april = await b.close("2026-04");
+    assert.deepEqual([april.counts, april.found, april.missed, april.soldAbove], ["-500.00", "2000.00", "2500.00", "0.00"]);
+  });
+
+  it("does not call a machine sold that was put back on the list", async () => {
+    const b = await books();
+    await b.sell("2026-03-10", 4000, "15");
+    const [machine] = await b.q<{ id: number }>(`select id from fixed_assets`);
+    const sell = (amount: string) => disposeAsset(b.q, { id: machine!.id, docDate: "2026-03-20", amount, wallet: "Vault", createdBy: "test" });
+    await sell("135000");
+    await undoDisposal(b.q, { id: machine!.id, createdBy: "test" });
+    await sell("13500");
+    const f = await b.close("2026-03");
+    assert.deepEqual([f.soldAbove, f.withoutFound?.afterTax], ["1500.00", "40.00"]);
   });
 
   it("in a cash box is no gain when the money is found, or its paper is typed late", async () => {
@@ -678,6 +701,29 @@ describe("the list before closing", () => {
     assert.equal((await b.missing("2026-05")).usual, undefined);
   });
 
+  it("names a kiln that is full for too long, and one that burned to ash is a cost of its month", async () => {
+    const b = await books();
+    await giveRates(b.q);
+    const lemon = await b.id(`select id from wood_types where code = 'lemon'`);
+    await postWoodDelivery(b.q, { ...by, docDate: "2026-03-03", supplierId: b.supplier, woodTypeId: lemon, weightTons: "30", pricePerTon: "1000" });
+    const load = async (kiln: number) =>
+      (await startLine(b.q, { chamberIds: [kiln], species: [{ woodTypeId: lemon, tons: "10" }], startDocDate: "2026-03-05", createdBy: "test" })).ids[0]!;
+    const [good, ash] = [await load(1), await load(3)];
+    const finish = async (batchId: number, endDocDate: string, totalBags: number, size: number) =>
+      finishBatch(b.q, { batchId, totalBags, bagTypeId: await b.id(`select id from bag_types where weight_kg = ${size} and is_active order by id limit 1`), endDocDate, closedBy: "test" });
+    await finish(good, "2026-03-25", 100, 20);
+    assert.equal((await b.missing("2026-03")).kilns, undefined);
+    await b.close("2026-03");
+    assert.deepEqual((await b.missing("2026-04")).kilns, [{ name: { en: "Kiln 3", ar: "غرفة 3" }, day: "2026-03-05" }]);
+    // One bag of a size that he does not use, and that size is counted as nothing.
+    await finish(ash, "2026-04-20", 1, 25);
+    const raw = await b.id(`select id from charcoal_grades where code = 'lemon'`);
+    await countCharcoal(b.q, { docDate: "2026-04-20", gradeId: raw, bagWeightKg: "25", counted: "0", userId: "test", role: "Admin" });
+    assert.equal((await b.missing("2026-04")).kilns, undefined);
+    const april = await b.close("2026-04");
+    assert.deepEqual([april.operatingProfit, april.missed], ["-11000.00", "10000.00"]);
+  });
+
   it("names old debts and advances, because they are in the profit", async () => {
     const b = await books();
     await march(b);
@@ -794,6 +840,7 @@ describe("random months", () => {
         });
         const f = await b.close(code);
         assert.deepEqual(f, shown);
+        assert.ok(money(f.found!) >= 0n && money(f.missed!) >= 0n);
         nets.push({ year: code.slice(0, 4), net: Number(f.netProfit) });
         // The vault holds what he counted, and what came since.
         if (evening && counted > 0n) assert.equal(await held(month.to), counted + (await sinceThen(b, evening, month.to)));

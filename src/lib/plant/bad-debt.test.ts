@@ -140,6 +140,22 @@ describe("money of an export customer", () => {
     await assertBooksSurviveBackup(b.q);
   });
 
+  it("for the old debt is taken whatever he paid ahead on a container, or owes for a sale", async () => {
+    const b = await books();
+    await postOpening(b.q, { partyType: "Customer", partyId: b.buyers.abroad, accountCode: ACCOUNTS.AR, docDate: "2026-03-01", amount: 250_000_00n, direction: "Debit", createdBy: "test" });
+    const ahead = await b.preparing("2026-03-05");
+    await postExportPayment(b.q, { ...by, shipmentId: ahead, docDate: "2026-03-06", amount: "4000", received: "200000", wallet: "Bank" });
+    // 240,000 is more than his balance of 50,000, and less than his old debt.
+    assert.equal((await b.receive(b.buyers.abroad, "240000")).exchange, null);
+    // The sale stays open when he says that all of it is for the old debt.
+    await b.sell(b.buyers.abroad, 100);
+    assert.equal((await b.receive(b.buyers.abroad, "11000", "forOldDebt")).exchange, "1000.00");
+    assert.equal(await customerBalanceCents(b.q, b.buyers.abroad), 2_000_00n - 200_000_00n);
+    // The old debt is paid, so what still comes for it is exchange profit. His account does not go below the sale.
+    assert.equal((await b.receive(b.buyers.abroad, "500", "forOldDebt")).exchange, "500.00");
+    await assertReportsAgree(b.q);
+  });
+
   it("does not stop a debt from being given up when he paid ahead on another container", async () => {
     const b = await books();
     await b.sell(b.buyers.abroad, 250);

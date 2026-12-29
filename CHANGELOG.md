@@ -9,6 +9,8 @@ The program: [README.md](README.md). On the factory PC: [DESKTOP_README.md](DESK
 - **Dollars that a customer owed on the first day** can come with more EGP than was typed then. He ticks on the Sales page that all of it is for the old debt, and the rest is exchange profit. The page of the first day has the kind "Export customer", and the kind of a customer can be changed on his card.
 - **The percent without luck.** The page of a month shows what the counts found and what they missed apart, and what a machine brought above its value. When something was found, it gives the percent without it, also when something else is missing.
 - **The first two months** have no usual costs to compare with. The list for closing them says so.
+- **Kilns that are full for more than 45 days** are named in the list for closing a month. Their wood and wages are in no profit yet.
+- "He will never pay" says the amount before it writes the debt off, new invoices too.
 - **A late bill of a cancelled container** has a kind of its own on the Expenses page.
 - "He will never pay" also works for a customer who paid ahead on another container.
 - A count of charcoal that is typed with a comma gets its warning too. Home warns about kilns with the limits of Settings.

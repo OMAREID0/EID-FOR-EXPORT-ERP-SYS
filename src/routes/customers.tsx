@@ -4,6 +4,7 @@ import { usePlant } from "@/components/plant-state";
 import { useSave } from "@/components/form-kit";
 import { Button, Card, confirmAction, DateInput, Field, Input, Modal, Money, PageHead, PageStack, Select, todayISO } from "@/components/ui";
 import { createCustomer, getCustomerMovements, listCustomers, saveCustomerType, saveGivenUpDebt } from "@/lib/plant/api";
+import { groupThousands } from "@/lib/plant/decimal";
 import { docName } from "@/lib/plant/doc-names";
 import { createFileRoute } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -20,7 +21,7 @@ function Page() {
 }
 
 /** What he still owes becomes a cost. */
-function NeverPays({ customer, onDone }: { customer: { id: number; name: string }; onDone: () => Promise<void> }) {
+function NeverPays({ customer, onDone }: { customer: { id: number; name: string; balance: string }; onDone: () => Promise<void> }) {
   const { tr } = usePlant();
   const { busy, save } = useSave();
   const [docDate, setDocDate] = useState(todayISO());
@@ -31,7 +32,7 @@ function NeverPays({ customer, onDone }: { customer: { id: number; name: string 
         variant="ghost"
         disabled={busy}
         onClick={() => {
-          if (!confirmAction(tr("confirmNeverPays").replace("{name}", isolate(customer.name)))) return;
+          if (!confirmAction(tr("confirmNeverPays").replace("{name}", isolate(customer.name)).replace("{amount}", isolate(groupThousands(customer.balance))))) return;
           void save(async () => {
             const { lost } = await saveGivenUpDebt({ data: { customerId: customer.id, docDate, notes: tr("debtGivenUp") } });
             toast.success(`${tr("debtGivenUp")}: ${displayMoney(lost)}`);
@@ -68,7 +69,7 @@ function OtherKind({ customer, onDone }: { customer: { id: number; customer_type
 }
 
 function Inner() {
-  const { tr, lang, reload } = usePlant();
+  const { tr, lang, reload, boot } = usePlant();
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
   const [picked, setPicked] = useState<number | null>(null);
@@ -129,7 +130,7 @@ function Inner() {
                 </span>
                 <Money value={c.balance} />
               </button>
-              {picked === c.id ? <OtherKind customer={c} onDone={async () => void (await Promise.all([reload(), refresh()]))} /> : null}
+              {picked === c.id && !boot?.customers.find((x) => x.id === c.id)?.walk_in ? <OtherKind customer={c} onDone={async () => void (await Promise.all([reload(), refresh()]))} /> : null}
               {picked === c.id && Number(c.balance) > 0 ? <NeverPays customer={c} onDone={refresh} /> : null}
               {picked === c.id && moves ? (
                 <table className="mb-4 w-full text-sm">

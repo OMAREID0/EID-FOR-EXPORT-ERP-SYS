@@ -133,12 +133,16 @@ async function missingSoFar(q: Q): Promise<Cents> {
  */
 export async function postCashDifferences(q: Q, month: Month, args: { docDate: string; createdBy: string }) {
   let missing = await missingSoFar(q);
-  const [own, old]: [Difference[], Difference[]] = [[], []];
-  for (const { wallet, off, held } of await boxCounts(q, month)) {
+  const boxes = (await boxCounts(q, month)).map(({ wallet, off, held }): Difference => {
     // No more can be missing than there is.
     const most = held > 0n ? held : 0n;
-    const amount = -off > most ? -most : off;
-    const again = amount <= 0n ? 0n : amount < missing ? amount : missing;
+    return { wallet, amount: -off > most ? -most : off };
+  });
+  const [own, old]: [Difference[], Difference[]] = [[], []];
+  for (const { wallet, amount } of boxes) {
+    // As much too much here as is missing in another box went from there to here. Nothing was found.
+    const moved = boxes.some((other) => other.amount === -amount);
+    const again = amount <= 0n || moved ? 0n : amount < missing ? amount : missing;
     missing -= again;
     own.push({ wallet, amount: amount - again });
     old.push({ wallet, amount: again });
@@ -152,8 +156,9 @@ export async function postCashDifferences(q: Q, month: Month, args: { docDate: s
 
 /**
  * A count that a close has booked stands. When `work` puts a paper from before it right, the box
- * keeps what was counted then, and only what was missing or too much at that count changes. That is
- * written beside the correction, on the first open day, so the counts since then fit as they did.
+ * keeps what was counted then. The first count since the day of that paper takes the difference: it
+ * missed or found that much more or less. That is written beside the correction, on the first open
+ * day, so the counts since then fit as they did.
  */
 export async function letCashCountsStand<T>(q: Q, createdBy: string, work: () => Promise<T>): Promise<T> {
   const { last } = await one<{ last: number }>(q, `select coalesce(max(id), 0)::int as last from journal_entries`);
@@ -161,15 +166,16 @@ export async function letCashCountsStand<T>(q: Q, createdBy: string, work: () =>
   const rows = await q<{ wallet: Wallet; month: number; day: string; moved: string }>(
     `select w.wallet, c.month, c.day::text as day, sum(l.debit - l.credit)::text as moved
        from unnest($1::text[], $2::text[]) with ordinality as w(wallet, account, place)
-       cross join lateral (select s.period_id as month, r.doc_date - 1 as day
+       join journal_lines l on l.account_code = w.account
+       join journal_entries e on e.id = l.entry_id and e.id > $3 and e.corrects_on is not null
+       cross join lateral (select s.period_id as month, max(r.doc_date) - 1 as day
                              from daily_reconciliation r
                              join fiscal_periods p on r.doc_date - 1 between p.start_date and p.end_date
                              -- Version 11.0 closed a month without its cash counts.
                              join month_snapshots s on s.period_id = p.id and s.body ? 'counts'
-                            where r.wallet = w.wallet order by r.doc_date desc limit 1) c
-       join journal_lines l on l.account_code = w.account
-       join journal_entries e on e.id = l.entry_id and e.id > $3 and e.corrects_on <= c.day
-      group by w.wallet, w.place, c.month, c.day having sum(l.debit - l.credit) <> 0 order by w.place`,
+                            where r.wallet = w.wallet group by s.period_id having max(r.doc_date) - 1 >= e.corrects_on
+                            order by 2 limit 1) c
+      group by w.wallet, w.place, c.month, c.day having sum(l.debit - l.credit) <> 0 order by c.day, w.place`,
     [[...WALLETS], WALLETS.map(walletAccount), last],
   );
   for (const { wallet, month, day, moved } of rows) {

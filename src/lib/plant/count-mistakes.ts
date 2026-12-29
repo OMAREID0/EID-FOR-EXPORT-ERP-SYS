@@ -35,32 +35,49 @@ const STOCK = {
 
 type Mistake = { what: keyof typeof STOCK; amount: Cents };
 
-/** What the counts of a month found again of what the months before it had missed, in money. */
-export async function countMistakes(q: Q, month: { from: string; to: string }): Promise<Mistake[]> {
+/**
+ * Every pile that was counted in the month. `value` is what its counts found or missed in money, and
+ * `again` is the part of it that the months before had as missing.
+ */
+async function countedPiles(q: Q, month: { from: string; to: string }): Promise<{ what: Mistake["what"]; value: Cents; again: Cents }[]> {
   const rows = await q<{ what: Mistake["what"]; pile: string; older: boolean; n: string; value: string }>(
     `with ${FOUND}
      select what, what || good || '/' || kg as pile, day < $1 as older, (n * 10000)::bigint::text as n, value::bigint::text as value
        from found
-      where day <= $2 and (what, good, kg) in (select what, good, kg from found where day between $1 and $2 and n > 0)
+      where day <= $2 and (what, good, kg) in (select what, good, kg from found where day between $1 and $2)
       order by pile, day`,
     [month.from, month.to],
   );
-  // What is missing and was not found since. A count finds what its own month missed first.
-  const piles = new Map<string, { own: bigint; missed: bigint }>();
-  const totals = new Map<Mistake["what"], Cents>();
+  // `missed` was not found since. A count finds what its own month missed first.
+  const piles = new Map<string, { what: Mistake["what"]; own: bigint; missed: bigint; value: Cents; again: Cents }>();
   for (const { what, pile, older, ...r } of rows) {
     const [n, value] = [BigInt(r.n), BigInt(r.value)];
-    const { own, missed } = piles.get(pile) ?? { own: 0n, missed: 0n };
+    const now = piles.get(pile) ?? { what, own: 0n, missed: 0n, value: 0n, again: 0n };
+    piles.set(pile, now);
     if (older) {
-      piles.set(pile, { own, missed: missed > n ? missed - n : 0n });
+      now.missed = now.missed > n ? now.missed - n : 0n;
       continue;
     }
-    const left = own < 0n ? n + own : n;
-    const back = left <= 0n ? 0n : left < missed ? left : missed;
-    piles.set(pile, { own: own + n - back, missed: missed - back });
-    if (back !== 0n) totals.set(what, (totals.get(what) ?? 0n) + (value * back) / n);
+    const left = now.own < 0n ? n + now.own : n;
+    const back = left <= 0n ? 0n : left < now.missed ? left : now.missed;
+    now.own += n - back;
+    now.missed -= back;
+    now.value += value;
+    if (back !== 0n) now.again += (value * back) / n;
   }
+  return [...piles.values()];
+}
+
+/** What the counts of a month found again of what the months before it had missed, in money. */
+export async function countMistakes(q: Q, month: { from: string; to: string }): Promise<Mistake[]> {
+  const totals = new Map<Mistake["what"], Cents>();
+  for (const { what, again } of await countedPiles(q, month)) totals.set(what, (totals.get(what) ?? 0n) + again);
   return [...totals].flatMap(([what, amount]) => (amount === 0n ? [] : [{ what, amount }]));
+}
+
+/** What the counts of a month found in some piles, whatever they missed in others. */
+export async function foundInPiles(q: Q, month: { from: string; to: string }): Promise<Cents> {
+  return (await countedPiles(q, month)).reduce((sum, p) => (p.value > p.again ? sum + p.value - p.again : sum), 0n);
 }
 
 /** Called once, by the month close. The stock does not move: it goes out and in again on the same day. */

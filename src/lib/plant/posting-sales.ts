@@ -606,7 +606,10 @@ export async function postCustomerPayment(
   const beside = await owedBesideContainers(q, args.customerId);
   // Dollars he owed on the first day have no container. The bank pays them at the rate of today, and
   // more than double is no exchange rate. Money for a container would be profit here, so he has to say it is not.
-  const exchange = beside && amt > beside.owed ? amt - beside.owed : 0n;
+  // With his word an open sale to him stays open.
+  const old = beside ? (args.forOldDebt && beside.firstDay - beside.received < beside.owed ? beside.firstDay - beside.received : beside.owed) : 0n;
+  const debt = old > 0n ? old : 0n;
+  const exchange = beside && amt > debt ? amt - debt : 0n;
   if (exchange > 0n) {
     if (beside!.exchange + exchange > beside!.firstDay) {
       throw new PlantError("EXPORT_MONEY", "Type the money of an export customer on his container, on the Export page. If there is no container yet, add it first.");
@@ -617,7 +620,7 @@ export async function postCustomerPayment(
         "This is more than he owes from the first day. Type money for a container on that container. If all of it is for the old debt, type it on the Sales page and tick that.",
       );
     }
-  } else if (!args.advance && amt > (await customerBalanceCents(q, args.customerId))) {
+  } else if (!beside && !args.advance && amt > (await customerBalanceCents(q, args.customerId))) {
     throw new PlantError("OVERPAY", "This is more than he owes. Mark it as an advance to take it anyway.");
   }
   const row = await one<{ id: number }>(
