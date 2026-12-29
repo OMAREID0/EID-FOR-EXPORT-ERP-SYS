@@ -7,6 +7,7 @@
  * profit effect is then marked as a correction, so it does not move the markup of this month.
  */
 import { type AssetArgs, assertAssetFree, moveDepreciation, postAsset } from "./assets.ts";
+import { letCashCountsStand } from "./cash-count.ts";
 import { letCountsStand } from "./counts.ts";
 import { type Cents, formatCents, parseCents } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
@@ -322,8 +323,10 @@ async function replace<A extends NewArgs, R extends Posted>(
     await q(`update ${table} set replaces_id = $2 where id = $1`, [made.id, id]);
     return { made };
   });
+  const { last } = await one<{ last: number }>(q, `select coalesce(max(id), 0)::int as last from journal_entries`);
   const { made } = await (MOVES_GOODS.has(kind) ? letCountsStand(q, createdBy, work) : work());
   if (kind === "WoodDelivery") await asOld(() => repriceFoundWood(q, id, entry));
+  await letCashCountsStand(q, last, { docDate: day.date, createdBy });
   await assertNoWalletBelowZero(q);
   await audit(q, createdBy, kind, id, next ? "Correct" : "Cancel", null, made ? { replacedBy: made.id } : null, reason);
   return made;

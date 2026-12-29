@@ -5,16 +5,19 @@ import { companyPnl } from "./company-pnl.ts";
 import { customerBalanceCents } from "./party-balance.ts";
 import {
   cancelDocument,
+  correctPlain,
   createContainer,
   postCharcoalPurchase,
   postCustomerPayment,
   postExportInvoice,
   postExportPayment,
+  postOpening,
   postSale,
   shipContainer,
   walletBalance,
 } from "./posting.ts";
 import { assertBooksSurviveBackup, assertRefused, assertReportsAgree, makeTestDb } from "./test-db.ts";
+import { ACCOUNTS } from "./types.ts";
 
 const by = { createdBy: "test", notes: "" };
 const all = { from: null, to: null };
@@ -42,16 +45,18 @@ async function books() {
     postCustomerPayment(q, { ...by, docDate: "2026-03-08", customerId, amount, paymentMethod: "CashVault", advance });
   const giveUp = (customerId: number) => giveUpDebt(q, { customerId, docDate: "2026-04-10", notes: "given up", createdBy: "test" });
   /** 1,000 kg for 5,000 USD, at 50 EGP. */
-  const container = async (docDate: string) => {
-    const { id: shipmentId } = await createContainer(q, {
+  const preparing = async (docDate: string) =>
+    (await createContainer(q, {
       ...by, customerId: buyers.abroad, docDate, containerNo: "", containerType: "20'", sealNo: "", booking: "", vesselBl: "", loadingPort: "",
       dischargePort: "", incoterm: "FOB", laborNotes: "", currency: "USD", lines: [{ packSizeKg: "5", bags: 200, unitPrice: "25" }],
-    });
+    })).id;
+  const container = async (docDate: string) => {
+    const shipmentId = await preparing(docDate);
     await shipContainer(q, { shipmentId, shipDate: docDate, createdBy: "test" });
     await postExportInvoice(q, { shipmentId, docDate, fxRate: "50", createdBy: "test" });
     return shipmentId;
   };
-  return { q, buyers, sell, receive, giveUp, container };
+  return { q, buyers, sell, receive, giveUp, preparing, container };
 }
 
 describe("a customer who will never pay", () => {
@@ -107,6 +112,33 @@ describe("money of an export customer", () => {
     // A customer in the town who once bought a container has the same rule.
     await b.q(`update export_shipments set customer_id = $2 where id = $1`, [box, b.buyers.local]);
     await assertRefused(b.q, () => b.receive(b.buyers.local, "1", true), "EXPORT_MONEY", "on his container");
+  });
+
+  it("for dollars of the first day is taken on his account, with the rate of today", async () => {
+    const b = await books();
+    await postOpening(b.q, { partyType: "Customer", partyId: b.buyers.abroad, accountCode: ACCOUNTS.AR, docDate: "2026-03-01", amount: 250_000_00n, direction: "Debit", createdBy: "test" });
+    await assertRefused(b.q, () => b.receive(b.buyers.abroad, "255000"), "OVERPAY", "exchange profit");
+    const { id, exchange } = await b.receive(b.buyers.abroad, "255000", true);
+    const now = async () => [await customerBalanceCents(b.q, b.buyers.abroad), await walletBalance(b.q, "Vault"), (await companyPnl(b.q, all)).netProfit];
+    assert.deepEqual([exchange, ...(await now())], ["5000.00", 0n, 255_000_00n, 5_000_00n]);
+    const typed = { ...by, docDate: "2026-03-08", customerId: b.buyers.abroad, amount: "240000", paymentMethod: "CashVault" as const };
+    await correctPlain(b.q, "CustomerPayment", id, typed, postCustomerPayment);
+    assert.deepEqual(await now(), [10_000_00n, 240_000_00n, 0n]);
+    // That debt is paid. What comes now is for a container.
+    await b.receive(b.buyers.abroad, "10000");
+    await b.sell(b.buyers.abroad, 5);
+    await assertRefused(b.q, () => b.receive(b.buyers.abroad, "5000", true), "EXPORT_MONEY", "on his container");
+    await assertReportsAgree(b.q);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("does not stop a debt from being given up when he paid ahead on another container", async () => {
+    const b = await books();
+    await b.sell(b.buyers.abroad, 250);
+    const ahead = await b.preparing("2026-03-10");
+    await postExportPayment(b.q, { ...by, shipmentId: ahead, docDate: "2026-03-20", amount: "60", received: "3000", wallet: "Bank" });
+    assert.deepEqual(await b.giveUp(b.buyers.abroad), { lost: "5000.00" });
+    assert.equal(await customerBalanceCents(b.q, b.buyers.abroad), -3_000_00n);
   });
 
   it("that an older version took on his account is put right first", async () => {

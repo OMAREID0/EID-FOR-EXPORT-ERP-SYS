@@ -602,25 +602,32 @@ export async function postCustomerPayment(
     throw new PlantError("INVALID_METHOD", "Receive the money into a cash box or a bank.");
   }
   const beside = await owedBesideContainers(q, args.customerId);
-  if (beside != null && amt > beside) {
-    throw new PlantError("EXPORT_MONEY", "Type the money of an export customer on his container, on the Export page. If there is no container yet, add it first.");
-  }
-  if (!args.advance && amt > (await customerBalanceCents(q, args.customerId))) {
+  // Dollars he owed on the first day have no container. The bank pays them at the rate of today.
+  const exchange = beside && amt > beside.owed ? amt - beside.owed : 0n;
+  if (exchange > 0n) {
+    if (beside!.firstDay <= 0n) {
+      throw new PlantError("EXPORT_MONEY", "Type the money of an export customer on his container, on the Export page. If there is no container yet, add it first.");
+    }
+    if (!args.advance) {
+      throw new PlantError("OVERPAY", "This is more than he owes from the first day. Mark it as more than the debt, and the rest is booked as exchange profit.");
+    }
+  } else if (!args.advance && amt > (await customerBalanceCents(q, args.customerId))) {
     throw new PlantError("OVERPAY", "This is more than he owes. Mark it as an advance to take it anyway.");
   }
   const row = await one<{ id: number }>(
     q,
     `insert into customer_payments
-      (doc_date, customer_id, amount, payment_method, notes, client_nonce, created_by)
-     values ($1,$2,$3,$4,$5,$6,$7) returning id`,
+      (doc_date, customer_id, amount, payment_method, notes, client_nonce, created_by, exchange)
+     values ($1,$2,$3,$4,$5,$6,$7,$8) returning id`,
     [
       args.docDate,
       args.customerId,
-      formatCents(amt),
+      formatCents(amt - exchange),
       args.paymentMethod,
       args.notes,
       nonce ?? null,
       args.createdBy,
+      formatCents(exchange),
     ],
   );
   const cb = cashBankLines(args.paymentMethod, amt, "receive");
@@ -630,7 +637,11 @@ export async function postCustomerPayment(
     docDate: args.docDate,
     createdBy: args.createdBy,
     memo: "Customer receipt",
-    lines: [...cb.lines, { account: ACCOUNTS.AR, debit: 0n, credit: amt }],
+    lines: [
+      ...cb.lines,
+      { account: ACCOUNTS.AR, debit: 0n, credit: amt - exchange },
+      ...(exchange > 0n ? [{ account: ACCOUNTS.FxRealised, debit: 0n, credit: exchange }] : []),
+    ],
   });
   if (cb.wallet) {
     await postTreasury(q, {
@@ -644,7 +655,7 @@ export async function postCustomerPayment(
       createdBy: args.createdBy,
     });
   }
-  return { id: row.id };
+  return { id: row.id, exchange: exchange > 0n ? formatCents(exchange) : null };
 }
 
 export async function refreshSalePaid(q: Q, saleId: number) {

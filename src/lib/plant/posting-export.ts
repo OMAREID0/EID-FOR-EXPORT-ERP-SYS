@@ -333,7 +333,7 @@ export async function postContainerCost(q: Q, args: ContainerCostArgs) {
   assertDocumentDate(args.docDate);
   const box = await loadContainer(q, args.shipmentId);
   if (box.status === "Void") {
-    throw new PlantError("IMMUTABLE", "This container was cancelled. Type its late costs on the Expenses screen.");
+    throw new PlantError("IMMUTABLE", "This container was cancelled. Type this cost on the Expenses page, as a late bill of a cancelled container.");
   }
   if (!(CONTAINER_COST_KINDS as readonly string[]).includes(args.kind)) {
     throw new PlantError("VALIDATION", "Unknown container cost kind.");

@@ -270,11 +270,13 @@ export const listSales = createServerFn({ method: "GET" })
         customer_id: number;
         customer: string;
         amount: string;
+        /** Part of it that is exchange profit on a debt of the first day. */
+        exchange: string;
         payment_method: string;
         notes: string;
       }>(
-        `select p.id, ${paperDay("CustomerPayment", "p")}::text as doc_date, p.customer_id, c.name as customer, p.amount::text as amount,
-                p.payment_method, p.notes
+        `select p.id, ${paperDay("CustomerPayment", "p")}::text as doc_date, p.customer_id, c.name as customer, (p.amount + p.exchange)::text as amount,
+                p.exchange::text as exchange, p.payment_method, p.notes
            from customer_payments p join customers c on c.id = p.customer_id
           where p.reversed_on is null and ${inMonth(paperDay("CustomerPayment", "p"))}
           order by ${paperDay("CustomerPayment", "p")} desc, p.id desc ${newestOnly()}`,

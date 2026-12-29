@@ -19,6 +19,7 @@ import {
   plantAlerts,
   postAsset,
   postCharcoalPurchase,
+  postCustomerPayment,
   postExpense,
   postLaborLog,
   postOpening,
@@ -479,6 +480,61 @@ describe("a mistake of an older count", () => {
     assert.deepEqual([f.operatingProfit, f.counts, f.markup.afterTax, f.withoutFound?.afterTax], ["8000.00", "5000.00", "91.42", "20.00"]);
   });
 
+  it("in a cash box is no gain when the money is found, or its paper is typed late", async () => {
+    // On 28 March 11,000 left the vault for the supplier, and nobody typed it. Or the count did not see an envelope.
+    const late: ((b: Books) => Promise<unknown>)[] = [
+      (b) => postSupplierPayment(b.q, { ...by, docDate: "2026-04-03", supplierId: b.supplier, amount: "11000", paymentMethod: "CashVault" }),
+      (b) => postOwnerMove(b.q, { ...by, docDate: "2026-04-03", direction: "Took", wallet: "Vault", amount: "11000" }),
+      async () => undefined,
+    ];
+    for (const [i, typeIt] of late.entries()) {
+      const b = await books();
+      await b.sell("2026-03-10", 1000, "15");
+      await b.count("2026-03-31", "Vault", "89000");
+      assert.equal((await b.close("2026-03")).counts, "-11000.00");
+      await typeIt(b);
+      // April sells for 40,500 what cost 30,000, burns 14,500 of diesel, and the machine loses 1,000.
+      await b.sell("2026-04-10", 3000, "13.5");
+      await b.spend("2026-04-12", "14500");
+      await b.count("2026-04-30", "Vault", i < 2 ? "74500" : "85500");
+      const april = await b.close("2026-04");
+      assert.deepEqual([april.operatingProfit, april.counts, april.corrections, april.markup.state], ["-5000.00", "0.00", "11000.00", "Loss"]);
+    }
+  });
+
+  it("leaves the box as it was counted, so what is missing after it is seen", async () => {
+    for (const [counted, off] of [["94000", "0.00"], ["92000", "-2000.00"], ["89000", "-5000.00"], ["87000", "-7000.00"]] as const) {
+      const b = await books();
+      const bill = (amount: string) =>
+        ({ createdBy: "test", docDate: "2026-03-14", categoryId: b.fuel, amount, paymentMethod: "CashVault" as const, description: "", chamberId: null, batchId: null });
+      const { id } = await postExpense(b.q, bill("1000"));
+      await b.count("2026-03-31", "Vault", "94000");
+      assert.equal((await b.close("2026-03")).counts, "-5000.00");
+      // The bill was 6,000. That is what was missing on 31 March.
+      await correctPlain(b.q, "Expense", id, bill("6000"), postExpense);
+      assert.equal(await walletBalance(b.q, "Vault"), 94_000_00n);
+      assert.equal((await b.count("2026-04-30", "Vault", counted)).variance, off);
+      const april = await b.close("2026-04");
+      assert.deepEqual([april.counts, april.corrections], [off, "0.00"]);
+      await assertReportsAgree(b.q);
+    }
+  });
+
+  it("does not stand for a paper from after the count", async () => {
+    const b = await books();
+    await b.sell("2026-03-10", 1000, "15");
+    await b.count("2026-03-20", "Vault", "100500");
+    const receipt = (amount: string) => ({ ...by, docDate: "2026-03-25", customerId: b.buyer, amount, paymentMethod: "CashVault" as const });
+    const { id } = await postCustomerPayment(b.q, receipt("100"));
+    await b.close("2026-03");
+    await correctPlain(b.q, "CustomerPayment", id, receipt("600"), postCustomerPayment);
+    assert.equal(await walletBalance(b.q, "Vault"), 101_100_00n);
+    await b.count("2026-04-30", "Vault", "100600");
+    const april = await b.close("2026-04");
+    assert.deepEqual([april.counts, april.corrections], ["-500.00", "0.00"]);
+    await assertBooksSurviveBackup(b.q);
+  });
+
   it("does not make a month look good when a closed one is put right", async () => {
     const b = await books();
     await march(b);
@@ -493,17 +549,18 @@ describe("a mistake of an older count", () => {
     assert.deepEqual([april.operatingProfit, april.counts, april.corrections], ["-1000.00", "0.00", "0.00"]);
     assert.equal(await walletBalance(b.q, "Vault"), 98_400_00n);
 
-    // The other way round: a correction that no count had seen hides nothing that is missing now.
+    // The bill was only 500 after all: 100 more were missing in March, and the box stays as it is.
     await correctPlain(b.q, "Expense", (await b.q<{ id: number }>(`select max(id) as id from expenses_ledger where reversed_on is null and amount = 600`))[0]!.id,
       { ...bill, amount: "500" }, postExpense);
 
-    // A bill he forgot is a cost of the day he types it, and the money that is found again goes against it.
+    // A bill he forgot is a cost of the month he types it in. What May had as missing is found again.
     await b.count("2026-05-10", "Vault", "98000");
     const may = await b.close("2026-05");
-    assert.deepEqual([may.operatingProfit, may.counts], ["-1500.00", "-500.00"]);
+    assert.deepEqual([may.operatingProfit, may.counts], ["-1400.00", "-400.00"]);
     await b.spend("2026-06-02", "400");
     await b.count("2026-06-30", "Vault", "98000");
-    assert.deepEqual([await b.close("2026-06")].map((f) => [f.operatingProfit, f.corrections]), [["-1000.00", "0.00"]]);
+    const june = await b.close("2026-06");
+    assert.deepEqual([june.operatingProfit, june.counts, june.corrections], ["-1400.00", "0.00", "400.00"]);
     await assertReportsAgree(b.q);
     await assertBooksSurviveBackup(b.q);
   });

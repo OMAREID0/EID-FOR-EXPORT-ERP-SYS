@@ -237,17 +237,19 @@ export async function customerBalanceCents(q: Q, customerId: number): Promise<Ce
 }
 
 /**
- * What an export customer owes apart from his containers. Their money is typed on them, so the
- * dollars and the exchange rate stay right. Null for a customer who never had one.
+ * What an export customer owes apart from his containers, and how much of it is still from the
+ * first day. The money of a container is typed on it, so the dollars and the exchange rate stay
+ * right. Null for a customer who never had one.
  */
-export async function owedBesideContainers(q: Q, customerId: number): Promise<Cents | null> {
-  const [row] = await q<{ exports: boolean; owed: string }>(
+export async function owedBesideContainers(q: Q, customerId: number): Promise<{ owed: Cents; firstDay: Cents } | null> {
+  const [row] = await q<{ exports: boolean; owed: string; first: string }>(
     `select exists (select 1 from customers c where c.id = $1::int and c.customer_type = 'Export')
               or exists (select 1 from export_shipments e where e.customer_id = $1::int and e.status <> 'Void') as exports,
-            coalesce((select sum(amount) from (${CUSTOMER_LINES}) x where ${LIVE} and coalesce(invoice, '') not like 'Container %'), 0)::numeric(18,2)::text as owed`,
+            coalesce(sum(amount), 0)::numeric(18,2)::text as owed, coalesce(sum(amount) filter (where invoice is null), 0)::numeric(18,2)::text as first
+       from (${CUSTOMER_LINES}) x where ${LIVE} and coalesce(invoice, '') not like 'Container %'`,
     [customerId],
   );
-  return row?.exports ? parseCents(row.owed) : null;
+  return row?.exports ? { owed: parseCents(row.owed), firstDay: parseCents(row.first) } : null;
 }
 
 /** What all suppliers are owed, and what all customers owe. */

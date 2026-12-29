@@ -8,7 +8,7 @@ import { type Q, money, one } from "./posting-core.ts";
 export async function plantAlerts(q: Q) {
   const settings = await one<{ idle: string; wood: string; yield: string }>(
     q,
-    `select idle_cash_egp::text as idle, low_wood_tons::text as wood, low_yield_percent::text as yield
+    `select idle_cash_egp::text as idle, low_wood_tons::text as wood, yield_warn_min::text as yield
        from company_settings where id = 1`,
   );
   const wood = await q<{ code: string; name_en: string; name_ar: string; tons: string; stage: string }>(

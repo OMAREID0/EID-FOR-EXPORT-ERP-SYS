@@ -156,7 +156,7 @@ export type DayWarning = {
   section: DaySection;
   key: string;
   what:
-    | "countAgain" | "countMoved" | "yieldOutside" | "sortGap" | "woodGap" | "countGap" | "advance" | "paidAhead" | "cashGap" | "tooEarly" | "taxOver"
+    | "countAgain" | "countMoved" | "yieldOutside" | "sortGap" | "woodGap" | "countGap" | "advance" | "paidAhead" | "cashGap" | "tooEarly" | "taxOver" | "exchangeToo"
     | "newName" | "boxBelowZero";
   /** The size of it, when it has one. */
   text?: string;

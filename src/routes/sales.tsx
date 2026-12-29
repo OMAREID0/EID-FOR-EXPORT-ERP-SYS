@@ -7,7 +7,7 @@ import { AppShell } from "@/components/shell";
 import { Badge, Button, Card, CardGrid, DateInput, Field, Input, Modal, Money, PageHead, PageStack, Select, UnitPrice, WeightPair, nonce, todayISO } from "@/components/ui";
 import { methodName, methodOptions, walletName, walletOptions } from "@/components/wallet-options";
 import { getSaleInvoice, listSales, saveCustomerPayment, saveSalePayment } from "@/lib/plant/api";
-import { formatCents, parseCents } from "@/lib/plant/decimal";
+import { formatCents, groupThousands, parseCents } from "@/lib/plant/decimal";
 import { isSortedGrade, type CashMethod, type Wallet } from "@/lib/plant/types";
 import { cn } from "@/lib/utils";
 import { createFileRoute } from "@tanstack/react-router";
@@ -194,7 +194,7 @@ function ReceiptForm({ correct, onDone }: { correct?: Receipt; onDone: () => voi
         e.preventDefault();
         const fd = new FormData(e.currentTarget);
         void save(async () => {
-          await saveCustomerPayment({
+          const { exchange } = await saveCustomerPayment({
             data: {
               docDate: String(fd.get("docDate")),
               customerId: Number(fd.get("customerId")),
@@ -207,6 +207,7 @@ function ReceiptForm({ correct, onDone }: { correct?: Receipt; onDone: () => voi
             },
           });
           toast.success(tr("success"));
+          if (exchange) toast.info(tr("exchangeToo").replace("{text}", isolate(groupThousands(exchange))));
           onDone();
         });
       }}
@@ -223,7 +224,7 @@ function ReceiptForm({ correct, onDone }: { correct?: Receipt; onDone: () => voi
         <Select name="paymentMethod" defaultValue={correct?.payment_method ?? "CashVault"}>{methodOptions(tr)}</Select>
       </Field>
       <Field label={tr("notes")}><Input name="notes" defaultValue={correct?.notes} /></Field>
-      <label className="span-all flex items-center gap-2 text-sm"><input type="checkbox" name="advance" />{tr("advanceToo")}</label>
+      <label className="span-all flex items-center gap-2 text-sm"><input type="checkbox" name="advance" defaultChecked={Number(correct?.exchange) > 0} />{tr("advanceToo")}</label>
       <div className="form-actions"><Button type="submit" disabled={busy}>{tr("confirm")}</Button></div>
     </form>
   );

@@ -13,7 +13,7 @@ import { one, postCustomerPayment, postExpense, postExportPayment, type Q } from
 export async function giveUpDebt(q: Q, args: { customerId: number; docDate: string; notes: string; createdBy: string }) {
   const { customerId, ...paper } = args;
   const { name } = await one<{ name: string }>(q, `select name from customers where id = $1`, [customerId]);
-  const beside = (await owedBesideContainers(q, customerId)) ?? (await customerBalanceCents(q, customerId));
+  const beside = (await owedBesideContainers(q, customerId))?.owed ?? (await customerBalanceCents(q, customerId));
   const boxes = await q<{ id: number }>(
     `select e.id from export_shipments e join export_invoices i on i.shipment_id = e.id and i.reversed_on is null
       where e.customer_id = $1 order by e.id`,
@@ -34,7 +34,8 @@ export async function giveUpDebt(q: Q, args: { customerId: number; docDate: stri
     throw new PlantError("EXPORT_MONEY", "This customer also has money on his account. Cancel that receipt and type it on his container first.");
   }
   if (beside > 0n) {
-    await postCustomerPayment(q, { ...paper, customerId, amount: formatCents(beside), paymentMethod: "CashVault" });
+    // He can have paid ahead on a container without an invoice. That is not taken off this debt.
+    await postCustomerPayment(q, { ...paper, customerId, amount: formatCents(beside), paymentMethod: "CashVault", advance: true });
     lost += beside;
   }
   if (lost === 0n) throw new PlantError("NOT_FOUND", "This customer owes nothing.");

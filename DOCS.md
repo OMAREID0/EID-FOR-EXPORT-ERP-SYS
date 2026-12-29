@@ -79,7 +79,7 @@ Raw bags lose dust when they leave the yard. The percent in Settings is the part
 
 ## Containers
 
-Everything a container costs waits in 1420 until its invoice, so the profit falls in the month of the invoice. A bill that comes after the invoice counts in its own month. The invoice is in USD, EUR or EGP at the rate of its day. The customer pays in the same money, and the owner types the EGP that arrived. The difference is an exchange profit or loss. Money before the invoice is an advance. A receipt on the account of an export customer is refused when it is more than his other debts, or his dollars would stay open.
+Everything a container costs waits in 1420 until its invoice, so the profit falls in the month of the invoice. A bill that comes after the invoice counts in its own month. The invoice is in USD, EUR or EGP at the rate of its day. The customer pays in the same money, and the owner types the EGP that arrived. The difference is an exchange profit or loss. Money before the invoice is an advance. A receipt on the account of an export customer is refused when it is more than his other debts, or his dollars would stay open. Dollars that he owed on the first day have no container. When the bank pays more EGP for them than was typed then, the rest is exchange profit (4200).
 
 A container that was taken back and shipped again gets a new invoice with the number of the old one.
 
@@ -120,7 +120,7 @@ The real tax of a year is known with its last payment. That payment has a tick f
 
 While a month runs, its figures are what the close would give today: the assets cost it only the days that are gone.
 
-**Cash.** What he counts in the evening is compared with the books at the end of that day, and most differences are lines that he forgot. What the last count of the month still misses or finds becomes a cost or a gain on its last day, in 5720: trading for the shop box, administration for the others. It is never more than the box holds. When a close had booked money as missing, and a correction of that month typed it later, it is in the books twice. The next count takes one of them back, beside the correction.
+**Cash.** What he counts in the evening is compared with the books at the end of that day, and most differences are lines that he forgot. What the last count of the month still misses or finds becomes a cost or a gain on its last day, in 5720: trading for the shop box, administration for the others. It is never more than the box holds. From then on that count stands, like one of wood: when a paper from before it is put right, the box keeps what was counted, and the correction goes against 5720. Money that a closed month had as missing, and that a later count finds, is no gain. It stands with the corrections, also when he found its paper and typed it on a day of the open month.
 
 **A mistake of an older count.** Ten tons that a count did not see in March are a cost of March. When a later month finds them, that gain is no work of that month: it stands with the corrections. The program remembers what the closed months missed until it is found. It is the same for charcoal and empty bags. What a count misses is always a cost of the month that misses it. What it finds, and no closed month had missed, is a gain. The page shows the percent without it too, because a pile that is counted too high makes a bad month look good.
 

@@ -374,10 +374,13 @@ function readDay(day: Day): { jobs: Job[]; problems: DayProblem[]; body: DayBody
       add(line, 70, async (q) => {
         const owed = what === "supplier" ? supplierBalanceCents : what === "customer" ? customerBalanceCents : workerWagesAccrued;
         const advance = parseCents(amount) > (await owed(q, who));
+        if (what === "customer") {
+          const { exchange } = await postCustomerPayment(q, { ...args, customerId: who, advance });
+          return exchange ? [{ what: "exchangeToo", text: exchange }] : advance ? ["paidAhead"] : [];
+        }
         if (what === "supplier") await postSupplierPayment(q, { ...args, supplierId: who, advance });
-        else if (what === "customer") await postCustomerPayment(q, { ...args, customerId: who, advance });
         else await postPayroll(q, { ...args, workerId: who, periodFrom: `${docDate.slice(0, 7)}-01`, periodTo: docDate, advance });
-        return advance ? [what === "customer" ? "paidAhead" : "advance"] : [];
+        return advance ? ["advance"] : [];
       });
     } else if (what === "move") {
       const to = line.pick("toBox");

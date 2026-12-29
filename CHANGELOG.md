@@ -2,6 +2,15 @@
 
 The program: [README.md](README.md). On the factory PC: [DESKTOP_README.md](DESKTOP_README.md). The books: [DOCS.md](DOCS.md).
 
+## 11.2.0 — 2026-12-29 — a cash count stands
+
+- **Cash that a closed month had as missing is no gain when it is found again,** or when its paper is typed late: a payment to a supplier, money he took. It stands with the mistakes of closed months. Before, a losing month could show a profit.
+- **A cash count stands after its month is closed.** When a paper from before it is put right, the box keeps what was counted. Before, the same amount could go missing in the next month, and no page said so.
+- **Dollars that a customer owed on the first day** can come with more EGP than was typed then. The rest is exchange profit.
+- **A late bill of a cancelled container** has a kind of its own on the Expenses page.
+- "He will never pay" also works for a customer who paid ahead on another container.
+- A count of charcoal that is typed with a comma gets its warning too. Home warns about kilns with the limits of Settings.
+
 ## 11.1.0 — 2026-12-29 — nothing hides a loss
 
 - **Tonight's cash count can be saved.** Version 11.0.0 refused the whole day when its cash was counted on the same evening, because it wrote the count on the next day. The count is one of that evening now, and is compared with the books at the end of it.

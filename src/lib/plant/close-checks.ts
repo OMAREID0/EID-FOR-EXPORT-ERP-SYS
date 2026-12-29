@@ -101,7 +101,7 @@ async function usualCosts(q: Q, month: Month): Promise<Missing[]> {
        from expense_categories c
        join (select category_id, ${paperDay("Expense", "x")} as day from expenses_ledger x
               where reversed_on is null and doc_date >= $1::date) x on x.category_id = c.id and x.day between $1::date and $3::date
-      where not c.is_system
+      where not c.is_system and c.code not in ('BadDebt', 'CancelledContainer')
       group by c.id
      having count(distinct to_char(x.day, 'YYYY-MM')) filter (where x.day < $2::date) = 2 and count(*) filter (where x.day >= $2::date) = 0
       order by c.id`,

@@ -4,7 +4,7 @@
  * count since that day missed or found more, or less, than it did: its month gets the right loss,
  * and what lies in the stock stays as he counted it.
  */
-import { formatScaled, parseScaled } from "./decimal.ts";
+import { formatScaled, parseScaled, plainNumber } from "./decimal.ts";
 import type { Name } from "./doc-names.ts";
 import { type DictKey, type Lang, locName, t } from "./i18n.ts";
 import { type CostSource } from "./late-cost.ts";
@@ -131,7 +131,7 @@ const COUNTS = `
 
 /** A count more than 5% away from the books is worth a look: a zero too many is a loss at once. */
 export function farOff(difference: string | number, counted: string | number): boolean {
-  return Math.abs(Number(difference)) * 20 > Number(counted) - Number(difference);
+  return Math.abs(Number(difference)) * 20 > Number(plainNumber(String(counted))) - Number(difference);
 }
 
 type Row = {

@@ -31,7 +31,7 @@ A mistake can be put right any time, also after the wood was burned or the pile 
 
 Rarely an old count does not fit the books any more. **Home** then says **Count again** (أعد جرد). Count that wood or those bags, and type the number on the day page of that evening.
 
-After the last day of a month, count the wood, the charcoal, the cash boxes and the banks. Then open **Close the month** (إقفال الشهر). It lists what may be missing and shows the result.
+On the evening of the last day of a month, count the wood, the charcoal, the cash boxes and the banks. If you type the counts later, choose the date of that last day in the form. Then open **Close the month** (إقفال الشهر). It lists what may be missing and shows the result.
 
 ## Where everything is
 
