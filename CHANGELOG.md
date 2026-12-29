@@ -2,22 +2,35 @@
 
 The program: [README.md](README.md). On the factory PC: [DESKTOP_README.md](DESKTOP_README.md). The books: [DOCS.md](DOCS.md).
 
-## 11.1.0 — 2026-12-28 — nothing hides a loss
+## 11.1.0 — 2026-12-29 — nothing hides a loss
 
-A review of every decision in the program found ways in which a bad month could look good.
+- **Tonight's cash count can be saved.** Version 11.0.0 refused the whole day when its cash was counted on the same evening, because it wrote the count on the next day. The count is one of that evening now, and is compared with the books at the end of it.
+
+A review of every decision in the program found ways in which a bad month could look good:
 
 - **Cash that is missing is a cost.** The last count of each box in a month stands: what is still missing or too much when the month closes goes in its profit. Home shows it as soon as he counts. Before, it stayed in the profit for good.
 - **An export rebate does not hide a losing month.** It is profit when its money arrives, on its own line and after its own tax, outside the percent of that month.
+- **Wood that is found again is no profit of this month.** What a count finds of what an older one had missed stands with the mistakes of closed months. The page says how much the counts of a month took off its profit, or added to it.
+- **The tax of a month is the percent of its own profit.** When the percent is typed or changed later, the difference for the months before stands with the corrections.
 - **The percent of three months and of the year counts everything,** also mistakes of closed months that were put right later. Before, they were in no percent at all.
+- **The month that runs** is charged the machines for the days that are gone, and not for the whole month.
 - **The overhead price is compared with what was really spent.** When the kilns were charged more, the profit looks too high, and the list for closing a month says so. It also gives the price that fits the last three months, with one button to use it.
-- **The list for closing a month asks for what is easily forgotten:** days with work and without wages, a cost that came in both months before, containers with an invoice and without their costs, cash and charcoal that were not counted.
-- **Money in advance** for a supplier, or from a local customer, can be typed. The day page says that it is an advance.
+- **The list for closing a month asks for what is easily forgotten:** days with work and without wages, a cost that came in both months before, containers without an invoice or without their costs, cash and charcoal that were not counted.
+- **The costs of a container** are typed on it. They are not among the expenses any more, because there they never reached its profit.
+- **A customer who will never pay:** one button on his card makes his debt a cost, also when it is a container in dollars.
+
+And smaller things:
+
+- **Money in advance** for a supplier, or from a local customer, can be typed. The day page says that it is an advance. Goods that are paid at once have nothing to do with it.
+- **Money of an export customer** is typed on his container only, so his dollars and the exchange rate stay right.
 - **A count of charcoal or empty bags** that is more than 5% away from the books gives a warning, like wood.
+- **A kiln gives a warning** under 12% and over 25% of its wood, and both can be changed in Settings. It was 18% and 32%, and good runs had the warning.
 - **Kilns with two woods** are left out of the report of yields, because their bags are shared by tons.
 - **Finished kiln runs of every month** are on the Chambers page, so an old one can be opened again. It showed only the last 60.
-- **An invoice of the Dust page** keeps its number when it is corrected, like the others.
+- **An invoice keeps its number** when a container is taken back and shipped again, and when an invoice of the Dust page is corrected.
+- **Home** counts a rebate as money that came in. Before, it made the total cost smaller.
 - **Reports of a part of a month** say that the machines and the tax stand on its last day.
-- **The page of the first day** says to try two or three old kiln runs first.
+- **The page of the first day** says how to try two or three old kiln runs first.
 
 ## 11.0.0 — 2026-12-28 — the first day, and the program for the factory PC
 

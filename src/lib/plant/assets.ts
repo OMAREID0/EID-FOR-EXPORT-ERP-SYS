@@ -170,8 +170,14 @@ export async function depreciationOf(q: Q, month: string) {
 }
 
 /** Post one month for every asset. Called once, by the month close. */
-export async function postDepreciation(q: Q, args: { month: string; periodId: number; docDate: string; createdBy: string }) {
-  const shares = await depreciationOf(q, args.month);
+export async function postDepreciation(
+  q: Q,
+  args: { month: string; periodId: number; docDate: string; createdBy: string; /** Only so many days of the month. */ part?: { days: number; of: number } },
+) {
+  const { days, of } = args.part ?? { days: 1, of: 1 };
+  const shares = (await depreciationOf(q, args.month))
+    .map((s) => ({ ...s, amount: divAway(s.amount * BigInt(days), BigInt(of)) }))
+    .filter((s) => s.amount > 0n);
   const lines: JournalLine[] = [];
   for (const center of ASSET_CENTERS) {
     const sum = shares.filter((s) => s.center === center).reduce((total, s) => total + s.amount, 0n);

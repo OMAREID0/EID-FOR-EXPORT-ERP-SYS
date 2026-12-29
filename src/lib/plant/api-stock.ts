@@ -3,7 +3,7 @@ import { authMiddleware } from "@/lib/auth/middleware";
 import { z } from "zod";
 import { actor, actorAny, fail, monthZ } from "./api-shared";
 import { inMonth, newestOnly, paperDay } from "./month-list";
-import { letCountsStand } from "./counts";
+import { farOff, letCountsStand } from "./counts";
 import {
   CORRECT_KINDS,
   addPurchaseCost,
@@ -184,7 +184,8 @@ export const saveCharcoalCount = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         const s = await actorAny(q, context.userId, ["chambers", "wood"]);
-        return countCharcoal(q, { ...data, userId: s.userId, role: s.role });
+        const r = await countCharcoal(q, { ...data, userId: s.userId, role: s.role });
+        return { ...r, warn: farOff(r.difference, data.counted) };
       });
     } catch (e) {
       fail(e);
@@ -299,7 +300,8 @@ export const savePackingCount = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         const s = await actorAny(q, context.userId, ["wood", "sales"]);
-        return countPacking(q, { ...data, createdBy: s.userId });
+        const r = await countPacking(q, { ...data, createdBy: s.userId });
+        return { ...r, warn: farOff(r.quantityDifference, data.counted) };
       });
     } catch (e) {
       fail(e);

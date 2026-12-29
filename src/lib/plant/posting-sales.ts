@@ -29,7 +29,7 @@ import {
 } from "./charcoal-stock.ts";
 import { consumeCharcoalFifo } from "./fifo.ts";
 import { refreshLotRate, returnLateCosts, signedLine, undoCounts } from "./late-cost.ts";
-import { customerBalanceCents } from "./party-balance.ts";
+import { customerBalanceCents, owedBesideContainers } from "./party-balance.ts";
 import { lotsFor } from "./posting-ops.ts";
 import { type PackingUse, returnPacking, takePacking } from "./posting-packing.ts";
 import {
@@ -600,6 +600,10 @@ export async function postCustomerPayment(
   if (amt <= 0n) throw new PlantError("INVALID_AMOUNT", "Amount must be greater than zero.");
   if (!isCashMethod(args.paymentMethod)) {
     throw new PlantError("INVALID_METHOD", "Receive the money into a cash box or a bank.");
+  }
+  const beside = await owedBesideContainers(q, args.customerId);
+  if (beside != null && amt > beside) {
+    throw new PlantError("EXPORT_MONEY", "Type the money of an export customer on his container, on the Export page. If there is no container yet, add it first.");
   }
   if (!args.advance && amt > (await customerBalanceCents(q, args.customerId))) {
     throw new PlantError("OVERPAY", "This is more than he owes. Mark it as an advance to take it anyway.");

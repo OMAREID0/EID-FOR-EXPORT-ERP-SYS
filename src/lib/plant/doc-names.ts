@@ -7,6 +7,7 @@ const NAMES: Record<string, Name> = {
   Transfer: { en: "Moved between boxes", ar: "نقل بين الخزن والبنوك" },
   BankFee: { en: "Bank fee", ar: "عمولة البنك" },
   CashDifference: { en: "Missing or found in the counts", ar: "عجز أو زيادة في الجرد" },
+  CountMistake: { en: "Mistake of an older count", ar: "خطأ جرد سابق" },
   OwnerMove: { en: "Owner's money", ar: "أموال المالك" },
   TaxPaid: { en: "Income tax paid", ar: "ضريبة دخل مدفوعة" },
   WoodDelivery: { en: "Truck unloading", ar: "تنزيل سيارة خشب" },

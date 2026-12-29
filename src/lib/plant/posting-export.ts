@@ -785,9 +785,10 @@ export async function postExportInvoice(q: Q, args: ExportInvoiceArgs) {
   const id = await withSetting(q, "app.corrects_on", day.correctsOn ?? "", async () => {
     const row = await one<{ id: number }>(
       q,
+      // The customer may hold the paper of an invoice that was taken back, so the new one keeps its number.
       `insert into export_invoices
-        (shipment_id, doc_date, currency, fx_rate, price_per_ton, total_fc, revenue_egp, client_nonce, created_by)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id`,
+        (shipment_id, doc_date, currency, fx_rate, price_per_ton, total_fc, revenue_egp, client_nonce, created_by, replaces_id)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9, (select max(id) from export_invoices where shipment_id = $1)) returning id`,
       [
         box.id,
         day.date,

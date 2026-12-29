@@ -1,4 +1,4 @@
-import { displayMoney, errorText } from "@/components/language";
+import { displayMoney, errorText, isolate } from "@/components/language";
 import { CorrectNote, PayField, RowActions, SupplierField, sayCounts, useSave } from "@/components/form-kit";
 import { stepName } from "@/components/kiln-forms";
 import { ListHead } from "@/components/month-choice";
@@ -634,6 +634,7 @@ function CountForm({ onDone }: { onDone: () => Promise<void> }) {
             },
           });
           toast.success(`${tr("lossOrGain")}: ${displayMoney(r.valueDifference)}`);
+          if (r.warn) toast.warning(tr("warnCount").replace("{text}", isolate(String(Number(r.difference)))));
           await onDone();
         });
       }}

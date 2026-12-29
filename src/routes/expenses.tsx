@@ -93,6 +93,8 @@ function ExpenseForm({ correct, onDone }: { correct?: Expense; onDone: () => voi
   const [chamberId, setChamberId] = useState(String(correct?.chamber_id ?? ""));
   // Repairs can name their kiln, so the report shows what each kiln costs.
   const isRepair = categories.find((c) => String(c.id) === categoryId)?.code === "ChamberMaintenance";
+  // An older version had kinds that are typed on the container now.
+  const oldKind = correct && !categories.some((c) => c.id === correct.category_id) ? correct : null;
   return (
     <form
       className="form-grid"
@@ -123,6 +125,7 @@ function ExpenseForm({ correct, onDone }: { correct?: Expense; onDone: () => voi
       <Field label={tr("docDate")}><DateInput name="docDate" defaultValue={correct?.doc_date.slice(0, 10) ?? todayISO()} /></Field>
       <Field label={tr("category")}>
         <Select value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+          {oldKind ? <option value={oldKind.category_id}>{lang === "ar" ? oldKind.category_ar : oldKind.category}</option> : null}
           {categories.map((c) => <option key={c.id} value={c.id}>{locName(lang, c)}</option>)}
         </Select>
       </Field>

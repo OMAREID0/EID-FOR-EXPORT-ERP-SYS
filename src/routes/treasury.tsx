@@ -80,7 +80,7 @@ function Inner() {
             }
           }}
         >
-          <Field label={tr("docDate")}>
+          <Field label={tr("countEvening")}>
             <DateInput
               value={countDate}
               onChange={(e) => {
@@ -104,8 +104,7 @@ function Inner() {
           <div className="form-align-end"><Button type="submit">{tr("save")}</Button></div>
         </form>
         <p className="mt-2 text-xs text-ink-faint">
-          {tr("bookAtStart")} {isolate(countDate)} ({walletName(tr, countWallet)}):{" "}
-          <Money value={data?.openingBook} />
+          {tr("bookThatEvening")} ({walletName(tr, countWallet)}): <Money value={data?.book} />
         </p>
       </Card>
       <Card className="overflow-x-auto">

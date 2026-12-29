@@ -265,6 +265,7 @@ const BACKFILLS = [
   "plant_backfill_0021",
   "plant_backfill_0022",
   "plant_backfill_0024",
+  "plant_backfill_0025",
 ] as const;
 
 /** Lists with a code. The program needs its own entries, such as a grade a later update added. */

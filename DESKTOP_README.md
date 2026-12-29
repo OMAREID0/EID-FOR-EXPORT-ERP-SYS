@@ -14,10 +14,10 @@ It needs a 64-bit Windows 10 or later. **Settings, System, About** of Windows sa
 
 ## The first day
 
-1. Add the workers on the **Labor** page (العمالة).
-2. Open **First day of the books** (بداية الدفاتر). Choose the day, and type what the factory had that morning: money, debts, wood, full kilns, charcoal, empty bags, machines and cars. **Check** (راجع), then **Start the books** (ابدأ الدفاتر).
-3. Type two or three old runs from the notebooks as a test, and compare their cost with your own numbers.
-4. After the test, **Empty the books** (تفريغ الدفاتر) on the same page. The books are saved first. Names, prices, settings and the page you typed stay, and the numbers start at 1 again.
+1. Add the workers on the **Labor** page (العمالة), and the prices in **Settings** (الإعدادات).
+2. **Make a test.** Open **First day of the books** (بداية الدفاتر). Choose the day when an old kiln run began, type only some money in the vault, **Check** (راجع), then **Start the books** (ابدأ الدفاتر). Type two or three old runs from the notebooks with their own days, and compare the cost of a bag with your own numbers.
+3. **Empty the books** (تفريغ الدفاتر) on the same page. The books are saved first. Names, prices, settings and the page you typed stay, and the numbers start at 1 again.
+4. Choose the real first day, and type what the factory had that morning: money, debts, wood, full kilns, charcoal, empty bags, machines and cars. **Check**, then **Start the books**.
 
 This page is there until the first month is closed. Until then something you forgot can be added, and a wrong amount, weight or price can be corrected (تصحيح) although some of it was used since.
 
@@ -31,7 +31,7 @@ A mistake can be put right any time, also after the wood was burned or the pile 
 
 Rarely an old count does not fit the books any more. **Home** then says **Count again** (أعد جرد). Count that wood or those bags, and type the number on the day page of that evening.
 
-After the last day of a month, open **Close the month** (إقفال الشهر). It lists what is missing and shows the result.
+After the last day of a month, count the wood, the charcoal, the cash boxes and the banks. Then open **Close the month** (إقفال الشهر). It lists what may be missing and shows the result.
 
 ## Where everything is
 

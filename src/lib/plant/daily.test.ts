@@ -229,7 +229,11 @@ describe("posting a whole day", () => {
     });
     assert.deepEqual([day.problems, day.warnings.map((w) => [w.key, w.what])], [[], [["cash1", "advance"], ["cash2", "paidAhead"]]]);
     assert.deepEqual([await supplierBalanceCents(f.q, Number(f.supplier)), await customerBalanceCents(f.q, Number(f.shopBuyer))], [-5_000_00n, -700_00n]);
-    // What he brings and takes later is taken off it.
+    // What he brings and takes later is taken off it. What is paid at once has nothing to do with it.
+    const charcoal = { supplier: f.supplier, grade: f.raw, bag: f.bag, quantity: "10", price: "100", paid: "CashVault" };
+    const sacks = { supplier: f.supplier, item: f.sack, quantity: "100", total: "300", paid: "CashVault" };
+    assert.deepEqual((await f.post({ charcoal: [charcoal], sacks: [sacks] })).problems, []);
+    assert.equal(await supplierBalanceCents(f.q, Number(f.supplier)), -5_000_00n);
     await f.post({
       wood: [{ supplier: f.supplier, wood: f.lemon, kg: "8000", price: "1", ageUnit: "NOW" }],
       cash: [{ what: "supplier", who: f.supplier, amount: "3000", box: "CashVault" }],

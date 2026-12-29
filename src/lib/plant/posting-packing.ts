@@ -261,6 +261,8 @@ export async function buyPacking(q: Q, args: PackingPurchaseArgs) {
       notes: "Empty bags",
       createdBy: args.createdBy,
       clientNonce: nonce ? `${nonce}:pay` : undefined,
+      // Exactly what these goods cost, also when he still has money in advance.
+      advance: true,
       packingPurchaseId: row.id,
     });
   }

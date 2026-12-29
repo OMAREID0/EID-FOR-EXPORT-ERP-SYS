@@ -8,6 +8,7 @@ import { postDepreciation } from "./assets.ts";
 import { postCashDifferences } from "./cash-count.ts";
 import { centerPnl } from "./center-pnl.ts";
 import { closeChecks, type CloseItem } from "./close-checks.ts";
+import { postCountMistakes } from "./count-mistakes.ts";
 import { companyPnl, type Markup, MARKUP_LIMITS, type MarkupLimits, monthlyMarkup, wholeMarkup } from "./company-pnl.ts";
 import { daysBefore, laterOf, localTodayISO } from "./dates.ts";
 import { type Cents, formatCents } from "./decimal.ts";
@@ -51,29 +52,36 @@ async function outsideOf(q: Q, from: string, to: string) {
 }
 
 /**
- * The tax of one month: the percent of the profit so far this year, less what the months before
- * booked. After a losing month it gives tax back. Tax on corrections and on rebates is booked
- * apart, so it does not touch the markup of the month.
+ * The tax of one month: the percent of the profit so far this year, less that of the months before
+ * it. After a losing month it gives tax back. Tax on corrections and on rebates is booked apart, so
+ * it does not touch the markup of the month. With them goes the difference for the months before,
+ * when the percent was typed or changed after they were closed.
  */
 async function taxOf(q: Q, month: Month) {
   const percent = (await rateOn(q, "Tax", "", month.to)) ?? "0";
   const from = await yearStart(q, month);
   const { operatingProfit, incomeTax } = await companyPnl(q, { from, to: month.to });
+  const before = from < month.from ? (await companyPnl(q, { from, to: daysBefore(month.from, 1) })).operatingProfit : 0n;
   const outside = await outsideOf(q, from, month.to);
   const due = (profit: Cents) => (profit > 0n ? percentOf(profit, percent) : 0n);
-  const own = due(operatingProfit);
+  const all = due(operatingProfit);
   const corrected = due(operatingProfit + outside.corrections);
   return {
-    own: own - incomeTax,
-    corrections: corrected - own - outside.correctionsTax,
+    own: all - due(before),
+    corrections: corrected - all - outside.correctionsTax + due(before) - incomeTax,
     rebates: due(operatingProfit + outside.corrections + outside.rebates) - corrected - outside.rebatesTax,
   };
 }
 
+const dayOf = (day: string) => Number(day.slice(8, 10));
+
 /** What only the end of a month brings. `docDate` is its last day, or today while it still runs. */
 export async function bookMonthEnd(q: Q, month: Month, args: { docDate: string; createdBy: string }) {
-  await postDepreciation(q, { ...args, month: month.from, periodId: month.id });
+  // While the month runs, the machines lost only the days that are gone.
+  const part = args.docDate < month.to ? { days: dayOf(args.docDate), of: dayOf(month.to) } : undefined;
+  await postDepreciation(q, { ...args, month: month.from, periodId: month.id, part });
   await postCashDifferences(q, month, args);
+  await postCountMistakes(q, month, args);
   const tax = await taxOf(q, month);
   const post = (amount: Cents, memo: string, account: string = ACCOUNTS.IncomeTax) =>
     amount === 0n
@@ -123,6 +131,8 @@ export type MonthFigures = {
   corrections: string;
   /** Export rebates that arrived, after their own tax. Months closed before version 11.1 do not have it. */
   rebates?: string;
+  /** What the counts of the month found (above zero) or missed. It is in the profit and in the percent. */
+  counts?: string;
   netProfit: string;
   taxPercent: string | null;
   markup: Markup;
@@ -133,6 +143,18 @@ export type MonthFigures = {
   owes: { name: Name; amount: string }[];
   boxes: { wallet: Wallet; amount: string }[];
 };
+
+/** What the counts of a month did to its own profit: wood, charcoal, empty bags and cash. */
+async function countedIn(q: Q, month: Month): Promise<Cents> {
+  const { found } = await one<{ found: string }>(
+    q,
+    `select coalesce(sum(l.credit - l.debit), 0)::text as found
+       from journal_lines l join journal_entries e on e.id = l.entry_id
+      where l.account_code = any($1::text[]) and e.corrects_on is null and e.doc_date between $2 and $3`,
+    [[ACCOUNTS.WoodVariance, ACCOUNTS.StockCount, ACCOUNTS.CashCount], month.from, month.to],
+  );
+  return money(found);
+}
 
 /** Everything about one month, to look at before closing it and to keep after. */
 export async function monthFigures(q: Q, month: Month): Promise<MonthFigures> {
@@ -171,6 +193,7 @@ export async function monthFigures(q: Q, month: Month): Promise<MonthFigures> {
     incomeTax: formatCents(pnl.incomeTax),
     corrections: formatCents(pnl.corrections),
     rebates: formatCents(pnl.separate),
+    counts: formatCents(await countedIn(q, month)),
     netProfit: formatCents(pnl.netProfit),
     taxPercent: await rateOn(q, "Tax", "", to),
     markup: monthlyMarkup(pnl),

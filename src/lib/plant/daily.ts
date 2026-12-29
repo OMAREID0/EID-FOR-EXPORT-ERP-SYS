@@ -26,6 +26,8 @@ import {
   parseScaled,
 } from "./decimal.ts";
 import { PlantError } from "./errors.ts";
+import { postCashCount } from "./cash-count.ts";
+import { farOff } from "./counts.ts";
 import { type LaborTarget, parseLaborTargets } from "./labor-targets.ts";
 import { customerBalanceCents, supplierBalanceCents } from "./party-balance.ts";
 import { assertPeriodOpen } from "./periods.ts";
@@ -50,7 +52,6 @@ import {
   postLaborLog,
   postOwnerMove,
   postPayroll,
-  postReconciliation,
   postSale,
   postSortingOrder,
   postSupplierPayment,
@@ -147,11 +148,8 @@ async function rawBags(q: Q, gradeId: number, kg: string, bags: string, by: { do
 const LINES: Record<string, number[]> = { L1: [1, 2, 3, 4], L2: [5, 6, 7, 8] };
 const kilnsOf = (typed: string) => LINES[typed] ?? [Number(typed)];
 
-/** A count more than 5% away from the books is worth a look: a zero too many is a loss at once. */
-function farOff(difference: string | number, counted: string): Said[] {
-  const [off, books] = [Number(difference), Number(counted) - Number(difference)];
-  return Math.abs(off) * 20 > books ? [{ what: "countGap", text: String(off) }] : [];
-}
+const countGap = (difference: string | number, counted: string): Said[] =>
+  farOff(difference, counted) ? [{ what: "countGap", text: String(Number(difference)) }] : [];
 
 /** Every document of the day, in the order it has to be posted. */
 function readDay(day: Day): { jobs: Job[]; problems: DayProblem[]; body: DayBody } {
@@ -418,16 +416,13 @@ function readDay(day: Day): { jobs: Job[]; problems: DayProblem[]; body: DayBody
       add(line, 80, async (q) => (done ? [] : settle(q, 0n)));
     } else if (what === "store") {
       const args = { docDate, gradeId: Number(id), bagWeightKg: kg ?? KILO_BAG, counted, userId: createdBy, role: "Admin" as const };
-      add(line, 81, async (q) => farOff((await countCharcoal(q, args)).difference, counted));
+      add(line, 81, async (q) => countGap((await countCharcoal(q, args)).difference, counted));
     } else if (what === "sacks") {
-      add(line, 82, async (q) => farOff((await countPacking(q, { docDate, itemId: Number(id), counted: Number(counted), createdBy })).quantityDifference, counted));
+      add(line, 82, async (q) => countGap((await countPacking(q, { docDate, itemId: Number(id), counted: Number(counted), createdBy })).quantityDifference, counted));
     } else {
-      // The cash counted tonight is what the next day starts with.
-      const next = new Date(`${docDate}T00:00:00Z`);
-      next.setUTCDate(next.getUTCDate() + 1);
-      const args = { ...by, docDate: next.toISOString().slice(0, 10), wallet: id as Wallet, countedCash: counted };
+      const args = { ...by, docDate, wallet: id as Wallet, countedCash: counted };
       add(line, 90, async (q) => {
-        const { variance } = await postReconciliation(q, args);
+        const { variance } = await postCashCount(q, args);
         return money(variance) === 0n ? [] : [{ what: "cashGap", text: variance }];
       });
     }
@@ -538,7 +533,7 @@ export type DayStatus = "Posted" | "Draft" | "NoWork" | "Empty";
 
 /** Entries the program makes by itself: at the end of a month, and to carry a cost that was put right to where it went. */
 const NO_WORK_OF_THAT_DAY = [
-  "Depreciation", "IncomeTax", "CashDifference", "LateCost", "FoundWoodPrice", "WoodCountValue", "PackingPrice", "DeliveryCorrection", "PurchaseCorrection", "OpeningCorrection",
+  "Depreciation", "IncomeTax", "CashDifference", "CountMistake", "LateCost", "FoundWoodPrice", "WoodCountValue", "PackingPrice", "DeliveryCorrection", "PurchaseCorrection", "OpeningCorrection",
 ];
 
 /** How far each day is typed. Documents of any screen count, not only the ones of the day page. */

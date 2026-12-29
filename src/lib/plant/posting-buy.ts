@@ -624,6 +624,8 @@ async function writePurchase(
       notes: "Bag purchase",
       createdBy: args.createdBy,
       clientNonce: nonce ? `${nonce}:pay` : undefined,
+      // Exactly what these goods cost, also when he still has money in advance.
+      advance: true,
       purchaseId: row.id,
     });
   }

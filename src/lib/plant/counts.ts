@@ -129,6 +129,11 @@ const COUNTS = `
     left join packing_items p on c.what = 'bags' and p.id = c.good
    order by c.what desc, c.good, c.kg, c.day`;
 
+/** A count more than 5% away from the books is worth a look: a zero too many is a loss at once. */
+export function farOff(difference: string | number, counted: string | number): boolean {
+  return Math.abs(Number(difference)) * 20 > Number(counted) - Number(difference);
+}
+
 type Row = {
   what: Goods["what"]; good: number; kg: string; count: number; day: string; counted: string; to_load: string; off: string; gap: string;
   runs_open: number; name_en: string; name_ar: string;

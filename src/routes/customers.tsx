@@ -1,11 +1,12 @@
-import { errorText, isolate } from "@/components/language";
+import { displayMoney, errorText, isolate } from "@/components/language";
 import { AppShell } from "@/components/shell";
 import { usePlant } from "@/components/plant-state";
-import { Button, Card, Field, Input, Modal, Money, PageHead, PageStack, Select } from "@/components/ui";
-import { createCustomer, getCustomerMovements, listCustomers } from "@/lib/plant/api";
+import { useSave } from "@/components/form-kit";
+import { Button, Card, confirmAction, DateInput, Field, Input, Modal, Money, PageHead, PageStack, Select, todayISO } from "@/components/ui";
+import { createCustomer, getCustomerMovements, listCustomers, saveGivenUpDebt } from "@/lib/plant/api";
 import { docName } from "@/lib/plant/doc-names";
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 export const Route = createFileRoute("/customers")({ component: Page });
@@ -18,6 +19,32 @@ function Page() {
   );
 }
 
+/** What he still owes becomes a cost. */
+function NeverPays({ customer, onDone }: { customer: { id: number; name: string }; onDone: () => Promise<void> }) {
+  const { tr } = usePlant();
+  const { busy, save } = useSave();
+  const [docDate, setDocDate] = useState(todayISO());
+  return (
+    <div className="mb-4 flex flex-wrap items-end gap-3">
+      <Field label={tr("docDate")}><DateInput value={docDate} onChange={(e) => setDocDate(e.target.value)} /></Field>
+      <Button
+        variant="ghost"
+        disabled={busy}
+        onClick={() => {
+          if (!confirmAction(tr("confirmNeverPays").replace("{name}", isolate(customer.name)))) return;
+          void save(async () => {
+            const { lost } = await saveGivenUpDebt({ data: { customerId: customer.id, docDate, notes: tr("debtGivenUp") } });
+            toast.success(`${tr("debtGivenUp")}: ${displayMoney(lost)}`);
+            await onDone();
+          });
+        }}
+      >
+        {tr("neverPays")}
+      </Button>
+    </div>
+  );
+}
+
 function Inner() {
   const { tr, lang, reload } = usePlant();
   const [open, setOpen] = useState(false);
@@ -25,11 +52,16 @@ function Inner() {
   const [picked, setPicked] = useState<number | null>(null);
   const [moves, setMoves] = useState<Awaited<ReturnType<typeof getCustomerMovements>> | null>(null);
   const [balances, setBalances] = useState<Awaited<ReturnType<typeof listCustomers>>>([]);
-  useEffect(() => {
-    void listCustomers()
-      .then(setBalances)
-      .catch((e) => toast.error(errorText(e)));
-  }, []);
+  const loadMoves = useCallback(
+    (customerId: number) => getCustomerMovements({ data: { customerId } }).then(setMoves).catch((e) => toast.error(errorText(e))),
+    [],
+  );
+  const loadBalances = useCallback(() => listCustomers().then(setBalances).catch((e) => toast.error(errorText(e))), []);
+  useEffect(() => void loadBalances(), [loadBalances]);
+  const refresh = async () => {
+    await loadBalances();
+    if (picked != null) await loadMoves(picked);
+  };
   const filtered = useMemo(() => {
     const n = q.trim().toLowerCase();
     if (!n) return balances;
@@ -46,10 +78,8 @@ function Inner() {
       setMoves(null);
       return;
     }
-    void getCustomerMovements({ data: { customerId: picked } })
-      .then(setMoves)
-      .catch((e) => toast.error(errorText(e)));
-  }, [picked]);
+    void loadMoves(picked);
+  }, [picked, loadMoves]);
 
   return (
     <PageStack>
@@ -77,6 +107,7 @@ function Inner() {
                 </span>
                 <Money value={c.balance} />
               </button>
+              {picked === c.id && Number(c.balance) > 0 ? <NeverPays customer={c} onDone={refresh} /> : null}
               {picked === c.id && moves ? (
                 <table className="mb-4 w-full text-sm">
                   <thead>
@@ -126,7 +157,7 @@ function Inner() {
               else toast.success(tr("success"));
               setOpen(false);
               await reload();
-              setBalances(await listCustomers());
+              await loadBalances();
             } catch (err) {
               toast.error(errorText(err));
             }

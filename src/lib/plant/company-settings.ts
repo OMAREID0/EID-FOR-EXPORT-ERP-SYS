@@ -1,3 +1,6 @@
+import { parsePct4 } from "./decimal.ts";
+import { PlantError } from "./errors.ts";
+
 type Q = <T = Record<string, unknown>>(text: string, params?: unknown[]) => Promise<T[]>;
 
 export type CompanyPatch = {
@@ -16,6 +19,12 @@ export type CompanyPatch = {
 
 /** Write only the fields the caller sent. An omitted sift rate stays as stored. */
 export async function patchCompanySettings(q: Q, data: CompanyPatch): Promise<void> {
+  if (data.yieldWarnMin != null && data.yieldWarnMax != null) {
+    const [low, high] = [parsePct4(data.yieldWarnMin), parsePct4(data.yieldWarnMax)];
+    if (low < 0n || low >= high || high > parsePct4("100")) {
+      throw new PlantError("VALIDATION", "The first percent for a kiln must be below the second, and both between 0 and 100.");
+    }
+  }
   const cols: [string, string | undefined][] = [
     ["legal_name", data.legalName],
     ["slogan_en", data.sloganEn],

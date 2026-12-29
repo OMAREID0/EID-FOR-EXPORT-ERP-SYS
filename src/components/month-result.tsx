@@ -40,6 +40,8 @@ const percent = (value: string | null) => (value == null ? "—" : isolate(`${va
 
 export function MonthHeadline({ figures }: { figures: MonthFigures }) {
   const { tr } = usePlant();
+  const { corrections, rebates = "0", counts = "0" } = figures;
+  const said: [DictKey, string][] = [["whyDiffer", corrections], ["whyRebates", rebates], [counts.startsWith("-") ? "countsTook" : "countsGave", counts.replace("-", "")]];
   return (
     <>
       <MarkupSays markup={figures.markup} limits={figures.limits} className="font-display text-2xl" />
@@ -49,7 +51,7 @@ export function MonthHeadline({ figures }: { figures: MonthFigures }) {
         <Stat label={tr("sales")} value={<Money value={figures.sales} />} />
         <Stat label={tr("totalCost")} value={<Money value={figures.cost} />} />
       </dl>
-      {([["whyDiffer", figures.corrections], ["whyRebates", figures.rebates ?? "0"]] as const).map(([why, amount]) =>
+      {said.map(([why, amount]) =>
         Number(amount) === 0 ? null : (
           <p key={why} className="mt-3 text-sm text-ink-soft">{tr(why).replace("{amount}", isolate(groupThousands(amount)))}</p>
         ),

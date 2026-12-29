@@ -18,7 +18,7 @@ export const lastCount = (tr: Tr, day: string | null) =>
 
 /** "Shop cash box (counted on 14 June): 300.00 EGP missing". `off` is below zero when money is missing. */
 export function countedBox(tr: Tr, wallet: Wallet, day: string | null, off: string): string {
-  const box = `${walletName(tr, wallet)} (${lastCount(tr, day)})`;
+  const box = `${walletName(tr, wallet)} (${day ? lastCount(tr, day) : tr("notThisMonth")})`;
   if (Number(off) === 0) return box;
   const gap = tr(off.startsWith("-") ? "boxShort" : "boxOver").replace("{amount}", isolate(groupThousands(off.replace("-", ""))));
   return `${box}: ${gap}`;

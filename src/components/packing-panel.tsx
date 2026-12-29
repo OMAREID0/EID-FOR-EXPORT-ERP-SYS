@@ -1,5 +1,5 @@
 /** The stock of empty bags: what is there, buying more, counting them. */
-import { displayMoney, errorText } from "@/components/language";
+import { displayMoney, errorText, isolate } from "@/components/language";
 import { CorrectNote, PayField, RowActions, SupplierField, sayCounts, useSave } from "@/components/form-kit";
 import { ListHead } from "@/components/month-choice";
 import { usePlant } from "@/components/plant-state";
@@ -178,6 +178,7 @@ function CountForm({ items, onDone }: { items: Item[]; onDone: () => Promise<voi
             data: { docDate: String(fd.get("docDate")), itemId: Number(fd.get("itemId")), counted: savedNumber(String(fd.get("counted"))) },
           });
           toast.success(`${tr("lossOrGain")}: ${displayMoney(r.valueDifference)}`);
+          if (r.warn) toast.warning(tr("warnCount").replace("{text}", isolate(String(r.quantityDifference))));
           await onDone();
         });
       }}

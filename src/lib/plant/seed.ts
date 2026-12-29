@@ -144,7 +144,8 @@ export async function seedDemo(q: Q) {
   await closeBatch(q, {
     batchId: batch.id,
     closedBy: SEED_USER,
-    acceptAbnormalYield: false,
+    // The sample run gives 30%, more than a real kiln of his.
+    acceptAbnormalYield: true,
     endDocDate: "2026-03-08",
   });
 

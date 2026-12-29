@@ -52,13 +52,13 @@ async function uncountedWood(q: Q, month: Month): Promise<Missing[]> {
   return rows.map((r) => ({ name: { en: r.en, ar: r.ar }, day: r.counted?.slice(0, 10) ?? null }));
 }
 
-/** Charcoal in the store that was not counted once in this month. */
+/** Charcoal in the store that was not counted once in this month. Nobody weighs the dust. */
 async function uncountedCharcoal(q: Q, month: Month): Promise<Missing[]> {
   const rows = await q<{ kg: string; name_en: string; name_ar: string; counted: string | null }>(
     `select l.kg::text as kg, g.name_en, g.name_ar, c.day::text as counted
        from (select grade_id, bag_weight_kg as kg from charcoal_lots
               where bags_remaining > 0 and cancelled_on is null and closed_doc_date <= $2::date group by 1, 2) l
-       join charcoal_grades g on g.id = l.grade_id
+       join charcoal_grades g on g.id = l.grade_id and g.code not in ('fines', 'turaab')
        cross join lateral (select max(doc_date) as day from stock_counts
                             where grade_id = l.grade_id and bag_weight_kg = l.kg and doc_date <= $2::date) c
       where c.day is null or c.day < $1::date
@@ -108,21 +108,25 @@ async function usualCosts(q: Q, month: Month): Promise<Missing[]> {
   return rows.map((name) => ({ name }));
 }
 
-/** Containers with an invoice of this month that have no costs, or no sea freight although he pays it. */
+/**
+ * Containers that left without an invoice, and those with an invoice of this month that have no
+ * costs, or no sea freight although he pays it. Wages and empty bags are written by the program.
+ */
 async function bareContainers(q: Q, month: Month): Promise<Missing[]> {
-  const rows = await q<{ name: string; bare: boolean }>(
-    `select coalesce(nullif(e.container_number, ''), '#' || e.id) as name, c.costs = 0 as bare
-       from export_invoices i
-       join export_shipments e on e.id = i.shipment_id
+  const rows = await q<{ name: string; word: "noInvoiceYet" | "noCostsYet" | "noFreightYet" }>(
+    `select coalesce(nullif(e.container_number, ''), '#' || e.id) as name,
+            case when i.id is null then 'noInvoiceYet' when c.costs = 0 then 'noCostsYet' else 'noFreightYet' end as word
+       from export_shipments e
+       left join export_invoices i on i.shipment_id = e.id and i.reversed_on is null
        cross join lateral (select count(*) as costs, count(*) filter (where kind = 'Freight') as freight
                              from export_container_costs
-                            where shipment_id = e.id and reversed_on is null and payment_method <> 'Wages') c
-      where i.reversed_on is null and ${paperDay("ExportInvoice", "i")} between $1::date and $2::date
-        and (c.costs = 0 or (e.incoterm = 'CIF' and c.freight = 0))
+                            where shipment_id = e.id and reversed_on is null and payment_method not in ('Wages', 'Stock')) c
+      where (i.id is null and e.status = 'Shipped' and e.ship_date <= $2::date)
+         or (${paperDay("ExportInvoice", "i")} between $1::date and $2::date and (c.costs = 0 or (e.incoterm = 'CIF' and c.freight = 0)))
       order by e.id`,
     [month.from, month.to],
   );
-  return rows.map((r) => ({ name: { en: r.name, ar: r.name }, word: r.bare ? "noCostsYet" : "noFreightYet" }));
+  return rows.map((r) => ({ name: { en: r.name, ar: r.name }, word: r.word }));
 }
 
 async function missingRates(q: Q, month: Month): Promise<Missing[]> {

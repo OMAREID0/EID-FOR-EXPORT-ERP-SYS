@@ -426,42 +426,6 @@ export async function countCharcoal(
   return { difference: formatScaled(difference, 3), valueDifference: formatCents(value) };
 }
 
-export async function postReconciliation(
-  q: Q,
-  args: {
-    docDate: string;
-    wallet: Wallet;
-    countedCash: string;
-    notes: string;
-    createdBy: string;
-  },
-) {
-  assertDocumentDate(args.docDate);
-  const counted = parseCents(args.countedCash);
-  const opening = await walletOpeningBook(q, args.wallet, args.docDate);
-  const variance = counted - opening;
-  await q(
-    `insert into daily_reconciliation
-      (doc_date, wallet, opening_book, counted_cash, variance, notes, created_by)
-     values ($1,$2,$3,$4,$5,$6,$7)
-     on conflict (doc_date, wallet) do update set
-       opening_book = excluded.opening_book,
-       counted_cash = excluded.counted_cash,
-       variance = excluded.variance,
-       notes = excluded.notes`,
-    [
-      args.docDate,
-      args.wallet,
-      formatCents(opening),
-      formatCents(counted),
-      formatCents(variance),
-      args.notes,
-      args.createdBy,
-    ],
-  );
-  return { openingBook: formatCents(opening), variance: formatCents(variance) };
-}
-
 export const OWNER_MOVES = ["Took", "PutIn", "Tax"] as const;
 
 /** What each move is called, and the account on the other side of the cash. */
@@ -524,18 +488,6 @@ export async function postOwnerMove(
     createdBy: args.createdBy,
   });
   return { id: row.id };
-}
-
-export async function walletOpeningBook(q: Q, wallet: Wallet, docDate: string): Promise<Cents> {
-  const rows = await q<{ inflow: string; outflow: string }>(
-    `select
-        coalesce(sum(case when direction = 'Inflow' then amount else 0 end),0) as inflow,
-        coalesce(sum(case when direction = 'Outflow' then amount else 0 end),0) as outflow
-     from treasury_ledger where wallet = $1 and doc_date < $2`,
-    [wallet, docDate],
-  );
-  const r = rows[0]!;
-  return money(r.inflow) - money(r.outflow);
 }
 
 export async function accountBalance(q: Q, code: string): Promise<Cents> {

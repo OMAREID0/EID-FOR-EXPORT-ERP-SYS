@@ -198,6 +198,20 @@ export async function customerBalanceCents(q: Q, customerId: number): Promise<Ce
   return (await balancesOf(q, CUSTOMER_LINES, customerId)).get(customerId) ?? 0n;
 }
 
+/**
+ * What an export customer owes apart from his containers. Their money is typed on them, so the
+ * dollars and the exchange rate stay right. Null for a customer who never had one.
+ */
+export async function owedBesideContainers(q: Q, customerId: number): Promise<Cents | null> {
+  const [row] = await q<{ exports: boolean; owed: string }>(
+    `select exists (select 1 from customers c where c.id = $1::int and c.customer_type = 'Export')
+              or exists (select 1 from export_shipments e where e.customer_id = $1::int and e.status <> 'Void') as exports,
+            coalesce((select sum(amount) from (${CUSTOMER_LINES}) x where ${LIVE} and coalesce(invoice, '') not like 'Container %'), 0)::numeric(18,2)::text as owed`,
+    [customerId],
+  );
+  return row?.exports ? parseCents(row.owed) : null;
+}
+
 /** What all suppliers are owed, and what all customers owe. */
 export async function partyTotals(q: Q): Promise<{ suppliers: Cents; customers: Cents }> {
   const sum = (by: Map<number, Cents>) => [...by.values()].reduce((total, v) => total + v, 0n);

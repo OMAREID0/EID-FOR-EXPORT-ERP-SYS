@@ -79,7 +79,13 @@ Raw bags lose dust when they leave the yard. The percent in Settings is the part
 
 ## Containers
 
-Everything a container costs waits in 1420 until its invoice, so the profit falls in the month of the invoice. A bill that comes after the invoice counts in its own month. The invoice is in USD, EUR or EGP at the rate of its day. The customer pays in the same money, and the owner types the EGP that arrived. The difference is an exchange profit or loss. Money before the invoice is an advance.
+Everything a container costs waits in 1420 until its invoice, so the profit falls in the month of the invoice. A bill that comes after the invoice counts in its own month. The invoice is in USD, EUR or EGP at the rate of its day. The customer pays in the same money, and the owner types the EGP that arrived. The difference is an exchange profit or loss. Money before the invoice is an advance. A receipt on the account of an export customer is refused when it is more than his other debts, or his dollars would stay open.
+
+A container that was taken back and shipped again gets a new invoice with the number of the old one.
+
+## A debt that nobody pays
+
+The button on the card of a customer writes two papers on one day: the money comes into the vault, and leaves it again as the expense "Debt that nobody will pay" in 5600. An open container is paid at the rate of its invoice, so no exchange difference comes out of it. Taking the papers back brings the debt back. Money in advance for a supplier who never brings his goods is typed as that expense on his account.
 
 ## Corrections
 
@@ -101,16 +107,20 @@ A document of a closed month is taken back and posted again on the first day of 
 
 ## Closing a month
 
-Months close in order, and a closed month is never opened again. First a list names what may be missing: days, wages, costs that came in both months before, costs of the containers that were invoiced, counts of cash, wood and charcoal, rates and assets. The month can be closed without them, with a reason. The close takes the monthly part of the assets, the cash that is missing and the income tax:
+Months close in order, and a closed month is never opened again. First a list names what may be missing: days, wages, costs that came in both months before, containers without an invoice or without their costs, counts of cash, wood and charcoal, rates and assets. The month can be closed without them, with a reason. The close takes the monthly part of the assets, the cash that is missing and the income tax:
 
 ```
-income tax = percent × profit since 1 January − what was charged before
+income tax = percent × profit since 1 January − percent × profit of the months before
 markup     = profit after income tax ÷ costs of the month
 ```
 
-The costs of the month are the charcoal that was sold and the expenses. The income tax is not one of them. The tax gives back after a losing month and is never below zero for the year. It is an estimate for the owner. The accountant decides the real one, and what is paid to the tax office comes off the estimate.
+The costs of the month are the charcoal that was sold and the expenses. The income tax is not one of them. The tax gives back after a losing month and is never below zero for the year. It is an estimate for the owner. The accountant decides the real one, and what is paid to the tax office comes off the estimate. When the percent is typed or changed later, the difference for the months before stands with the corrections.
 
-**Cash.** What he counts at night is only compared with the books, because most differences are lines that he forgot. What the last count of the month still misses or finds becomes a cost or a gain on its last day, in 5720: trading for the shop box, administration for the others. It is never more than the box holds.
+While a month runs, its figures are what the close would give today: the assets cost it only the days that are gone.
+
+**Cash.** What he counts in the evening is compared with the books at the end of that day, and most differences are lines that he forgot. What the last count of the month still misses or finds becomes a cost or a gain on its last day, in 5720: trading for the shop box, administration for the others. It is never more than the box holds. When a close had booked money as missing, and a correction of that month typed it later, it is in the books twice. The next count takes one of them back, beside the correction.
+
+**A mistake of an older count.** Ten tons that a count did not see in March are a cost of March. When the next count finds them in April, that gain is no work of April: it stands with the corrections. It is the same for charcoal and empty bags. What a count misses is always a cost of the month that misses it.
 
 **Rebates and corrections** are profit, but not of this month's work. They stand beside it with their own tax and outside its markup, or an old rebate would hide a month that lost money. For more than one month, the markup is all the profit of that time ÷ all its costs, with both of them in it.
 

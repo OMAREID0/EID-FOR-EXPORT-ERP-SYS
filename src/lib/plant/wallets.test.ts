@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { postCashCount } from "./cash-count.ts";
 import { companyPnl } from "./company-pnl.ts";
 import { PlantError } from "./errors.ts";
 import {
@@ -16,7 +17,6 @@ import {
   postOpening,
   postOwnerMove,
   postPayroll,
-  postReconciliation,
   postSale,
   postSalePayment,
   postSupplierPayment,
@@ -113,7 +113,7 @@ describe("two banks, the vault and the shop box", () => {
       await expect("3000.00");
       await postOwnerMove(q, { ...at, direction: "PutIn", wallet, amount: "500" });
       await expect("3500.00");
-      const count = await postReconciliation(q, { ...at, docDate: "2026-03-03", wallet, countedCash: "3490" });
+      const count = await postCashCount(q, { ...at, wallet, countedCash: "3490" });
       assert.equal(count.variance, "-10.00");
       await assertBooksSurviveBackup(q);
     });

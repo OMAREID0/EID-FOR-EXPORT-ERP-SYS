@@ -29,6 +29,7 @@ import {
   setStepDate,
   startLine,
 } from "./posting";
+import { giveUpDebt } from "./bad-debt";
 import { costTrace, loadCounts } from "./cost-trace";
 import { LABOR_KINDS } from "./labor-targets";
 import { deleteRate, RATE_KINDS, type RateKind, saveRate } from "./rates";
@@ -562,6 +563,21 @@ export const saveCustomerPayment = createServerFn({ method: "POST" })
         const { corrects, ...typed } = data;
         const args = { ...typed, notes: data.notes ?? "", createdBy: s.userId };
         return corrects ? correctPlain(q, "CustomerPayment", corrects, args, postCustomerPayment) : postCustomerPayment(q, args);
+      });
+    } catch (e) {
+      fail(e);
+    }
+  });
+
+/** He will never pay: what he owes becomes a cost. */
+export const saveGivenUpDebt = createServerFn({ method: "POST" })
+  .middleware([authMiddleware])
+  .validator(z.object({ customerId: z.number(), docDate: z.string(), notes: z.string() }))
+  .handler(async ({ context, data }) => {
+    try {
+      return await withTx(async (q) => {
+        const s = await actor(q, context.userId, "sales");
+        return giveUpDebt(q, { ...data, createdBy: s.userId });
       });
     } catch (e) {
       fail(e);

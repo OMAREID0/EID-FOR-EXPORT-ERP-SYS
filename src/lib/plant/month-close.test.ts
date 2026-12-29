@@ -2,16 +2,18 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { companyPnl } from "./company-pnl.ts";
 import { dayStatuses, markNoWork } from "./daily.ts";
-import { daysBefore } from "./dates.ts";
 import { formatCents } from "./decimal.ts";
+import { postCashCount } from "./cash-count.ts";
 import { CLOSE_ITEMS, type CloseItem, closeChecks, fairOverhead } from "./close-checks.ts";
 import { bookMonthEnd, bookOpenMonths, closedMonths, closeMonth, monthFigures } from "./month-close.ts";
 import { ensureFiscalYear, type Month, openMonths } from "./periods.ts";
 import {
   accountBalance,
+  buyPacking,
   correctPlain,
   correctSale,
   countCharcoal,
+  countPacking,
   finishBatch,
   money,
   plantAlerts,
@@ -22,9 +24,9 @@ import {
   postOpening,
   postOwnerMove,
   postRebate,
-  postReconciliation,
   postSale,
   postWoodDelivery,
+  savePackingItem,
   settleWoodPile,
   startBatch,
   walletBalance,
@@ -86,11 +88,11 @@ async function books(start = "2026-03") {
     `select (select count(*) from journal_entries) || '/' || (select count(*) from asset_depreciation) as v`))[0]!.v;
   /** The cash he counted on the evening of a day. */
   const count = (evening: string, wallet: "Vault" | "Shop", countedCash: string) =>
-    postReconciliation(q, { ...by, docDate: daysBefore(evening, -1), wallet, countedCash });
+    postCashCount(q, { ...by, docDate: evening, wallet, countedCash });
   /** What the list for closing a month says, without the good lines. */
   const missing = async (code: string) =>
     Object.fromEntries((await closeChecks(q, await month(code))).filter((c) => c.missing.length).map((c) => [c.item, c.missing]));
-  return { q, id, supplier, buyer, grade, overhead, sale, sell, spend, month, close, reasons, books, count, missing };
+  return { q, id, supplier, buyer, grade, fuel, overhead, sale, sell, spend, month, close, reasons, books, count, missing };
 }
 type Books = Awaited<ReturnType<typeof books>>;
 
@@ -349,6 +351,115 @@ describe("cash that is missing", () => {
   });
 });
 
+/** A pile counted wrong, and counted again in a later month. */
+describe("a mistake of an older count", () => {
+  it("stands beside the month that finds it, with its tax, for wood, charcoal and empty bags", async () => {
+    const b = await books();
+    await march(b);
+    const lemon = await b.id(`select id from wood_types where code = 'lemon'`);
+    const truck = (docDate: string) =>
+      postWoodDelivery(b.q, { ...by, docDate, supplierId: b.supplier, woodTypeId: lemon, weightTons: "10", pricePerTon: "1000" });
+    const pile = (docDate: string, tonsCounted: string) =>
+      settleWoodPile(b.q, { docDate, woodTypeId: lemon, tonsCounted, createdBy: "test" });
+    const store = (docDate: string, counted: string) =>
+      countCharcoal(b.q, { docDate, gradeId: b.grade, bagWeightKg: "1", counted, userId: "test", role: "Admin" });
+    const { id: sack } = await savePackingItem(b.q, { name: "Sack", bagTypeId: null });
+    await buyPacking(b.q, {
+      ...by, docDate: "2026-03-04", supplierId: b.supplier, itemId: sack, quantity: 100, totalAmount: "500", paymentMethod: "CreditOnAccount",
+    });
+    const sacks = (docDate: string, counted: number) => countPacking(b.q, { docDate, itemId: sack, counted, createdBy: "test" });
+    const says = (f: Awaited<ReturnType<Books["close"]>>) => [f.operatingProfit, f.counts, f.corrections];
+
+    await truck("2026-03-12");
+    await pile("2026-03-31", "7");
+    await store("2026-03-31", "3900");
+    await sacks("2026-03-31", 80);
+    // Missing: 3 tons, 100 kg of charcoal at 10, 20 bags at 5.
+    assert.deepEqual(says(await b.close("2026-03")), ["-1100.00", "-4100.00", "0.00"]);
+
+    // April finds 2 of the 3 tons, half of the charcoal and all the bags. None of that was earned in April.
+    await truck("2026-04-05");
+    await pile("2026-04-30", "19");
+    await store("2026-04-30", "3950");
+    await sacks("2026-04-30", 100);
+    const april = await b.close("2026-04");
+    // The machine lost 1,000. The 2,600 that came back carry 20% of the 500 the year is above zero.
+    assert.deepEqual(says(april), ["-1000.00", "0.00", "2500.00"]);
+    assert.equal(april.markup.alert, true);
+
+    // May finds 5 kg more than April did, and loses a ton: that is of May. June counts right after a slip.
+    await pile("2026-05-31", "18");
+    await store("2026-05-31", "3955");
+    assert.deepEqual(says(await b.close("2026-05")).slice(0, 2), ["-1950.00", "-950.00"]);
+    await pile("2026-06-10", "14");
+    await pile("2026-06-30", "20");
+    // 18 to 20: one ton is the mistake of May, the other one is new.
+    assert.deepEqual(says(await b.close("2026-06")).slice(0, 2), ["0.00", "1000.00"]);
+    await assertReportsAgree(b.q);
+    await assertBooksSurviveBackup(b.q);
+  });
+
+  it("does not make a month look good when a closed one is put right", async () => {
+    const b = await books();
+    await march(b);
+    const bill = { createdBy: "test", docDate: "2026-03-14", categoryId: b.fuel, paymentMethod: "CashVault" as const, description: "", chamberId: null, batchId: null };
+    const { id } = await postExpense(b.q, { ...bill, amount: "100" });
+    // The bill was 600, so 500 are missing.
+    await b.count("2026-03-31", "Vault", "98400");
+    assert.equal((await b.close("2026-03")).operatingProfit, "2400.00");
+    await correctPlain(b.q, "Expense", id, { ...bill, amount: "600" }, postExpense);
+    await b.count("2026-04-30", "Vault", "98400");
+    const april = await b.close("2026-04");
+    assert.deepEqual([april.operatingProfit, april.counts, april.corrections], ["-1000.00", "0.00", "0.00"]);
+    assert.equal(await walletBalance(b.q, "Vault"), 98_400_00n);
+
+    // The other way round: a correction that no count had seen hides nothing that is missing now.
+    await correctPlain(b.q, "Expense", (await b.q<{ id: number }>(`select max(id) as id from expenses_ledger where reversed_on is null and amount = 600`))[0]!.id,
+      { ...bill, amount: "500" }, postExpense);
+
+    // A bill he forgot is a cost of the day he types it, and the money that is found again goes against it.
+    await b.count("2026-05-10", "Vault", "98000");
+    const may = await b.close("2026-05");
+    assert.deepEqual([may.operatingProfit, may.counts], ["-1500.00", "-500.00"]);
+    await b.spend("2026-06-02", "400");
+    await b.count("2026-06-30", "Vault", "98000");
+    assert.deepEqual([await b.close("2026-06")].map((f) => [f.operatingProfit, f.corrections]), [["-1000.00", "0.00"]]);
+    await assertReportsAgree(b.q);
+    await assertBooksSurviveBackup(b.q);
+  });
+});
+
+describe("a percent of tax that is typed late", () => {
+  it("charges the months before beside this one", async () => {
+    const b = await books();
+    await b.q(`delete from dated_rates where kind = 'Tax'`);
+    await march(b);
+    assert.equal((await b.close("2026-03")).incomeTax, "0.00");
+    await saveRate(b.q, { fromDate: "2026-04-01", createdBy: "test", kind: "Tax", key: "", value: "20" });
+    await b.sell("2026-04-08", 1000, "15");
+    const april = await b.close("2026-04");
+    // 20% of the 4,000 of April, and beside it 20% of the 3,000 of March.
+    assert.deepEqual([april.operatingProfit, april.incomeTax, april.corrections, april.netProfit], ["4000.00", "800.00", "-600.00", "2600.00"]);
+    assert.equal(april.markup.afterTax, "29.09");
+    await assertReportsAgree(b.q);
+  });
+});
+
+describe("a month that still runs", () => {
+  it("is charged the machines for the days that are gone, and the tax of that", async () => {
+    const b = await books();
+    await march(b);
+    const month = await b.month("2026-03");
+    const f = await trial(b, async () => {
+      await bookMonthEnd(b.q, month, { docDate: "2026-03-20", createdBy: "test" });
+      return monthFigures(b.q, month);
+    });
+    // 20 of 31 days of the 1,000 a month.
+    assert.deepEqual([f.operatingProfit, f.incomeTax], ["3354.84", "670.97"]);
+    assert.equal((await b.close("2026-03")).operatingProfit, "3000.00");
+  });
+});
+
 describe("an export rebate", () => {
   const rebate = { ...by, docDate: "2026-03-20", wallet: "Bank" as const, amount: "5000" };
 
@@ -457,17 +568,27 @@ describe("random months", () => {
       assert.equal(lots[0]!.n, "1");
       const sales: { id: number; docDate: string }[] = [];
       const rebates: { id: number; docDate: string }[] = [];
+      const bills: { id: number; docDate: string }[] = [];
+      const bill = (docDate: string, amount: string) =>
+        ({ createdBy: "test", docDate, categoryId: b.fuel, amount, paymentMethod: "CashVault" as const, description: "", chamberId: null, batchId: null });
       const nets: { year: string; net: number }[] = [];
       for (const code of ["2025-11", "2025-12", "2026-01", "2026-02"]) {
         const on = () => `${code}-${String(3 + upTo(24)).padStart(2, "0")}`;
         for (let i = 0; i < 10; i += 1) {
           const amount = String(1 + upTo(3000));
           const rebate = { ...by, docDate: on(), wallet: "Vault" as const, amount };
-          const what = upTo(6);
+          const what = upTo(7);
           if (what < 2) {
             const docDate = on();
             sales.push({ id: (await b.sell(docDate, 1 + upTo(120), String(5 + upTo(20)))).id, docDate });
-          } else if (what === 2) await b.spend(on(), amount);
+          } else if (what === 2) {
+            const docDate = on();
+            bills.push({ id: (await postExpense(b.q, bill(docDate, amount))).id, docDate });
+          } else if (what === 6 && bills.length) {
+            const old = bills[upTo(bills.length)]!;
+            const { id } = await correctPlain(b.q, "Expense", old.id, bill(old.docDate, amount), postExpense);
+            old.id = id;
+          }
           else if (what === 3) rebates.push({ id: (await postRebate(b.q, rebate)).id, docDate: rebate.docDate });
           else if (what === 4 && sales.length) {
             const old = sales[upTo(sales.length)]!;
@@ -487,6 +608,12 @@ describe("random months", () => {
         const evening = upTo(4) ? `${code}-28` : null;
         const counted = evening ? (await held(evening)) + BigInt(upTo(200_000) - 100_000) : 0n;
         if (evening) await b.count(evening, "Vault", formatCents(counted > 0n ? counted : 0n));
+        if (upTo(4)) {
+          const [lot] = await b.q<{ n: string }>(`select sum(bags_remaining)::text as n from charcoal_lots where cancelled_on is null`);
+          await countCharcoal(b.q, {
+            docDate: month.to, gradeId: b.grade, bagWeightKg: "1", counted: String(Math.max(0, Number(lot!.n) + upTo(60) - 30)), userId: "test", role: "Admin",
+          });
+        }
 
         const shown = await trial(b, async () => {
           await bookMonthEnd(b.q, month, { docDate: month.to, createdBy: "test" });

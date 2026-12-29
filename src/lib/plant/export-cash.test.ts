@@ -118,10 +118,16 @@ describe("a container and its cost", () => {
   it("is on the list before closing until its costs are there", async () => {
     const b = await books();
     const box = await b.container();
-    await b.ship(box);
-    await b.invoice(box);
     const march = (await openMonths(b.q))[0]!;
     const open = async () => (await closeChecks(b.q, march)).find((c) => c.item === "containers")!.missing.map((m) => [m.name!.en, m.word]);
+    assert.deepEqual(await open(), []);
+    await b.ship(box);
+    assert.deepEqual(await open(), [[`#${box}`, "noInvoiceYet"]]);
+    await b.invoice(box);
+    // Its empty bags are written by the program, so they do not answer the question.
+    const { id: sack } = await savePackingItem(b.q, { name: "5 kg", bagTypeId: null });
+    await buyPacking(b.q, { ...by, docDate: "2026-03-02", itemId: sack, quantity: 200, totalAmount: "400", paymentMethod: "CashVault", supplierId: b.supplier });
+    await packContainerBags(b.q, { shipmentId: box, docDate: "2026-03-12", uses: [{ itemId: sack, quantity: 200 }], ...by });
     assert.deepEqual(await open(), [[`#${box}`, "noCostsYet"]]);
     await b.cost(box, "2026-03-14", "700", "LocalShipping");
     assert.deepEqual(await open(), [[`#${box}`, "noFreightYet"]]);
@@ -309,6 +315,23 @@ describe("an invoice in foreign currency", () => {
       "2026-03-14 Export receipt -55000.00",
       "2026-03-14 Export receipt taken back 49000.00",
     ]);
+  });
+
+  it("keeps its number when the container is taken back and shipped again", async () => {
+    const b = await books();
+    const first = await b.container();
+    await b.ship(first);
+    const { id } = await b.invoice(first);
+    const second = await b.container();
+    await b.ship(second);
+    await b.invoice(second);
+    await unshipContainer(b.q, { shipmentId: first, createdBy: "test" });
+    await b.ship(first, "2026-03-15");
+    const again = await b.invoice(first, "2026-03-16");
+    assert.notEqual(again.id, id);
+    const [paper] = await b.q<{ n: number }>(`select plant_paper_number('ExportInvoice', $1) as n`, [again.id]);
+    assert.equal(paper!.n, id);
+    await assertBooksSurviveBackup(b.q);
   });
 
   it("refuses amounts that cannot be right", async () => {

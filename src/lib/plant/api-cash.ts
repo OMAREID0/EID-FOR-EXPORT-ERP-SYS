@@ -5,6 +5,7 @@ import { z } from "zod";
 import { actor, fail } from "./api-shared";
 import { type AssetCenter, ASSET_CENTERS, depreciationOf } from "./assets";
 import { CASH_ABOUT } from "./cash-about";
+import { heldOn, postCashCount } from "./cash-count";
 import { localTodayISO } from "./dates";
 import { formatCents, parseCents } from "./decimal";
 import type { Name } from "./doc-names";
@@ -16,11 +17,9 @@ import {
   postAsset,
   OWNER_MOVES,
   postOwnerMove,
-  postReconciliation,
   postTransfer,
   undoDisposal,
   walletBalance,
-  walletOpeningBook,
 } from "./posting";
 import { paperDay } from "./month-list";
 import { getQ, withTx } from "./tx";
@@ -103,7 +102,7 @@ export const saveReconcile = createServerFn({ method: "POST" })
     try {
       return await withTx(async (q) => {
         const s = await actor(q, context.userId, "treasury");
-        return postReconciliation(q, { ...data, notes: data.notes ?? "", createdBy: s.userId });
+        return postCashCount(q, { ...data, notes: data.notes ?? "", createdBy: s.userId });
       });
     } catch (e) {
       fail(e);
@@ -153,8 +152,8 @@ export const listTreasury = createServerFn({ method: "GET" })
           order by r.doc_date desc, r.id desc limit case when $4::boolean then 300 end`,
         [data.from ?? "1900-01-01", data.to ?? "9999-12-31", data.wallet ?? null, !data.from],
       );
-      const openingBook = await walletOpeningBook(q, data.countWallet ?? "Vault", data.countDate ?? localTodayISO());
-      return { balances, rows, openingBook: formatCents(openingBook) };
+      const book = await heldOn(q, data.countWallet ?? "Vault", data.countDate ?? localTodayISO());
+      return { balances, rows, book: formatCents(book) };
     } catch (e) {
       fail(e);
     }

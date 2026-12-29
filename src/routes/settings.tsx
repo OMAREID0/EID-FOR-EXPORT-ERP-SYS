@@ -89,8 +89,8 @@ function Inner() {
             <Input name="siftPercent" defaultValue={c?.sift_percent ?? c?.sift_per_10 ?? "15.00"} inputMode="decimal" />
           </Field>
           <p className="span-all text-sm text-ink-soft">{tr("siftRateHint")}</p>
-          <input type="hidden" name="ymin" defaultValue={c?.yield_warn_min ?? "20"} />
-          <input type="hidden" name="ymax" defaultValue={c?.yield_warn_max ?? "40"} />
+          <Field label={tr("yieldMin")}><Input name="ymin" defaultValue={Number(c?.yield_warn_min ?? 12)} inputMode="decimal" required /></Field>
+          <Field label={tr("yieldMax")}><Input name="ymax" defaultValue={Number(c?.yield_warn_max ?? 25)} inputMode="decimal" required /></Field>
         </form>
       </Card>
       <RatesPanel />

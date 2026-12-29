@@ -1133,7 +1133,8 @@ describe("screen promise", () => {
 
   it("stores a count memo and posts no journal", async () => {
     const { q } = await makeDb();
-    const { postOpening, postReconciliation, walletOpeningBook } = await import("./posting.ts");
+    const { postOpening } = await import("./posting.ts");
+    const { heldOn, postCashCount } = await import("./cash-count.ts");
     await postOpening(q, {
       partyType: "Vault",
       partyId: null,
@@ -1144,8 +1145,8 @@ describe("screen promise", () => {
       createdBy: "test",
     });
     const before = (await q<{ n: number }>(`select count(*)::int as n from journal_entries`))[0]!;
-    const memo = await postReconciliation(q, {
-      docDate: "2026-04-02",
+    const memo = await postCashCount(q, {
+      docDate: "2026-04-01",
       wallet: "Vault",
       countedCash: "20.00",
       notes: "count",
@@ -1153,10 +1154,12 @@ describe("screen promise", () => {
     });
     const after = (await q<{ n: number }>(`select count(*)::int as n from journal_entries`))[0]!;
     assert.equal(after.n, before.n);
-    const book = await walletOpeningBook(q, "Vault", "2026-04-02");
-    assert.equal(memo.openingBook, formatCents(book));
-    assert.equal(memo.variance, formatCents(2000n - book));
-    const { localTodayISO } = await import("./dates.ts");
+    assert.deepEqual([await heldOn(q, "Vault", "2026-04-01"), memo.book, memo.variance], [2500n, "25.00", "-5.00"]);
+    const { daysBefore, localTodayISO } = await import("./dates.ts");
+    // The count of tonight, and not one of tomorrow.
+    const tonight = { docDate: localTodayISO(), wallet: "Vault" as const, countedCash: "25", notes: "", createdBy: "test" };
+    assert.equal((await postCashCount(q, tonight)).variance, "0.00");
+    await assert.rejects(() => postCashCount(q, { ...tonight, docDate: daysBefore(tonight.docDate, -1) }), /after today/);
     assert.equal(localTodayISO(new Date(2026, 0, 1, 0, 30)), "2026-01-01");
   });
 

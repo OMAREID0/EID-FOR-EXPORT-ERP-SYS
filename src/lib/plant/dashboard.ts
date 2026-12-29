@@ -177,13 +177,13 @@ export function moneyOrZero(v: string | undefined): Cents {
 
 /**
  * Twelve months for the home chart, plus all-time totals.
- * Spend is everything the month cost: the charcoal that was sold (4100) and the expenses
- * charged to the month. Net is the same profit Reports shows.
+ * Spend is everything the month cost: the charcoal that was sold (4100), the expenses charged to
+ * the month and the tax. Net is the same profit Reports shows, so an export rebate is money that came in.
  */
 async function yearPerformance(q: Q, year: number): Promise<PerformanceSeries> {
   const row = (pnl: CompanyPnl) => ({
-    revenue: formatCents(pnl.revenue),
-    spend: formatCents(pnl.revenue - pnl.netProfit),
+    revenue: formatCents(pnl.revenue + pnl.separate),
+    spend: formatCents(pnl.revenue + pnl.separate - pnl.netProfit),
     net: formatCents(pnl.netProfit),
   });
   const months: PerformanceMonth[] = [];
